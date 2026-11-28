@@ -113,6 +113,11 @@ pub struct Check {
 }
 
 impl Check {
+    /// Hash of the current definition; pass it to `approve_check` as proof of what was reviewed.
+    pub fn current_hash(&self) -> String {
+        super::def_hash(&self.def)
+    }
+
     /// A command only runs when a human approved exactly this definition.
     pub fn is_runnable(&self) -> bool {
         !self.paused

@@ -468,13 +468,21 @@ impl Service {
         })
     }
 
-    /// Human only: approves exactly the current definition.
-    pub fn approve_check(&self, actor: &Actor, check_id: i64) -> Result<Check> {
+    /// Human only: approves the definition whose hash the human reviewed.
+    pub fn approve_check(
+        &self,
+        actor: &Actor,
+        check_id: i64,
+        expected_hash: &str,
+    ) -> Result<Check> {
         let now = self.clock.now();
         self.store.tx(|tx| {
             let before = load_check(tx, check_id)?;
             let task = load(tx, before.task_id)?;
             authorize(actor, Some(&task), &Action::ApproveCheck, now)?;
+            if before.current_hash() != expected_hash {
+                return Err(Error::Invalid("check changed since you reviewed it".into()));
+            }
             let mut c = before.clone();
             c.approval = ApprovalState::Approved;
             c.approved_hash = Some(def_hash(&c.def));
