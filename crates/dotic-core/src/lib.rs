@@ -3,6 +3,7 @@ pub mod error;
 pub mod model;
 pub mod perms;
 pub mod store;
+pub mod tokens;
 
 pub use clock::{Clock, SystemClock};
 #[cfg(feature = "testing")]

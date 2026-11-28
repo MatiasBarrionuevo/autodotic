@@ -1,4 +1,5 @@
 pub mod tasks;
+pub mod tokens;
 
 use crate::error::Result;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
@@ -10,6 +11,7 @@ use std::sync::{Mutex, MutexGuard};
 fn migrations() -> Migrations<'static> {
     Migrations::new(vec![
         M::up(include_str!("../../migrations/001_init.sql")),
+        M::up(include_str!("../../migrations/002_tokens.sql")),
     ])
 }
 
