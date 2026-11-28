@@ -275,7 +275,7 @@ fn run_now_schedules_immediately_only_when_runnable() {
 fn completing_task_pauses_check() {
     let env = setup();
     let id = task(&env, AgentPolicy::HumanOnly);
-    let c = env
+    env
         .svc
         .set_check(&Actor::Human, id, def(Some("echo hi")))
         .unwrap();

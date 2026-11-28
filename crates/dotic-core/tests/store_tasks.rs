@@ -172,7 +172,7 @@ fn update_task_never_rewrites_provenance() {
         .tx(|tx| {
             let mut t = get_task(tx, id)?.unwrap();
             t.created_by = Actor::Agent("evil".into());
-            t.created_at = t.created_at + Duration::days(9);
+            t.created_at += Duration::days(9);
             t.title = "changed".into();
             update_task(tx, &t)
         })
