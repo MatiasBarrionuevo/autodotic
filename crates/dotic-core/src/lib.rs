@@ -1,6 +1,7 @@
 pub mod clock;
 pub mod error;
 pub mod model;
+pub mod perms;
 pub mod store;
 
 pub use clock::{Clock, SystemClock};

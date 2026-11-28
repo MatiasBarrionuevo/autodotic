@@ -1,0 +1,108 @@
+//! Pure permission rules: what an actor may do to a task.
+
+use crate::{Actor, AgentPolicy, Error, Status, Task};
+use chrono::{DateTime, Utc};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditField {
+    Title,
+    Notes,
+    DueAt,
+    RemindAt,
+    Project,
+    Tags,
+    Status,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Read,
+    Comment,
+    AddSource,
+    Claim,
+    Release,
+    Complete,
+    Edit(EditField),
+    SetPolicy(AgentPolicy),
+    Cancel,
+    Delete,
+    ProposeCheck,
+    ApproveCheck,
+    ManageTokens,
+}
+
+fn forbidden(msg: impl Into<String>) -> Result<(), Error> {
+    Err(Error::Forbidden(msg.into()))
+}
+
+/// Decide whether `actor` may perform `action`, optionally on `task`.
+///
+/// `task` may be `None` only for actions that do not target a task
+/// (`ManageTokens`, and `Read` for listing); other actions return
+/// `Error::Invalid`. A claim is active while `lease_expires_at > now`.
+pub fn authorize(
+    actor: &Actor,
+    task: Option<&Task>,
+    action: &Action,
+    now: DateTime<Utc>,
+) -> Result<(), Error> {
+    let task = match (action, task) {
+        (Action::ManageTokens | Action::Read, t) => t,
+        (_, Some(t)) => Some(t),
+        (a, None) => {
+            return Err(Error::Invalid(format!("{a:?} requires a task")));
+        }
+    };
+
+    let name = match actor {
+        Actor::Human => return Ok(()),
+        Actor::Agent(name) => name,
+    };
+
+    match action {
+        Action::Read | Action::Comment | Action::AddSource | Action::ProposeCheck => Ok(()),
+        Action::SetPolicy(AgentPolicy::HumanOnly) => Ok(()),
+        Action::SetPolicy(AgentPolicy::AgentOk) => {
+            forbidden("agents cannot loosen a task's policy to agent-ok")
+        }
+        Action::Delete => forbidden("agents cannot delete tasks"),
+        Action::Cancel => forbidden("agents cannot cancel tasks"),
+        Action::ApproveCheck => forbidden("agents cannot approve checks"),
+        Action::ManageTokens => forbidden("agents cannot manage tokens"),
+        Action::Claim => {
+            let t = task.expect("task presence checked above");
+            require_agent_ok(t)?;
+            if !matches!(t.status, Status::Open | Status::InProgress) {
+                return forbidden("task is already finished; only open tasks can be claimed");
+            }
+            match &t.claim {
+                Some(c) if c.lease_expires_at > now && &c.agent != name => forbidden(format!(
+                    "task is claimed by {} until {}",
+                    c.agent,
+                    c.lease_expires_at.to_rfc3339()
+                )),
+                _ => Ok(()),
+            }
+        }
+        Action::Release | Action::Complete | Action::Edit(_) => {
+            let t = task.expect("task presence checked above");
+            require_agent_ok(t)?;
+            match &t.claim {
+                Some(c) if c.lease_expires_at > now && &c.agent == name => Ok(()),
+                Some(c) if c.lease_expires_at > now => forbidden(format!(
+                    "task is claimed by {} until {}",
+                    c.agent,
+                    c.lease_expires_at.to_rfc3339()
+                )),
+                _ => forbidden("you must hold an active claim on this task"),
+            }
+        }
+    }
+}
+
+fn require_agent_ok(t: &Task) -> Result<(), Error> {
+    match t.agent_policy {
+        AgentPolicy::AgentOk => Ok(()),
+        AgentPolicy::HumanOnly => forbidden("task is human-only"),
+    }
+}
