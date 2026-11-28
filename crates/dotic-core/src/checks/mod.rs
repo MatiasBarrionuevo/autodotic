@@ -3,6 +3,7 @@
 mod condition;
 mod hash;
 mod model;
+pub mod runner;
 mod schedule;
 
 pub use condition::evaluate;
