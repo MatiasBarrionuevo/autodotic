@@ -2,6 +2,7 @@
 
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -27,20 +28,31 @@ fn shell() -> String {
     }
 }
 
-/// Reads to EOF, keeping the first `OUTPUT_CAP` bytes in `buf` and discarding
-/// the rest (so the child never blocks on a full pipe). Returns true if cut.
-async fn read_capped<R: AsyncRead + Unpin>(mut r: R, buf: &mut Vec<u8>) -> bool {
-    let mut truncated = false;
+/// Bytes captured so far from one stream, plus whether anything was cut.
+#[derive(Default)]
+struct Capture {
+    buf: Vec<u8>,
+    truncated: bool,
+}
+
+/// How long readers may keep draining pipes after the shell has exited or
+/// the group was killed (a surviving grandchild could hold them open).
+const READ_GRACE: Duration = Duration::from_millis(250);
+
+/// Reads to EOF, keeping the first `OUTPUT_CAP` bytes and discarding the
+/// rest (so the child never blocks on a full pipe).
+async fn read_capped<R: AsyncRead + Unpin>(mut r: R, cap: Arc<Mutex<Capture>>) {
     let mut chunk = [0u8; 8192];
     loop {
         match r.read(&mut chunk).await {
-            Ok(0) | Err(_) => return truncated,
+            Ok(0) | Err(_) => return,
             Ok(n) => {
-                let room = OUTPUT_CAP.saturating_sub(buf.len());
+                let mut c = cap.lock().unwrap();
+                let room = OUTPUT_CAP.saturating_sub(c.buf.len());
                 if n > room {
-                    truncated = true;
+                    c.truncated = true;
                 }
-                buf.extend_from_slice(&chunk[..n.min(room)]);
+                c.buf.extend_from_slice(&chunk[..n.min(room)]);
             }
         }
     }
@@ -91,63 +103,66 @@ pub async fn run_command(
         Err(e) => return error_output(format!("failed to spawn command: {e}")),
     };
     let pid = child.id();
-    let mut out_pipe = child.stdout.take().expect("stdout piped");
-    let mut err_pipe = child.stderr.take().expect("stderr piped");
+    let out_pipe = child.stdout.take().expect("stdout piped");
+    let err_pipe = child.stderr.take().expect("stderr piped");
 
-    // Buffers live outside the timed future so partial output survives a timeout.
-    let mut out_buf = Vec::new();
-    let mut err_buf = Vec::new();
+    // Readers run as tasks writing into shared state, so partial output
+    // survives a timeout and the exit status never waits on pipe EOF.
+    let out_cap = Arc::new(Mutex::new(Capture::default()));
+    let err_cap = Arc::new(Mutex::new(Capture::default()));
+    let mut out_task = tokio::spawn(read_capped(out_pipe, out_cap.clone()));
+    let mut err_task = tokio::spawn(read_capped(err_pipe, err_cap.clone()));
 
-    let finished = tokio::time::timeout(timeout, async {
-        tokio::join!(
-            read_capped(&mut out_pipe, &mut out_buf),
-            read_capped(&mut err_pipe, &mut err_buf),
-            child.wait()
-        )
-    })
-    .await;
-
-    let (exit_code, timed_out, truncated) = match finished {
-        Ok((out_cut, err_cut, status)) => {
-            let code = status.ok().and_then(|s| s.code());
-            (code, false, out_cut || err_cut)
+    let (exit_code, timed_out) = match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(status) => {
+            // Checks are probes, not daemon launchers: reap anything the
+            // shell left behind in its group.
+            kill_group_signal(pid);
+            (status.ok().and_then(|s| s.code()), false)
         }
         Err(_) => {
             kill_group(&mut child, pid).await;
-            // Bytes already read are in the buffers; anything discarded was
-            // beyond the cap, but we can't know cheaply, so flag on size only.
-            (
-                None,
-                true,
-                out_buf.len() >= OUTPUT_CAP || err_buf.len() >= OUTPUT_CAP,
-            )
+            (None, true)
         }
     };
 
+    // Let the readers hit EOF briefly, then stop reading.
+    let _ = tokio::time::timeout(READ_GRACE, async {
+        let _ = (&mut out_task).await;
+        let _ = (&mut err_task).await;
+    })
+    .await;
+    out_task.abort();
+    err_task.abort();
+
+    let out = out_cap.lock().unwrap();
+    let err = err_cap.lock().unwrap();
     RunOutput {
         exit_code,
-        stdout: String::from_utf8_lossy(&out_buf).into_owned(),
-        stderr: String::from_utf8_lossy(&err_buf).into_owned(),
+        stdout: String::from_utf8_lossy(&out.buf).into_owned(),
+        stderr: String::from_utf8_lossy(&err.buf).into_owned(),
         timed_out,
-        truncated,
+        truncated: out.truncated || err.truncated,
     }
 }
 
-async fn kill_group(child: &mut tokio::process::Child, pid: Option<u32>) {
+/// Best-effort SIGKILL of the child's process group (no-op off unix).
+fn kill_group_signal(pid: Option<u32>) {
     #[cfg(unix)]
-    {
-        if let Some(pid) = pid {
-            // SAFETY: plain syscall; the group id equals the child's pid
-            // because it was spawned with process_group(0).
-            unsafe {
-                libc::killpg(pid as libc::pid_t, libc::SIGKILL);
-            }
+    if let Some(pid) = pid {
+        // SAFETY: plain syscall; the group id equals the child's pid
+        // because it was spawned with process_group(0).
+        unsafe {
+            libc::killpg(pid as libc::pid_t, libc::SIGKILL);
         }
     }
     #[cfg(not(unix))]
-    {
-        let _ = pid;
-        let _ = child.start_kill();
-    }
+    let _ = pid;
+}
+
+async fn kill_group(child: &mut tokio::process::Child, pid: Option<u32>) {
+    kill_group_signal(pid);
+    #[cfg(not(unix))]
+    let _ = child.start_kill();
     let _ = child.wait().await;
 }

@@ -69,3 +69,25 @@ async fn missing_working_dir_reports_error() {
         "working directory does not exist: /definitely/not/a/dir"
     );
 }
+
+#[tokio::test]
+async fn background_grandchild_does_not_cause_timeout() {
+    let start = Instant::now();
+    let out = run_command("sleep 5.321 & echo hi", None, T).await;
+    assert_eq!(out.exit_code, Some(0));
+    assert_eq!(out.stdout, "hi\n");
+    assert!(!out.timed_out);
+    assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+#[tokio::test]
+async fn no_orphans_after_normal_exit() {
+    let out = run_command("sleep 30.456 >/dev/null 2>&1 &", None, T).await;
+    assert_eq!(out.exit_code, Some(0));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let found = std::process::Command::new("pgrep")
+        .args(["-f", "sleep 30.456"])
+        .output()
+        .unwrap();
+    assert!(found.stdout.is_empty());
+}
