@@ -84,6 +84,9 @@ pub fn authorize(
                 _ => Ok(()),
             }
         }
+        Action::Edit(EditField::Status) => {
+            forbidden("agents change status only via claim, release or complete")
+        }
         Action::Release | Action::Complete | Action::Edit(_) => {
             let t = task.expect("task presence checked above");
             require_agent_ok(t)?;

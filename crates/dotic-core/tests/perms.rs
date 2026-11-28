@@ -129,7 +129,8 @@ fn agent_can_reclaim_own_active_claim() {
 fn agent_cannot_claim_done_or_cancelled() {
     for s in [Status::Done, Status::Cancelled] {
         let t = task(AgentPolicy::AgentOk, s, None);
-        forbidden(authorize(&agent("cc"), Some(&t), &Action::Claim, now()));
+        let m = forbidden(authorize(&agent("cc"), Some(&t), &Action::Claim, now()));
+        assert!(m.contains("already finished"));
     }
 }
 
@@ -158,10 +159,17 @@ fn agent_with_claim_can_release_complete_and_edit() {
         Action::Release,
         Action::Complete,
         Action::Edit(EditField::Title),
-        Action::Edit(EditField::Status),
+        Action::Edit(EditField::Tags),
     ] {
         assert!(authorize(&agent("cc"), Some(&t), &a, now()).is_ok(), "{a:?}");
     }
+}
+
+#[test]
+fn agent_cannot_edit_status_even_with_claim() {
+    let t = claimed_by("cc", Duration::hours(1));
+    let m = forbidden(authorize(&agent("cc"), Some(&t), &Action::Edit(EditField::Status), now()));
+    assert!(m.contains("claim, release or complete"));
 }
 
 #[test]
