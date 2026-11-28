@@ -1,7 +1,9 @@
 //! Single entry point for the UI and the MCP server: enforces permissions
 //! and writes the activity log, all inside one transaction per call.
 
-use crate::checks::{def_hash, next_run, validate, ApprovalState, Check, CheckDef, CheckRun};
+use crate::checks::{
+    def_hash, next_run, validate, ApprovalState, Check, CheckDef, CheckRun, RunOutput,
+};
 use crate::perms::{authorize, Action, EditField};
 use crate::store::checks as cdb;
 use crate::store::tasks as db;
@@ -590,6 +592,122 @@ impl Service {
                 }
             }
             Ok(runs)
+        })
+    }
+
+    /// The service clock's current time (the scheduler schedules from this).
+    pub fn now(&self) -> DateTime<Utc> {
+        self.clock.now()
+    }
+
+    /// Ids of runnable checks whose `next_run_at` has passed. This is only a
+    /// selection: callers must go through `begin_check_run` before executing.
+    pub fn due_checks(&self) -> Result<Vec<i64>> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            Ok(cdb::list_scheduled(tx)?
+                .into_iter()
+                .filter(|c| c.next_run_at.is_some_and(|t| t <= now) && c.is_runnable())
+                .map(|c| c.id)
+                .collect())
+        })
+    }
+
+    /// Re-reads the check in a fresh transaction and returns it with its task
+    /// only if it is still due and runnable (approved, hash matches, not
+    /// paused). A definition edited after selection therefore never runs.
+    pub fn begin_check_run(&self, check_id: i64) -> Result<Option<(Check, Task)>> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let Some(c) = cdb::get_check(tx, check_id)? else {
+                return Ok(None);
+            };
+            if !c.is_runnable() || !c.next_run_at.is_some_and(|t| t <= now) {
+                return Ok(None);
+            }
+            let task = load(tx, c.task_id)?;
+            Ok(Some((c, task)))
+        })
+    }
+
+    /// Scheduler bookkeeping after a run: stores the `CheckRun` (the
+    /// scheduler's own log, so no activity entry), sets `last_match` when
+    /// given, and reschedules from now so missed slots are never replayed.
+    pub fn record_run(
+        &self,
+        check_id: i64,
+        started_at: DateTime<Utc>,
+        output: RunOutput,
+        matched: bool,
+        notified: bool,
+        last_match: Option<bool>,
+    ) -> Result<()> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let mut c = load_check(tx, check_id)?;
+            cdb::insert_run(
+                tx,
+                &CheckRun {
+                    id: 0,
+                    check_id,
+                    started_at,
+                    ended_at: now,
+                    output,
+                    matched,
+                    notified,
+                },
+            )?;
+            if last_match.is_some() {
+                c.last_match = last_match;
+            }
+            c.next_run_at = next_run(&c.def.schedule, now);
+            cdb::update_check(tx, &c)
+        })
+    }
+
+    /// Ids of open or in-progress tasks whose one-shot reminder is due.
+    pub fn due_reminders(&self) -> Result<Vec<i64>> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let filter = TaskFilter {
+                status: Some(vec![Status::Open, Status::InProgress]),
+                ..Default::default()
+            };
+            Ok(db::list_tasks(tx, &filter)?
+                .into_iter()
+                .filter(|t| t.remind_at.is_some_and(|r| r <= now))
+                .map(|t| t.id)
+                .collect())
+        })
+    }
+
+    /// Clears a due reminder and returns the task, or `None` if it is no
+    /// longer due. The activity entry uses `Actor::Human`: the scheduler acts
+    /// as the system on the human's behalf.
+    pub fn fire_reminder(&self, task_id: i64) -> Result<Option<Task>> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let Some(before) = db::get_task(tx, task_id)? else {
+                return Ok(None);
+            };
+            let live = matches!(before.status, Status::Open | Status::InProgress);
+            if !live || !before.remind_at.is_some_and(|r| r <= now) {
+                return Ok(None);
+            }
+            let mut t = before.clone();
+            t.remind_at = None;
+            t.updated_at = now;
+            db::update_task(tx, &t)?;
+            log(
+                tx,
+                &Actor::Human,
+                task_id,
+                "reminder_fired",
+                Some(&before),
+                Some(&t),
+                now,
+            )?;
+            Ok(Some(t))
         })
     }
 

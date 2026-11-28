@@ -144,3 +144,13 @@ pub fn list_runs(tx: &Transaction, check_id: i64, limit: usize) -> Result<Vec<Ch
     })?;
     rows.map(|r| r?).collect()
 }
+
+/// Checks that have a next run scheduled (due-ness is decided by the caller).
+pub fn list_scheduled(tx: &Transaction) -> Result<Vec<Check>> {
+    let sql = format!(
+        "SELECT {CHECK_COLS} FROM checks WHERE next_run_at IS NOT NULL ORDER BY next_run_at, id"
+    );
+    let mut stmt = tx.prepare(&sql)?;
+    let rows = stmt.query_map([], |r| Ok(row_to_check(r)))?;
+    rows.map(|r| r?).collect()
+}
