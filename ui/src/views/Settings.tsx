@@ -1,0 +1,118 @@
+import { useCallback, useEffect, useState } from "react";
+import * as api from "../api";
+import { formatDateTime } from "../dates";
+import type { Settings as SettingsT, TokenDto } from "../types";
+
+interface Props {
+  version: number;
+  onChanged: () => void;
+}
+
+export default function Settings({ version, onChanged }: Props) {
+  const [settings, setSettings] = useState<SettingsT | null>(null);
+  const [port, setPort] = useState("");
+  const [tokens, setTokens] = useState<TokenDto[]>([]);
+  const [name, setName] = useState("");
+  // Plaintext lives only here; closing the panel drops it for good.
+  const [created, setCreated] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const [s, t] = await Promise.all([api.getSettings(), api.listTokens()]);
+      setSettings(s);
+      setPort((p) => (p === "" ? String(s.mcp_port) : p));
+      setTokens(t);
+    } catch (e) {
+      setError(String(e));
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load, version]);
+
+  async function save(next: SettingsT) {
+    try {
+      await api.setSettings(next);
+      setSettings(next);
+      setError(null);
+    } catch (e) {
+      // The backend keeps settings saved even if the new port can't be bound.
+      setError(String(e));
+      await load();
+    }
+  }
+
+  async function create() {
+    if (!name.trim()) return;
+    try {
+      const r = await api.createToken(name.trim());
+      setCreated(r.plaintext);
+      setName("");
+      setError(null);
+      await load();
+      onChanged();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  if (!settings) return <main className="settings-view">{error && <p className="error">{error}</p>}</main>;
+
+  const snippet = `claude mcp add --transport http auto-dotic http://127.0.0.1:${settings.mcp_port}/mcp --header "Authorization: Bearer ${created ?? "<token>"}"`;
+  const copy = (text: string) => void navigator.clipboard?.writeText(text);
+
+  return (
+    <main className="settings-view">
+      <h2>Settings</h2>
+      {error && <p className="error">{error}</p>}
+      <label>
+        MCP port
+        <input value={port} inputMode="numeric" onChange={(e) => setPort(e.target.value)} />
+      </label>
+      <button onClick={() => void save({ ...settings, mcp_port: Number(port) })}>Save port</button>
+      <label>
+        <input type="checkbox" checked={settings.launch_at_login}
+          onChange={(e) => void save({ ...settings, launch_at_login: e.target.checked })} />
+        Launch at login
+      </label>
+
+      <h3>Agent tokens</h3>
+      {created && (
+        <div className="token-created" role="status">
+          <p>Copy this token now; it will not be shown again.</p>
+          <code>{created}</code>{" "}
+          <button onClick={() => copy(created)}>Copy</button>
+          <button onClick={() => setCreated(null)}>Close</button>
+        </div>
+      )}
+      <form onSubmit={(e) => { e.preventDefault(); void create(); }}>
+        <input aria-label="Token name" placeholder="Token name" value={name}
+          onChange={(e) => setName(e.target.value)} />
+        <button type="submit">Create token</button>
+      </form>
+      <ul className="tokens">
+        {tokens.map((t) => (
+          <li key={t.id}>
+            <strong>{t.name}</strong>{" "}
+            <span className="muted">
+              {t.last_used_at ? `last used ${formatDateTime(t.last_used_at)}` : "never used"}
+              {t.revoked && " · revoked"}
+            </span>
+            {!t.revoked && (
+              <button onClick={async () => {
+                try { await api.revokeToken(t.id); await load(); onChanged(); }
+                catch (e) { setError(String(e)); }
+              }}>Revoke</button>
+            )}
+          </li>
+        ))}
+      </ul>
+
+      <h3>Connect an agent</h3>
+      <pre className="mono" data-testid="snippet">{snippet}</pre>
+      <button onClick={() => copy(snippet)}>Copy snippet</button>
+    </main>
+  );
+}

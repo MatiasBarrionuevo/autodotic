@@ -111,6 +111,42 @@ export interface PendingCheckDto {
   check: CheckDto;
 }
 
+export interface RunOutput {
+  exit_code: number | null;
+  stdout: string;
+  stderr: string;
+  timed_out: boolean;
+  truncated: boolean;
+}
+
+export interface CheckRun {
+  id: number;
+  check_id: number;
+  started_at: string;
+  ended_at: string;
+  output: RunOutput;
+  matched: boolean;
+  notified: boolean;
+}
+
+export interface TokenDto {
+  id: number;
+  name: string;
+  created_at: string;
+  last_used_at: string | null;
+  revoked: boolean;
+}
+
+export interface CreatedTokenDto {
+  token: TokenDto;
+  plaintext: string;
+}
+
+export interface Settings {
+  mcp_port: number;
+  launch_at_login: boolean;
+}
+
 // ---- command inputs -----------------------------------------------------
 
 export interface TaskFilter {

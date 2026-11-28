@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "../api";
 import ActivityList, { actorName } from "../components/ActivityList";
+import CheckEditor, { chipLabel } from "../components/CheckEditor";
+import CheckRuns from "../components/CheckRuns";
 import OriginBadge from "../components/OriginBadge";
 import PolicyBadge from "../components/PolicyBadge";
 import { formatDateTime, fromLocalInput, toLocalInput } from "../dates";
@@ -18,6 +20,7 @@ const parseTags = (s: string) =>
 export default function TaskDetail({ taskId, version }: Props) {
   const [detail, setDetail] = useState<TaskDetailDto | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [editingCheck, setEditingCheck] = useState(false);
 
   // Only the most recent load may touch state, so a slow response for a
   // previously selected task can't render under the current selection.
@@ -84,6 +87,27 @@ export default function TaskDetail({ taskId, version }: Props) {
           {formatDateTime(task.claim.lease_expires_at)}
         </p>
       )}
+      <h3>Check</h3>
+      {editingCheck ? (
+        <CheckEditor
+          key={check?.current_hash ?? "new"}
+          taskId={taskId}
+          check={check}
+          onSaved={() => { setEditingCheck(false); void load(); }}
+          onCancel={() => setEditingCheck(false)}
+        />
+      ) : (
+        <>
+          {check && (
+            <p className="muted">
+              <span className={`chip ${check.paused ? "paused" : check.approval}`}>{chipLabel(check)}</span>{" "}
+              {check.def.command === null ? "Reminder only" : <code className="mono">{check.def.command}</code>}
+            </p>
+          )}
+          <button onClick={() => setEditingCheck(true)}>{check ? "Edit check" : "Add check"}</button>
+        </>
+      )}
+      {check && <CheckRuns checkId={check.id} version={version} />}
       <h3>Comments</h3>
       <ul className="comments">
         {comments.map((c) => (

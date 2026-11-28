@@ -1,0 +1,91 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as api from "../api";
+import { mkCheck, mkTask } from "../fixtures";
+import Approvals from "./Approvals";
+
+vi.mock("../api", () => ({
+  listPendingChecks: vi.fn(),
+  approveCheck: vi.fn(),
+  rejectCheck: vi.fn(),
+  setCheck: vi.fn(),
+}));
+const mocked = vi.mocked(api);
+
+const check = mkCheck();
+const t = mkTask({ id: 1, title: "Watch the deploy" });
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  mocked.listPendingChecks.mockResolvedValue([{ task: t, check }]);
+});
+
+describe("Approvals", () => {
+  it("approvals_shows_exact_command_and_proposer", async () => {
+    render(<Approvals version={0} onOpenTask={() => {}} onChanged={() => {}} />);
+    const cmd = await screen.findByTestId("check-command");
+    expect(cmd.textContent).toBe(check.def.command);
+    expect(cmd.tagName).toBe("PRE");
+    expect(screen.getByText(/claude-code/)).toBeInTheDocument();
+    expect(screen.getByText("/tmp/work")).toBeInTheDocument();
+    expect(screen.getByText("Every 5 min")).toBeInTheDocument();
+    expect(screen.getByText(/exit code = 0/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Watch the deploy" })).toBeInTheDocument();
+  });
+
+  it("approve_button_calls_approve_check", async () => {
+    const user = userEvent.setup();
+    mocked.approveCheck.mockResolvedValue(check);
+    const onChanged = vi.fn();
+    render(<Approvals version={0} onOpenTask={() => {}} onChanged={onChanged} />);
+    await user.click(await screen.findByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(mocked.approveCheck).toHaveBeenCalledWith(7, "hash-abc"));
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  it("approve_passes_displayed_hash", async () => {
+    const user = userEvent.setup();
+    mocked.approveCheck.mockResolvedValue(check);
+    render(<Approvals version={0} onOpenTask={() => {}} onChanged={() => {}} />);
+    await user.click(await screen.findByRole("button", { name: "Approve" }));
+    // the hash of the check object that was rendered, not one fetched later
+    expect(mocked.approveCheck).toHaveBeenCalledTimes(1);
+    expect(mocked.approveCheck.mock.calls[0]).toEqual([check.id, check.current_hash]);
+  });
+
+  it("approve_error_is_shown", async () => {
+    const user = userEvent.setup();
+    mocked.approveCheck.mockRejectedValue("definition changed since it was displayed");
+    render(<Approvals version={0} onOpenTask={() => {}} onChanged={() => {}} />);
+    await user.click(await screen.findByRole("button", { name: "Approve" }));
+    expect(await screen.findByText(/definition changed/)).toBeInTheDocument();
+  });
+
+  it("reject_button_calls_reject_check", async () => {
+    const user = userEvent.setup();
+    mocked.rejectCheck.mockResolvedValue(check);
+    render(<Approvals version={0} onOpenTask={() => {}} onChanged={() => {}} />);
+    await user.click(await screen.findByRole("button", { name: "Reject" }));
+    await waitFor(() => expect(mocked.rejectCheck).toHaveBeenCalledWith(7));
+  });
+
+  it("edit_saves_via_set_check", async () => {
+    const user = userEvent.setup();
+    mocked.setCheck.mockResolvedValue(check);
+    render(<Approvals version={0} onOpenTask={() => {}} onChanged={() => {}} />);
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    const card = screen.getByRole("article");
+    expect(within(card).getByLabelText("Command")).toHaveValue(check.def.command);
+    await user.click(within(card).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(mocked.setCheck).toHaveBeenCalledWith(1, check.def));
+  });
+
+  it("task_link_opens_task", async () => {
+    const user = userEvent.setup();
+    const onOpenTask = vi.fn();
+    render(<Approvals version={0} onOpenTask={onOpenTask} onChanged={() => {}} />);
+    await user.click(await screen.findByRole("button", { name: "Watch the deploy" }));
+    expect(onOpenTask).toHaveBeenCalledWith(1);
+  });
+});

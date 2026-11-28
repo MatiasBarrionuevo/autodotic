@@ -1,0 +1,86 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as api from "../api";
+import Settings from "./Settings";
+
+vi.mock("../api", () => ({
+  getSettings: vi.fn(),
+  setSettings: vi.fn(),
+  listTokens: vi.fn(),
+  createToken: vi.fn(),
+  revokeToken: vi.fn(),
+}));
+const mocked = vi.mocked(api);
+
+const tok = { id: 1, name: "claude", created_at: "2026-11-28T10:00:00Z", last_used_at: null, revoked: false };
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  mocked.getSettings.mockResolvedValue({ mcp_port: 47821, launch_at_login: true });
+  mocked.listTokens.mockResolvedValue([]);
+});
+
+describe("Settings", () => {
+  it("token_plaintext_shown_once_then_hidden_after_close", async () => {
+    const user = userEvent.setup();
+    mocked.createToken.mockResolvedValue({ token: tok, plaintext: "secret-plaintext-123" });
+    render(<Settings version={0} onChanged={() => {}} />);
+    await user.type(await screen.findByLabelText("Token name"), "claude");
+    await user.click(screen.getByRole("button", { name: "Create token" }));
+    expect(await screen.findByText("secret-plaintext-123")).toBeInTheDocument();
+    expect(screen.getByTestId("snippet").textContent).toContain("Bearer secret-plaintext-123");
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByText("secret-plaintext-123")).not.toBeInTheDocument();
+    expect(screen.getByTestId("snippet").textContent).toContain('Bearer <token>"');
+    expect(document.body.textContent).not.toContain("secret-plaintext-123");
+  });
+
+  it("snippet_uses_current_port", async () => {
+    render(<Settings version={0} onChanged={() => {}} />);
+    const snippet = await screen.findByTestId("snippet");
+    expect(snippet.textContent).toBe(
+      'claude mcp add --transport http auto-dotic http://127.0.0.1:47821/mcp --header "Authorization: Bearer <token>"',
+    );
+  });
+
+  it("snippet_follows_saved_port_not_typed_port", async () => {
+    const user = userEvent.setup();
+    mocked.setSettings.mockResolvedValue();
+    render(<Settings version={0} onChanged={() => {}} />);
+    const port = await screen.findByLabelText("MCP port");
+    await user.clear(port);
+    await user.type(port, "50000");
+    expect(screen.getByTestId("snippet").textContent).toContain(":47821/");
+    await user.click(screen.getByRole("button", { name: "Save port" }));
+    await waitFor(() => expect(mocked.setSettings).toHaveBeenCalledWith({ mcp_port: 50000, launch_at_login: true }));
+    await waitFor(() => expect(screen.getByTestId("snippet").textContent).toContain(":50000/"));
+  });
+
+  it("port_save_error_is_shown", async () => {
+    const user = userEvent.setup();
+    mocked.setSettings.mockRejectedValue("port 80 is in use");
+    render(<Settings version={0} onChanged={() => {}} />);
+    await user.click(await screen.findByRole("button", { name: "Save port" }));
+    expect(await screen.findByText(/in use/)).toBeInTheDocument();
+  });
+
+  it("launch_at_login_toggle_saves", async () => {
+    const user = userEvent.setup();
+    mocked.setSettings.mockResolvedValue();
+    render(<Settings version={0} onChanged={() => {}} />);
+    await user.click(await screen.findByLabelText("Launch at login"));
+    await waitFor(() => expect(mocked.setSettings).toHaveBeenCalledWith({ mcp_port: 47821, launch_at_login: false }));
+  });
+
+  it("lists_tokens_and_revokes", async () => {
+    const user = userEvent.setup();
+    mocked.listTokens.mockResolvedValue([tok]);
+    mocked.revokeToken.mockResolvedValue();
+    render(<Settings version={0} onChanged={() => {}} />);
+    expect(await screen.findByText("claude")).toBeInTheDocument();
+    expect(screen.getByText(/never used/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Revoke" }));
+    await waitFor(() => expect(mocked.revokeToken).toHaveBeenCalledWith(1));
+  });
+});

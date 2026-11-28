@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "./api";
+import Approvals from "./views/Approvals";
+import Settings from "./views/Settings";
 import QuickAdd from "./components/QuickAdd";
 import type { Task } from "./types";
 import TaskDetail from "./views/TaskDetail";
@@ -87,13 +89,21 @@ export default function App() {
               onToggleDone={toggleDone}
               checkTaskIds={checkTaskIds}
             />
-            {selectedId !== null && <TaskDetail taskId={selectedId} version={version} />}
+            {selectedId !== null && <TaskDetail key={selectedId} taskId={selectedId} version={version} />}
           </div>
         </main>
       )}
-      {/* Placeholder slots; Task 12 provides the Approvals and Settings views. */}
-      {view === "approvals" && <main data-testid="approvals-slot">Approvals</main>}
-      {view === "settings" && <main data-testid="settings-slot">Settings</main>}
+      {view === "approvals" && (
+        <Approvals
+          version={version}
+          onChanged={() => void refresh()}
+          onOpenTask={(id) => {
+            setSelectedId(id);
+            setView("tasks");
+          }}
+        />
+      )}
+      {view === "settings" && <Settings version={version} onChanged={() => void refresh()} />}
     </div>
   );
 }

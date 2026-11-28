@@ -13,6 +13,9 @@ vi.mock("./api", () => ({
   updateTask: vi.fn(),
   addComment: vi.fn(),
   listPendingChecks: vi.fn(),
+  getSettings: vi.fn(),
+  listTokens: vi.fn(),
+  getCheckRuns: vi.fn(),
   onDataChanged: vi.fn(),
   onQuickAdd: vi.fn(),
   onOpenTask: vi.fn(),
@@ -161,5 +164,36 @@ describe("TaskDetail", () => {
     await user.type(await screen.findByLabelText("Add comment"), "hi{Enter}");
 
     expect(await screen.findByText("boom")).toBeInTheDocument();
+  });
+});
+
+describe("App wiring", () => {
+  it("switching_tasks_does_not_show_stale_fields", async () => {
+    const user = userEvent.setup();
+    mocked.listTasks.mockResolvedValue([
+      task({ id: 1, title: "Alpha" }),
+      task({ id: 2, title: "Beta" }),
+    ]);
+    mocked.getTask.mockImplementation(async (id) =>
+      detail(task({ id, title: id === 1 ? "Alpha" : "Beta", notes: `notes of ${id}` })),
+    );
+    render(<App />);
+    await user.click(await screen.findByText("Alpha"));
+    const notes = await screen.findByLabelText("Notes");
+    await user.type(notes, " DRAFT");
+    await user.click(screen.getByText("Beta"));
+    await waitFor(() => expect(screen.getByLabelText("Notes")).toHaveValue("notes of 2"));
+    expect(screen.getByLabelText("Title")).toHaveValue("Beta");
+    // the draft typed on task 1 is saved to task 1 only, never to task 2
+    expect(mocked.updateTask.mock.calls.every(([id]) => id === 1)).toBe(true);
+  });
+
+  it("settings_and_approvals_views_render", async () => {
+    const user = userEvent.setup();
+    mocked.getSettings.mockResolvedValue({ mcp_port: 47821, launch_at_login: true });
+    mocked.listTokens.mockResolvedValue([]);
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    expect(await screen.findByTestId("snippet")).toBeInTheDocument();
   });
 });

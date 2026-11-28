@@ -3,7 +3,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
+  CheckDef,
+  CheckDto,
+  CheckRun,
+  CreatedTokenDto,
   NewTask,
+  Settings,
+  TokenDto,
   PendingCheckDto,
   Task,
   TaskDetailDto,
@@ -27,6 +33,20 @@ export const updateTask = (id: number, patch: TaskPatch) =>
 export const addComment = (id: number, text: string) =>
   invoke<Comment>("add_comment", { id, text });
 export const listPendingChecks = () => invoke<PendingCheckDto[]>("list_pending_checks");
+
+export const setCheck = (taskId: number, def: CheckDef) =>
+  invoke<CheckDto>("set_check", { taskId, def });
+export const approveCheck = (id: number, expectedHash: string) =>
+  invoke<CheckDto>("approve_check", { id, expectedHash });
+export const rejectCheck = (id: number) => invoke<CheckDto>("reject_check", { id });
+export const runNow = (id: number) => invoke<void>("run_now", { id });
+export const getCheckRuns = (id: number, limit: number) =>
+  invoke<CheckRun[]>("get_check_runs", { id, limit });
+export const listTokens = () => invoke<TokenDto[]>("list_tokens");
+export const createToken = (name: string) => invoke<CreatedTokenDto>("create_token", { name });
+export const revokeToken = (id: number) => invoke<void>("revoke_token", { id });
+export const getSettings = () => invoke<Settings>("get_settings");
+export const setSettings = (settings: Settings) => invoke<void>("set_settings", { settings });
 
 type Unlisten = () => void;
 

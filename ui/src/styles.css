@@ -33,3 +33,15 @@ button.badge { cursor: pointer; }
 .detail h3 { margin: 8px 0 0; font-size: 14px; }
 .meta { display: flex; gap: 6px; }
 .error { color: #d70015; }
+
+.mono, pre.command, pre.output, .check-editor textarea { font-family: ui-monospace, Menlo, monospace; }
+pre.command, pre.output { white-space: pre-wrap; overflow-wrap: anywhere; background: rgba(127,127,127,.12); padding: .5rem; border-radius: 4px; }
+.approval-card { border: 1px solid rgba(127,127,127,.4); border-radius: 6px; padding: .75rem; margin-bottom: .75rem; }
+.chip { padding: 0 .5rem; border-radius: 8px; background: rgba(127,127,127,.2); }
+.chip.pending { background: #f5c26b; color: #000; }
+.chip.approved { background: #8fd19e; color: #000; }
+.chip.rejected { background: #e89a9a; color: #000; }
+button.link { background: none; border: none; text-decoration: underline; cursor: pointer; font: inherit; color: inherit; }
+.check-editor label { display: block; }
+.hint { color: #b36b00; }
+.settings-view pre { white-space: pre-wrap; overflow-wrap: anywhere; }
