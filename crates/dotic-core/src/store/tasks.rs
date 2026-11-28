@@ -1,0 +1,280 @@
+use crate::error::{Error, Result};
+use crate::model::*;
+use chrono::{DateTime, Utc};
+use rusqlite::types::Value;
+use rusqlite::{params, params_from_iter, OptionalExtension, Row, Transaction};
+
+fn ts(t: &DateTime<Utc>) -> String {
+    t.to_rfc3339()
+}
+
+fn parse_ts(s: &str) -> Result<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(s)
+        .map(|d| d.with_timezone(&Utc))
+        .map_err(|e| Error::Invalid(format!("bad timestamp {s:?}: {e}")))
+}
+
+fn opt_ts(s: Option<String>) -> Result<Option<DateTime<Utc>>> {
+    s.as_deref().map(parse_ts).transpose()
+}
+
+fn status_str(s: Status) -> &'static str {
+    match s {
+        Status::Open => "open",
+        Status::InProgress => "in_progress",
+        Status::Done => "done",
+        Status::Cancelled => "cancelled",
+    }
+}
+
+fn parse_status(s: &str) -> Result<Status> {
+    Ok(match s {
+        "open" => Status::Open,
+        "in_progress" => Status::InProgress,
+        "done" => Status::Done,
+        "cancelled" => Status::Cancelled,
+        _ => return Err(Error::Invalid(format!("bad status {s:?}"))),
+    })
+}
+
+fn policy_str(p: AgentPolicy) -> &'static str {
+    match p {
+        AgentPolicy::HumanOnly => "human_only",
+        AgentPolicy::AgentOk => "agent_ok",
+    }
+}
+
+fn parse_policy(s: &str) -> Result<AgentPolicy> {
+    Ok(match s {
+        "human_only" => AgentPolicy::HumanOnly,
+        "agent_ok" => AgentPolicy::AgentOk,
+        _ => return Err(Error::Invalid(format!("bad policy {s:?}"))),
+    })
+}
+
+fn actor_str(a: &Actor) -> String {
+    match a {
+        Actor::Human => "human".into(),
+        Actor::Agent(n) => format!("agent:{n}"),
+    }
+}
+
+fn parse_actor(s: &str) -> Result<Actor> {
+    if s == "human" {
+        Ok(Actor::Human)
+    } else if let Some(n) = s.strip_prefix("agent:") {
+        Ok(Actor::Agent(n.to_string()))
+    } else {
+        Err(Error::Invalid(format!("bad actor {s:?}")))
+    }
+}
+
+fn json_err(e: serde_json::Error) -> Error {
+    Error::Invalid(format!("bad json: {e}"))
+}
+
+const TASK_COLS: &str = "id, title, notes, status, agent_policy, due_at, remind_at, project, tags, \
+     created_by, source, claim_agent, claimed_at, lease_expires_at, created_at, updated_at";
+
+fn row_to_task(r: &Row) -> Result<Task> {
+    let source: Option<String> = r.get(10)?;
+    let claim_agent: Option<String> = r.get(11)?;
+    let claimed_at: Option<String> = r.get(12)?;
+    let lease: Option<String> = r.get(13)?;
+    let claim = match (claim_agent, claimed_at, lease) {
+        (Some(agent), Some(c), Some(l)) => Some(Claim {
+            agent,
+            claimed_at: parse_ts(&c)?,
+            lease_expires_at: parse_ts(&l)?,
+        }),
+        _ => None,
+    };
+    Ok(Task {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        notes: r.get(2)?,
+        status: parse_status(&r.get::<_, String>(3)?)?,
+        agent_policy: parse_policy(&r.get::<_, String>(4)?)?,
+        due_at: opt_ts(r.get(5)?)?,
+        remind_at: opt_ts(r.get(6)?)?,
+        project: r.get(7)?,
+        tags: serde_json::from_str(&r.get::<_, String>(8)?).map_err(json_err)?,
+        created_by: parse_actor(&r.get::<_, String>(9)?)?,
+        source: source.map(|s| serde_json::from_str(&s)).transpose().map_err(json_err)?,
+        claim,
+        created_at: parse_ts(&r.get::<_, String>(14)?)?,
+        updated_at: parse_ts(&r.get::<_, String>(15)?)?,
+    })
+}
+
+/// Inserts the task (ignoring `task.id`) and returns the assigned id.
+pub fn insert_task(tx: &Transaction, t: &Task) -> Result<i64> {
+    tx.execute(
+        "INSERT INTO tasks (title, notes, status, agent_policy, due_at, remind_at, project, tags, \
+         created_by, source, claim_agent, claimed_at, lease_expires_at, created_at, updated_at) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+        params![
+            t.title,
+            t.notes,
+            status_str(t.status),
+            policy_str(t.agent_policy),
+            t.due_at.as_ref().map(ts),
+            t.remind_at.as_ref().map(ts),
+            t.project,
+            serde_json::to_string(&t.tags).map_err(json_err)?,
+            actor_str(&t.created_by),
+            t.source.as_ref().map(serde_json::to_string).transpose().map_err(json_err)?,
+            t.claim.as_ref().map(|c| c.agent.clone()),
+            t.claim.as_ref().map(|c| ts(&c.claimed_at)),
+            t.claim.as_ref().map(|c| ts(&c.lease_expires_at)),
+            ts(&t.created_at),
+            ts(&t.updated_at),
+        ],
+    )?;
+    Ok(tx.last_insert_rowid())
+}
+
+pub fn get_task(tx: &Transaction, id: i64) -> Result<Option<Task>> {
+    let sql = format!("SELECT {TASK_COLS} FROM tasks WHERE id = ?1");
+    tx.query_row(&sql, [id], |r| Ok(row_to_task(r)))
+        .optional()?
+        .transpose()
+}
+
+pub fn update_task(tx: &Transaction, t: &Task) -> Result<()> {
+    let n = tx.execute(
+        "UPDATE tasks SET title=?2, notes=?3, status=?4, agent_policy=?5, due_at=?6, remind_at=?7, \
+         project=?8, tags=?9, created_by=?10, source=?11, claim_agent=?12, claimed_at=?13, \
+         lease_expires_at=?14, created_at=?15, updated_at=?16 WHERE id=?1",
+        params![
+            t.id,
+            t.title,
+            t.notes,
+            status_str(t.status),
+            policy_str(t.agent_policy),
+            t.due_at.as_ref().map(ts),
+            t.remind_at.as_ref().map(ts),
+            t.project,
+            serde_json::to_string(&t.tags).map_err(json_err)?,
+            actor_str(&t.created_by),
+            t.source.as_ref().map(serde_json::to_string).transpose().map_err(json_err)?,
+            t.claim.as_ref().map(|c| c.agent.clone()),
+            t.claim.as_ref().map(|c| ts(&c.claimed_at)),
+            t.claim.as_ref().map(|c| ts(&c.lease_expires_at)),
+            ts(&t.created_at),
+            ts(&t.updated_at),
+        ],
+    )?;
+    if n == 0 {
+        return Err(Error::NotFound);
+    }
+    Ok(())
+}
+
+pub fn delete_task(tx: &Transaction, id: i64) -> Result<()> {
+    if tx.execute("DELETE FROM tasks WHERE id = ?1", [id])? == 0 {
+        return Err(Error::NotFound);
+    }
+    Ok(())
+}
+
+pub fn list_tasks(tx: &Transaction, f: &TaskFilter) -> Result<Vec<Task>> {
+    let mut conds: Vec<String> = Vec::new();
+    let mut args: Vec<Value> = Vec::new();
+    if let Some(sts) = &f.status {
+        if sts.is_empty() {
+            return Ok(vec![]);
+        }
+        conds.push(format!("status IN ({})", vec!["?"; sts.len()].join(",")));
+        args.extend(sts.iter().map(|s| Value::from(status_str(*s).to_string())));
+    }
+    if let Some(p) = f.policy {
+        conds.push("agent_policy = ?".into());
+        args.push(Value::from(policy_str(p).to_string()));
+    }
+    if let Some(p) = &f.project {
+        conds.push("project = ?".into());
+        args.push(Value::from(p.clone()));
+    }
+    if let Some(a) = &f.claimed_by {
+        conds.push("claim_agent = ?".into());
+        args.push(Value::from(a.clone()));
+    }
+    if let Some(d) = &f.due_before {
+        conds.push("due_at IS NOT NULL AND due_at < ?".into());
+        args.push(Value::from(ts(d)));
+    }
+    let mut sql = format!("SELECT {TASK_COLS} FROM tasks");
+    if !conds.is_empty() {
+        sql.push_str(" WHERE ");
+        sql.push_str(&conds.join(" AND "));
+    }
+    sql.push_str(" ORDER BY id");
+    let mut stmt = tx.prepare(&sql)?;
+    let rows = stmt.query_map(params_from_iter(args), |r| Ok(row_to_task(r)))?;
+    rows.map(|r| r?).collect()
+}
+
+pub fn insert_comment(tx: &Transaction, c: &Comment) -> Result<i64> {
+    tx.execute(
+        "INSERT INTO comments (task_id, author, text, created_at) VALUES (?1,?2,?3,?4)",
+        params![c.task_id, actor_str(&c.author), c.text, ts(&c.created_at)],
+    )?;
+    Ok(tx.last_insert_rowid())
+}
+
+pub fn list_comments(tx: &Transaction, task_id: i64) -> Result<Vec<Comment>> {
+    let mut stmt = tx.prepare(
+        "SELECT id, task_id, author, text, created_at FROM comments WHERE task_id = ?1 ORDER BY id",
+    )?;
+    let rows = stmt.query_map([task_id], |r| {
+        Ok((|| -> Result<Comment> {
+            Ok(Comment {
+                id: r.get(0)?,
+                task_id: r.get(1)?,
+                author: parse_actor(&r.get::<_, String>(2)?)?,
+                text: r.get(3)?,
+                created_at: parse_ts(&r.get::<_, String>(4)?)?,
+            })
+        })())
+    })?;
+    rows.map(|r| r?).collect()
+}
+
+pub fn insert_activity(tx: &Transaction, a: &ActivityEntry) -> Result<i64> {
+    tx.execute(
+        "INSERT INTO activity (task_id, actor, action, before, after, at) VALUES (?1,?2,?3,?4,?5,?6)",
+        params![
+            a.task_id,
+            actor_str(&a.actor),
+            a.action,
+            a.before.as_ref().map(|v| v.to_string()),
+            a.after.as_ref().map(|v| v.to_string()),
+            ts(&a.at),
+        ],
+    )?;
+    Ok(tx.last_insert_rowid())
+}
+
+pub fn list_activity(tx: &Transaction, task_id: i64) -> Result<Vec<ActivityEntry>> {
+    let mut stmt = tx.prepare(
+        "SELECT id, task_id, actor, action, before, after, at FROM activity \
+         WHERE task_id = ?1 ORDER BY id",
+    )?;
+    let rows = stmt.query_map([task_id], |r| {
+        Ok((|| -> Result<ActivityEntry> {
+            let before: Option<String> = r.get(4)?;
+            let after: Option<String> = r.get(5)?;
+            Ok(ActivityEntry {
+                id: r.get(0)?,
+                task_id: r.get(1)?,
+                actor: parse_actor(&r.get::<_, String>(2)?)?,
+                action: r.get(3)?,
+                before: before.map(|s| serde_json::from_str(&s)).transpose().map_err(json_err)?,
+                after: after.map(|s| serde_json::from_str(&s)).transpose().map_err(json_err)?,
+                at: parse_ts(&r.get::<_, String>(6)?)?,
+            })
+        })())
+    })?;
+    rows.map(|r| r?).collect()
+}
