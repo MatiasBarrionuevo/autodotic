@@ -1,6 +1,7 @@
 pub mod checks;
 pub mod clock;
 pub mod error;
+pub mod mcp;
 pub mod model;
 pub mod notify;
 pub mod perms;

@@ -1,0 +1,396 @@
+//! The MCP tools agents use. Arguments mirror `NewTask`/`TaskPatch`/
+//! `TaskFilter` in snake_case with RFC 3339 dates; results are JSON text.
+//! The actor always comes from the verified token (`auth::layer`), never
+//! from tool arguments.
+
+use crate::checks::{ApprovalState, Check, CheckDef};
+use crate::service::{NewTask, Service, TaskDetail, TaskPatch};
+use crate::{
+    ActivityEntry, Actor, AgentPolicy, Comment, Error, SourceContext, Status, Task, TaskFilter,
+};
+use chrono::{DateTime, Utc};
+use http::request::Parts;
+use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::tool::Extension;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{CallToolResult, ContentBlock};
+use rmcp::{tool, tool_handler, tool_router, ErrorData, ServerHandler};
+use schemars::JsonSchema;
+use serde::{Deserialize, Deserializer, Serialize};
+
+type ToolResult = std::result::Result<CallToolResult, ErrorData>;
+
+/// Distinguishes an absent field (`None`) from an explicit `null` (`Some(None)`).
+fn double_option<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ListTasksArgs {
+    /// Only tasks in one of these statuses.
+    #[serde(default)]
+    pub status: Option<Vec<Status>>,
+    /// Only tasks with this agent policy.
+    #[serde(default)]
+    pub policy: Option<AgentPolicy>,
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Only tasks currently claimed by this agent name.
+    #[serde(default)]
+    pub claimed_by: Option<String>,
+    /// Only tasks due before this RFC 3339 time.
+    #[serde(default)]
+    pub due_before: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TaskIdArgs {
+    pub task_id: i64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CreateTaskArgs {
+    pub title: String,
+    #[serde(default)]
+    pub notes: String,
+    /// RFC 3339 due date.
+    #[serde(default)]
+    pub due_at: Option<DateTime<Utc>>,
+    /// RFC 3339 time for a one-shot reminder notification.
+    #[serde(default)]
+    pub remind_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Where this task came from (repo, branch, session link, note).
+    #[serde(default)]
+    pub source: Option<SourceContext>,
+}
+
+/// Omitted fields are left unchanged; `null` clears a clearable field.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct UpdateTaskArgs {
+    pub task_id: i64,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default, deserialize_with = "double_option")]
+    #[schemars(with = "Option<DateTime<Utc>>")]
+    pub due_at: Option<Option<DateTime<Utc>>>,
+    #[serde(default, deserialize_with = "double_option")]
+    #[schemars(with = "Option<DateTime<Utc>>")]
+    pub remind_at: Option<Option<DateTime<Utc>>>,
+    #[serde(default, deserialize_with = "double_option")]
+    #[schemars(with = "Option<String>")]
+    pub project: Option<Option<String>>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    /// Agents may only set `human_only`.
+    #[serde(default)]
+    pub agent_policy: Option<AgentPolicy>,
+    #[serde(default)]
+    pub source: Option<SourceContext>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AddCommentArgs {
+    pub task_id: i64,
+    pub text: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ProposeCheckArgs {
+    pub task_id: i64,
+    pub check: CheckDef,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GetCheckRunsArgs {
+    pub check_id: i64,
+    /// Maximum runs to return (default 20).
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// What an agent sees of a check: the definition and its approval state,
+/// but not the approved hash.
+#[derive(Debug, Serialize)]
+struct AgentCheckView {
+    id: i64,
+    def: CheckDef,
+    approval: ApprovalState,
+    proposed_by: Actor,
+    paused: bool,
+    last_match: Option<bool>,
+    next_run_at: Option<DateTime<Utc>>,
+}
+
+impl From<Check> for AgentCheckView {
+    fn from(c: Check) -> Self {
+        AgentCheckView {
+            id: c.id,
+            def: c.def,
+            approval: c.approval,
+            proposed_by: c.proposed_by,
+            paused: c.paused,
+            last_match: c.last_match,
+            next_run_at: c.next_run_at,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct AgentTaskView {
+    task: Task,
+    comments: Vec<Comment>,
+    activity: Vec<ActivityEntry>,
+    check: Option<AgentCheckView>,
+}
+
+impl From<TaskDetail> for AgentTaskView {
+    fn from(d: TaskDetail) -> Self {
+        let mut activity = d.activity;
+        // Check activity entries embed whole `Check`s; keep the hash out there too.
+        for e in &mut activity {
+            for snapshot in [e.before.as_mut(), e.after.as_mut()].into_iter().flatten() {
+                if let Some(obj) = snapshot.as_object_mut() {
+                    obj.remove("approved_hash");
+                }
+            }
+        }
+        AgentTaskView {
+            task: d.task,
+            comments: d.comments,
+            activity,
+            check: d.check.map(AgentCheckView::from),
+        }
+    }
+}
+
+/// The text agents see for a failed call; database details are not leaked.
+pub fn error_text(e: &Error) -> String {
+    match e {
+        Error::Forbidden(m) => format!("Not allowed: {m}"),
+        Error::NotFound => "Not found".into(),
+        Error::Invalid(m) => format!("Invalid: {m}"),
+        Error::Db(_) | Error::Io(_) => "Internal error".into(),
+    }
+}
+
+fn tool_error(text: impl Into<String>) -> ToolResult {
+    Ok(CallToolResult::error(vec![ContentBlock::text(text)]))
+}
+
+/// The agent `auth::layer` attached to this HTTP request.
+fn actor(parts: &Parts) -> Option<Actor> {
+    parts.extensions.get::<Actor>().cloned()
+}
+
+/// Runs a blocking service call and turns its outcome into a tool result.
+async fn run<T, F>(parts: &Parts, f: F) -> ToolResult
+where
+    T: Serialize + Send + 'static,
+    F: FnOnce(&Actor) -> crate::Result<T> + Send + 'static,
+{
+    let Some(actor) = actor(parts) else {
+        return tool_error("Not allowed: unauthenticated");
+    };
+    match tokio::task::spawn_blocking(move || f(&actor)).await {
+        Ok(Ok(value)) => match serde_json::to_string(&value) {
+            Ok(json) => Ok(CallToolResult::success(vec![ContentBlock::text(json)])),
+            Err(_) => tool_error("Internal error"),
+        },
+        Ok(Err(e)) => tool_error(error_text(&e)),
+        Err(_) => tool_error("Internal error"),
+    }
+}
+
+#[derive(Clone)]
+pub struct DoticTools {
+    service: Service,
+    tool_router: ToolRouter<Self>,
+}
+
+#[tool_router]
+impl DoticTools {
+    pub fn new(service: Service) -> Self {
+        DoticTools {
+            service,
+            tool_router: Self::tool_router(),
+        }
+    }
+
+    #[tool(
+        description = "List tasks, optionally filtered by status, agent policy, project, claimant or due date; every task is readable."
+    )]
+    async fn list_tasks(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(a): Parameters<ListTasksArgs>,
+    ) -> ToolResult {
+        let svc = self.service.clone();
+        let filter = TaskFilter {
+            status: a.status,
+            policy: a.policy,
+            project: a.project,
+            claimed_by: a.claimed_by,
+            due_before: a.due_before,
+        };
+        run(&parts, move |actor| svc.list_tasks(actor, filter)).await
+    }
+
+    #[tool(
+        description = "Get a task with its comments, activity history and check (with its approval state); every task is readable."
+    )]
+    async fn get_task(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(a): Parameters<TaskIdArgs>,
+    ) -> ToolResult {
+        let svc = self.service.clone();
+        run(&parts, move |actor| {
+            svc.get_task(actor, a.task_id).map(AgentTaskView::from)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Create a task, e.g. a follow-up you could not finish; tasks you create are always human-only until a human marks them agent-ok."
+    )]
+    async fn create_task(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(a): Parameters<CreateTaskArgs>,
+    ) -> ToolResult {
+        let svc = self.service.clone();
+        let input = NewTask {
+            title: a.title,
+            notes: a.notes,
+            due_at: a.due_at,
+            remind_at: a.remind_at,
+            project: a.project,
+            tags: a.tags,
+            source: a.source,
+            agent_policy: None,
+        };
+        run(&parts, move |actor| svc.create_task(actor, input)).await
+    }
+
+    #[tool(
+        description = "Edit a task: changing fields other than source and agent_policy requires your active claim on an agent-ok task, agent_policy can only be tightened to human_only, and status changes go through claim_task/release_task/complete_task."
+    )]
+    async fn update_task(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(a): Parameters<UpdateTaskArgs>,
+    ) -> ToolResult {
+        let svc = self.service.clone();
+        let patch = TaskPatch {
+            title: a.title,
+            notes: a.notes,
+            due_at: a.due_at,
+            remind_at: a.remind_at,
+            project: a.project,
+            tags: a.tags,
+            agent_policy: a.agent_policy,
+            source: a.source,
+            status: None,
+        };
+        run(&parts, move |actor| {
+            svc.update_task(actor, a.task_id, patch)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Add a comment to any task (progress notes, findings, hand-off context); it renews your claim if you hold one."
+    )]
+    async fn add_comment(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(a): Parameters<AddCommentArgs>,
+    ) -> ToolResult {
+        let svc = self.service.clone();
+        run(&parts, move |actor| {
+            svc.add_comment(actor, a.task_id, a.text)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Only tasks marked agent-ok can be claimed; claims expire after 2h of inactivity."
+    )]
+    async fn claim_task(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(a): Parameters<TaskIdArgs>,
+    ) -> ToolResult {
+        let svc = self.service.clone();
+        run(&parts, move |actor| svc.claim_task(actor, a.task_id)).await
+    }
+
+    #[tool(
+        description = "Give up your claim and return the task to open; you must hold the active claim."
+    )]
+    async fn release_task(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(a): Parameters<TaskIdArgs>,
+    ) -> ToolResult {
+        let svc = self.service.clone();
+        run(&parts, move |actor| svc.release_task(actor, a.task_id)).await
+    }
+
+    #[tool(description = "Mark a task done; you must hold an active claim on it.")]
+    async fn complete_task(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(a): Parameters<TaskIdArgs>,
+    ) -> ToolResult {
+        let svc = self.service.clone();
+        run(&parts, move |actor| svc.complete_task(actor, a.task_id)).await
+    }
+
+    #[tool(
+        description = "Propose (or replace) the task's scheduled check; commands never run until a human approves them in the app, and every proposal you make resets approval to pending."
+    )]
+    async fn propose_check(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(a): Parameters<ProposeCheckArgs>,
+    ) -> ToolResult {
+        let svc = self.service.clone();
+        run(&parts, move |actor| {
+            svc.set_check(actor, a.task_id, a.check)
+                .map(AgentCheckView::from)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "List a check's recent runs, newest first; command output is included only for agent-ok tasks."
+    )]
+    async fn get_check_runs(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(a): Parameters<GetCheckRunsArgs>,
+    ) -> ToolResult {
+        let svc = self.service.clone();
+        let limit = a.limit.unwrap_or(20);
+        run(&parts, move |actor| {
+            svc.get_check_runs(actor, a.check_id, limit)
+        })
+        .await
+    }
+}
+
+#[tool_handler(
+    router = self.tool_router,
+    name = "auto-dotic",
+    instructions = "AuTo-DoTic is the human's to-do list. Record follow-ups you cannot finish with create_task; work on a task only after claim_task succeeds (agent-ok tasks only); never expect a proposed check command to run before a human approves it."
+)]
+impl ServerHandler for DoticTools {}

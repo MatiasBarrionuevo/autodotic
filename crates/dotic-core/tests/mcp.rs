@@ -1,0 +1,424 @@
+use chrono::{TimeZone, Utc};
+use dotic_core::checks::ApprovalState;
+use dotic_core::mcp::serve_mcp;
+use dotic_core::service::Service;
+use dotic_core::tokens::create_token;
+use dotic_core::*;
+use reqwest::StatusCode;
+use serde_json::{json, Value};
+use std::net::SocketAddr;
+use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
+
+struct Env {
+    addr: SocketAddr,
+    token: String,
+    svc: Service,
+    shutdown: CancellationToken,
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        self.shutdown.cancel();
+    }
+}
+
+async fn start() -> Env {
+    let t0 = Utc.with_ymd_and_hms(2026, 11, 28, 9, 0, 0).unwrap();
+    let clock = Arc::new(FakeClock::new(t0));
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let svc = Service::new(store.clone(), clock);
+    let (_, token) = create_token(&store, "claude-code", t0).unwrap();
+    let shutdown = CancellationToken::new();
+    let addr = serve_mcp(svc.clone(), store, 0, shutdown.clone())
+        .await
+        .unwrap();
+    Env {
+        addr,
+        token,
+        svc,
+        shutdown,
+    }
+}
+
+/// Minimal MCP client speaking raw JSON-RPC over Streamable HTTP.
+struct Client {
+    http: reqwest::Client,
+    url: String,
+    token: Option<String>,
+    session: Option<String>,
+    next_id: u64,
+}
+
+impl Client {
+    fn new(env: &Env) -> Client {
+        Client {
+            http: reqwest::Client::new(),
+            url: format!("http://{}/mcp", env.addr),
+            token: Some(env.token.clone()),
+            session: None,
+            next_id: 1,
+        }
+    }
+
+    fn request(&self, body: &Value) -> reqwest::RequestBuilder {
+        let mut req = self
+            .http
+            .post(&self.url)
+            .header("Accept", "application/json, text/event-stream")
+            .header("Content-Type", "application/json")
+            .body(body.to_string());
+        if let Some(t) = &self.token {
+            req = req.header("Authorization", format!("Bearer {t}"));
+        }
+        if let Some(s) = &self.session {
+            req = req.header("Mcp-Session-Id", s);
+        }
+        req
+    }
+
+    /// Sends a JSON-RPC request and returns its `result` (panics on transport errors).
+    async fn rpc(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        let body = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        let resp = self.request(&body).send().await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{method}");
+        if let Some(s) = resp.headers().get("mcp-session-id") {
+            self.session = Some(s.to_str().unwrap().to_string());
+        }
+        let is_sse = resp
+            .headers()
+            .get("content-type")
+            .is_some_and(|v| v.to_str().unwrap().starts_with("text/event-stream"));
+        let text = resp.text().await.unwrap();
+        let msg: Value = if is_sse {
+            text.lines()
+                .filter_map(|l| l.strip_prefix("data:"))
+                .filter_map(|d| serde_json::from_str::<Value>(d.trim()).ok())
+                .find(|v| v.get("id") == Some(&json!(id)))
+                .expect("response in SSE stream")
+        } else {
+            serde_json::from_str(&text).unwrap()
+        };
+        assert!(msg.get("error").is_none(), "{method}: {msg}");
+        msg["result"].clone()
+    }
+
+    async fn initialize(&mut self) {
+        self.rpc(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"}
+            }),
+        )
+        .await;
+        let note = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+        let resp = self.request(&note).send().await.unwrap();
+        assert!(resp.status().is_success(), "initialized: {}", resp.status());
+    }
+
+    /// Calls a tool; returns (is_error, text of the first content block).
+    async fn call(&mut self, name: &str, args: Value) -> (bool, String) {
+        let r = self
+            .rpc("tools/call", json!({"name": name, "arguments": args}))
+            .await;
+        let text = r["content"][0]["text"].as_str().unwrap_or("").to_string();
+        (r["isError"].as_bool().unwrap_or(false), text)
+    }
+}
+
+async fn connected(env: &Env) -> Client {
+    let mut c = Client::new(env);
+    c.initialize().await;
+    c
+}
+
+fn init_body() -> Value {
+    json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "test", "version": "0"}}})
+}
+
+#[tokio::test]
+async fn rejects_missing_and_bad_tokens() {
+    let env = start().await;
+    let mut c = Client::new(&env);
+    c.token = None;
+    let resp = c.request(&init_body()).send().await.unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    c.token = Some("adt_not-a-real-token".into());
+    let resp = c.request(&init_body()).send().await.unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    let resp = c
+        .request(&init_body())
+        .header("Authorization", format!("Basic {}", env.token))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn rejects_foreign_origin_and_host() {
+    let env = start().await;
+    let c = Client::new(&env);
+    let port = env.addr.port();
+
+    let resp = c
+        .request(&init_body())
+        .header("Origin", "https://evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    let resp = c
+        .request(&init_body())
+        .header("Host", format!("evil.example:{port}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    // Right host, wrong port.
+    let resp = c
+        .request(&init_body())
+        .header("Host", format!("localhost:{}", port.wrapping_add(1)))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    // Local origins and localhost Host are accepted.
+    let resp = c
+        .request(&init_body())
+        .header("Host", format!("localhost:{port}"))
+        .header("Origin", format!("http://localhost:{port}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn lists_all_ten_tools() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let r = c.rpc("tools/list", json!({})).await;
+    let mut names: Vec<&str> = r["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "add_comment",
+            "claim_task",
+            "complete_task",
+            "create_task",
+            "get_check_runs",
+            "get_task",
+            "list_tasks",
+            "propose_check",
+            "release_task",
+            "update_task",
+        ]
+    );
+    for t in r["tools"].as_array().unwrap() {
+        assert!(!t["description"].as_str().unwrap_or("").is_empty(), "{t}");
+    }
+    let propose = r["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "propose_check")
+        .unwrap();
+    assert!(propose["description"]
+        .as_str()
+        .unwrap()
+        .contains("never run until a human approves"));
+}
+
+#[tokio::test]
+async fn agent_create_then_claim_human_only_is_refused() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let (err, text) = c
+        .call("create_task", json!({"title": "fix flaky test"}))
+        .await;
+    assert!(!err, "{text}");
+    let task: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(task["agent_policy"], "human_only");
+
+    let (err, text) = c.call("claim_task", json!({"task_id": task["id"]})).await;
+    assert!(err);
+    assert!(text.starts_with("Not allowed: "), "{text}");
+    assert!(text.contains("human-only"), "{text}");
+}
+
+#[tokio::test]
+async fn actor_name_comes_from_token() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let (err, text) = c
+        .call(
+            "create_task",
+            json!({"title": "follow up", "due_at": "2026-12-01T10:00:00Z", "tags": ["x"]}),
+        )
+        .await;
+    assert!(!err, "{text}");
+    let id = serde_json::from_str::<Value>(&text).unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let detail = env.svc.get_task(&Actor::Human, id).unwrap();
+    assert_eq!(detail.task.created_by, Actor::Agent("claude-code".into()));
+    assert_eq!(
+        detail.task.due_at,
+        Some(Utc.with_ymd_and_hms(2026, 12, 1, 10, 0, 0).unwrap())
+    );
+}
+
+#[tokio::test]
+async fn propose_check_lands_pending() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let id = env
+        .svc
+        .create_task(
+            &Actor::Human,
+            service::NewTask {
+                title: "deploy".into(),
+                notes: String::new(),
+                due_at: None,
+                remind_at: None,
+                project: None,
+                tags: vec![],
+                source: None,
+                agent_policy: Some(AgentPolicy::AgentOk),
+            },
+        )
+        .unwrap()
+        .id;
+    let check = json!({
+        "command": "curl -sf http://localhost:8080/health",
+        "working_dir": null,
+        "schedule": {"type": "interval", "every_secs": 300},
+        "conditions": [{"type": "exit_code", "op": "eq", "value": 0}],
+        "combinator": "all",
+        "notify_mode": "on_match",
+        "timeout_secs": 30
+    });
+    let (err, text) = c
+        .call("propose_check", json!({"task_id": id, "check": check}))
+        .await;
+    assert!(!err, "{text}");
+    let stored = env.svc.get_task(&Actor::Human, id).unwrap().check.unwrap();
+    assert_eq!(stored.approval, ApprovalState::Pending);
+    assert_eq!(stored.proposed_by, Actor::Agent("claude-code".into()));
+
+    let (err, text) = c.call("get_task", json!({"task_id": id})).await;
+    assert!(!err, "{text}");
+    let detail: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(detail["check"]["approval"], "pending");
+    assert!(!text.contains("approved_hash"), "{text}");
+}
+
+#[tokio::test]
+async fn errors_map_to_tool_errors() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let (err, text) = c.call("get_task", json!({"task_id": 999})).await;
+    assert!(err);
+    assert_eq!(text, "Not found");
+
+    let (err, text) = c.call("create_task", json!({"title": "  "})).await;
+    assert!(err);
+    assert!(text.starts_with("Invalid: "), "{text}");
+}
+
+#[tokio::test]
+async fn shutdown_stops_server() {
+    let env = start().await;
+    env.shutdown.cancel();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let c = Client::new(&env);
+    assert!(c.request(&init_body()).send().await.is_err());
+}
+
+#[tokio::test]
+async fn agent_ok_claim_update_complete_flow() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let id = env
+        .svc
+        .create_task(
+            &Actor::Human,
+            service::NewTask {
+                title: "bump deps".into(),
+                notes: String::new(),
+                due_at: Some(Utc.with_ymd_and_hms(2026, 12, 1, 10, 0, 0).unwrap()),
+                remind_at: None,
+                project: Some("web".into()),
+                tags: vec![],
+                source: None,
+                agent_policy: Some(AgentPolicy::AgentOk),
+            },
+        )
+        .unwrap()
+        .id;
+
+    let (err, text) = c
+        .call("update_task", json!({"task_id": id, "notes": "x"}))
+        .await;
+    assert!(err && text.contains("claim"), "{text}");
+
+    let (err, text) = c.call("claim_task", json!({"task_id": id})).await;
+    assert!(!err, "{text}");
+    let (err, text) = c
+        .call(
+            "update_task",
+            json!({"task_id": id, "notes": "in progress", "due_at": null}),
+        )
+        .await;
+    assert!(!err, "{text}");
+    let t = env.svc.get_task(&Actor::Human, id).unwrap().task;
+    assert_eq!(t.notes, "in progress");
+    assert_eq!(t.due_at, None);
+    assert_eq!(t.project.as_deref(), Some("web"), "omitted field unchanged");
+
+    let (err, text) = c
+        .call("list_tasks", json!({"claimed_by": "claude-code"}))
+        .await;
+    assert!(!err, "{text}");
+    let listed: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+
+    let check = json!({
+        "command": null, "working_dir": null,
+        "schedule": {"type": "interval", "every_secs": 3600},
+        "conditions": [], "combinator": "all", "notify_mode": "always", "timeout_secs": 60
+    });
+    let (err, text) = c
+        .call("propose_check", json!({"task_id": id, "check": check}))
+        .await;
+    assert!(!err, "{text}");
+    let check_id = serde_json::from_str::<Value>(&text).unwrap()["id"].clone();
+    let (err, text) = c
+        .call("get_check_runs", json!({"check_id": check_id}))
+        .await;
+    assert!(!err, "{text}");
+    assert_eq!(text, "[]");
+
+    let (err, text) = c.call("complete_task", json!({"task_id": id})).await;
+    assert!(!err, "{text}");
+    let t = env.svc.get_task(&Actor::Human, id).unwrap().task;
+    assert_eq!(t.status, Status::Done);
+}
