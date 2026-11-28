@@ -154,3 +154,10 @@ pub fn list_scheduled(tx: &Transaction) -> Result<Vec<Check>> {
     let rows = stmt.query_map([], |r| Ok(row_to_check(r)))?;
     rows.map(|r| r?).collect()
 }
+
+/// Highest check run id so far (0 when empty).
+pub fn max_run_id(tx: &Transaction) -> Result<i64> {
+    let sql = "SELECT COALESCE(MAX(id), 0) FROM check_runs";
+    let max = tx.query_row(sql, [], |r| r.get(0))?;
+    Ok(max)
+}

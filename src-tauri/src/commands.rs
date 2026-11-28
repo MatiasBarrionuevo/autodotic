@@ -1,0 +1,564 @@
+//! Tauri commands for the UI. Every call acts as `Actor::Human`; mutations
+//! publish `"data-changed"` so the UI refreshes.
+
+use crate::settings::Settings;
+use crate::startup::McpServer;
+use crate::{notifier, tray};
+use chrono::{DateTime, Utc};
+use dotic_core::checks::{Check, CheckDef, CheckRun};
+use dotic_core::service::{NewTask, Service, TaskDetail, TaskPatch};
+use dotic_core::tokens::{self, AgentToken};
+use dotic_core::{
+    ActivityEntry, Actor, AgentPolicy, Comment, SourceContext, Status, Store, Task, TaskFilter,
+};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_autostart::ManagerExt as _;
+
+pub const DATA_CHANGED: &str = "data-changed";
+
+pub struct AppState {
+    pub service: Service,
+    pub store: Arc<Store>,
+    pub mcp: Arc<McpServer>,
+    pub settings: Mutex<Settings>,
+    pub settings_path: PathBuf,
+    /// Last published data fingerprint; the poller emits when it moves.
+    pub fingerprint: Mutex<Option<(i64, i64)>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Emits `"data-changed"` and refreshes the tray counts, recording the
+/// current fingerprint so the poller does not publish the same change again.
+pub fn publish_change(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if let Ok(fp) = state.service.data_fingerprint() {
+        *lock(&state.fingerprint) = Some(fp);
+    }
+    if let Err(e) = app.emit(DATA_CHANGED, ()) {
+        eprintln!("emit {DATA_CHANGED} failed: {e}");
+    }
+    tray::refresh(app);
+}
+
+/// Poller step: publishes changes made outside the UI (MCP, scheduler).
+pub fn publish_if_changed(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let fp = match state.service.data_fingerprint() {
+        Ok(fp) => fp,
+        Err(e) => {
+            eprintln!("data fingerprint failed: {e}");
+            return;
+        }
+    };
+    if *lock(&state.fingerprint) != Some(fp) {
+        publish_change(app);
+    }
+}
+
+type CmdResult<T> = Result<T, String>;
+
+fn err(e: dotic_core::Error) -> String {
+    e.to_string()
+}
+
+const HUMAN: Actor = Actor::Human;
+
+// ---- DTOs --------------------------------------------------------------
+
+/// Missing field -> `None` (unchanged); `null` -> `Some(None)` (clear).
+fn double_option<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct TaskFilterDto {
+    pub status: Option<Vec<Status>>,
+    pub policy: Option<AgentPolicy>,
+    pub project: Option<String>,
+    pub claimed_by: Option<String>,
+    pub due_before: Option<DateTime<Utc>>,
+}
+
+impl From<TaskFilterDto> for TaskFilter {
+    fn from(f: TaskFilterDto) -> Self {
+        TaskFilter {
+            status: f.status,
+            policy: f.policy,
+            project: f.project,
+            claimed_by: f.claimed_by,
+            due_before: f.due_before,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NewTaskDto {
+    pub title: String,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub due_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub remind_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub source: Option<SourceContext>,
+    #[serde(default)]
+    pub agent_policy: Option<AgentPolicy>,
+}
+
+impl From<NewTaskDto> for NewTask {
+    fn from(n: NewTaskDto) -> Self {
+        NewTask {
+            title: n.title,
+            notes: n.notes,
+            due_at: n.due_at,
+            remind_at: n.remind_at,
+            project: n.project,
+            tags: n.tags,
+            source: n.source,
+            agent_policy: n.agent_policy,
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct TaskPatchDto {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub due_at: Option<Option<DateTime<Utc>>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub remind_at: Option<Option<DateTime<Utc>>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub project: Option<Option<String>>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub agent_policy: Option<AgentPolicy>,
+    #[serde(default)]
+    pub source: Option<SourceContext>,
+    #[serde(default)]
+    pub status: Option<Status>,
+}
+
+impl From<TaskPatchDto> for TaskPatch {
+    fn from(p: TaskPatchDto) -> Self {
+        TaskPatch {
+            title: p.title,
+            notes: p.notes,
+            due_at: p.due_at,
+            remind_at: p.remind_at,
+            project: p.project,
+            tags: p.tags,
+            agent_policy: p.agent_policy,
+            source: p.source,
+            status: p.status,
+        }
+    }
+}
+
+/// A check plus the hash of its current definition; the UI passes that hash
+/// back to `approve_check` as proof of what it displayed.
+#[derive(Debug, Serialize)]
+pub struct CheckDto {
+    #[serde(flatten)]
+    pub check: Check,
+    pub current_hash: String,
+}
+
+impl From<Check> for CheckDto {
+    fn from(check: Check) -> Self {
+        CheckDto {
+            current_hash: check.current_hash(),
+            check,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct TaskDetailDto {
+    pub task: Task,
+    pub comments: Vec<Comment>,
+    pub activity: Vec<ActivityEntry>,
+    pub check: Option<CheckDto>,
+}
+
+impl From<TaskDetail> for TaskDetailDto {
+    fn from(d: TaskDetail) -> Self {
+        TaskDetailDto {
+            task: d.task,
+            comments: d.comments,
+            activity: d.activity,
+            check: d.check.map(CheckDto::from),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct PendingCheckDto {
+    pub task: Task,
+    pub check: CheckDto,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TokenDto {
+    pub id: i64,
+    pub name: String,
+    pub created_at: DateTime<Utc>,
+    pub last_used_at: Option<DateTime<Utc>>,
+    pub revoked: bool,
+}
+
+impl From<AgentToken> for TokenDto {
+    fn from(t: AgentToken) -> Self {
+        TokenDto {
+            id: t.id,
+            name: t.name,
+            created_at: t.created_at,
+            last_used_at: t.last_used_at,
+            revoked: t.revoked,
+        }
+    }
+}
+
+/// `plaintext` is shown once; only its hash is stored.
+#[derive(Debug, Serialize)]
+pub struct CreatedTokenDto {
+    pub token: TokenDto,
+    pub plaintext: String,
+}
+
+// ---- Commands ----------------------------------------------------------
+
+#[tauri::command]
+pub async fn list_tasks(
+    state: State<'_, AppState>,
+    filter: Option<TaskFilterDto>,
+) -> CmdResult<Vec<Task>> {
+    let filter = filter.unwrap_or_default().into();
+    state.service.list_tasks(&HUMAN, filter).map_err(err)
+}
+
+#[tauri::command]
+pub async fn get_task(state: State<'_, AppState>, id: i64) -> CmdResult<TaskDetailDto> {
+    state
+        .service
+        .get_task(&HUMAN, id)
+        .map(Into::into)
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn create_task(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: NewTaskDto,
+) -> CmdResult<Task> {
+    let t = state
+        .service
+        .create_task(&HUMAN, input.into())
+        .map_err(err)?;
+    publish_change(&app);
+    Ok(t)
+}
+
+#[tauri::command]
+pub async fn update_task(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+    patch: TaskPatchDto,
+) -> CmdResult<Task> {
+    let t = state
+        .service
+        .update_task(&HUMAN, id, patch.into())
+        .map_err(err)?;
+    publish_change(&app);
+    Ok(t)
+}
+
+#[tauri::command]
+pub async fn add_comment(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+    text: String,
+) -> CmdResult<Comment> {
+    let c = state.service.add_comment(&HUMAN, id, text).map_err(err)?;
+    publish_change(&app);
+    Ok(c)
+}
+
+#[tauri::command]
+pub async fn delete_task(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
+    state.service.delete_task(&HUMAN, id).map_err(err)?;
+    publish_change(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_check(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: i64,
+    def: CheckDef,
+) -> CmdResult<CheckDto> {
+    let c = state.service.set_check(&HUMAN, task_id, def).map_err(err)?;
+    publish_change(&app);
+    Ok(c.into())
+}
+
+#[tauri::command]
+pub async fn approve_check(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+    expected_hash: String,
+) -> CmdResult<CheckDto> {
+    let c = state
+        .service
+        .approve_check(&HUMAN, id, &expected_hash)
+        .map_err(err)?;
+    publish_change(&app);
+    Ok(c.into())
+}
+
+#[tauri::command]
+pub async fn reject_check(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+) -> CmdResult<CheckDto> {
+    let c = state.service.reject_check(&HUMAN, id).map_err(err)?;
+    publish_change(&app);
+    Ok(c.into())
+}
+
+#[tauri::command]
+pub async fn run_now(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
+    state.service.run_now(&HUMAN, id).map_err(err)?;
+    publish_change(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn list_pending_checks(state: State<'_, AppState>) -> CmdResult<Vec<PendingCheckDto>> {
+    let pending = state.service.list_pending_checks(&HUMAN).map_err(err)?;
+    Ok(pending
+        .into_iter()
+        .map(|(task, check)| PendingCheckDto {
+            task,
+            check: check.into(),
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub async fn get_check_runs(
+    state: State<'_, AppState>,
+    id: i64,
+    limit: usize,
+) -> CmdResult<Vec<CheckRun>> {
+    state.service.get_check_runs(&HUMAN, id, limit).map_err(err)
+}
+
+#[tauri::command]
+pub async fn list_tokens(state: State<'_, AppState>) -> CmdResult<Vec<TokenDto>> {
+    let all = tokens::list_tokens(&state.store).map_err(err)?;
+    Ok(all.into_iter().map(Into::into).collect())
+}
+
+#[tauri::command]
+pub async fn create_token(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+) -> CmdResult<CreatedTokenDto> {
+    let (token, plaintext) =
+        tokens::create_token(&state.store, &name, state.service.now()).map_err(err)?;
+    publish_change(&app);
+    Ok(CreatedTokenDto {
+        token: token.into(),
+        plaintext,
+    })
+}
+
+#[tauri::command]
+pub async fn revoke_token(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
+    tokens::revoke_token(&state.store, id).map_err(err)?;
+    publish_change(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_settings(state: State<'_, AppState>) -> CmdResult<Settings> {
+    Ok(lock(&state.settings).clone())
+}
+
+/// Saves and applies the settings. A port change restarts the MCP server;
+/// if the new port cannot be bound the settings stay saved, a notification
+/// is shown and the error is returned.
+#[tauri::command]
+pub async fn set_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: Settings,
+) -> CmdResult<()> {
+    settings.validate()?;
+    let old = lock(&state.settings).clone();
+    if settings.launch_at_login != old.launch_at_login {
+        apply_autostart(&app, settings.launch_at_login)?;
+    }
+    settings
+        .save(&state.settings_path)
+        .map_err(|e| format!("couldn't save settings: {e}"))?;
+    *lock(&state.settings) = settings.clone();
+    if settings.mcp_port != old.mcp_port {
+        if let Err(msg) = state.mcp.start(settings.mcp_port).await {
+            notifier::notify_system(&app, &msg);
+            return Err(msg);
+        }
+    }
+    Ok(())
+}
+
+/// Makes the OS login item match `enabled`.
+pub fn apply_autostart(app: &AppHandle, enabled: bool) -> CmdResult<()> {
+    let auto = app.autolaunch();
+    let result = if enabled {
+        auto.enable()
+    } else {
+        auto.disable()
+    };
+    result.map_err(|e| format!("couldn't change launch at login: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dotic_core::checks::{CheckDef, Combinator, NotifyMode, Schedule};
+    use dotic_core::{AgentPolicy, Status};
+    use serde_json::json;
+
+    #[test]
+    fn task_patch_dto_tells_missing_from_null_from_value() {
+        let p: TaskPatchDto = serde_json::from_value(json!({
+            "title": "New",
+            "due_at": null,
+            "remind_at": "2026-11-29T10:00:00Z",
+            "status": "done"
+        }))
+        .unwrap();
+        let p: TaskPatch = p.into();
+        assert_eq!(p.title.as_deref(), Some("New"));
+        assert_eq!(p.due_at, Some(None), "null clears");
+        assert!(p.remind_at.unwrap().is_some(), "value sets");
+        assert_eq!(p.project, None, "missing leaves unchanged");
+        assert_eq!(p.notes, None);
+        assert_eq!(p.status, Some(Status::Done));
+    }
+
+    #[test]
+    fn new_task_dto_fills_defaults() {
+        let n: NewTaskDto = serde_json::from_value(json!({ "title": "Buy milk" })).unwrap();
+        let n: NewTask = n.into();
+        assert_eq!(n.title, "Buy milk");
+        assert_eq!(n.notes, "");
+        assert!(n.tags.is_empty());
+        assert!(n.source.is_none() && n.agent_policy.is_none() && n.due_at.is_none());
+        let n: NewTaskDto =
+            serde_json::from_value(json!({ "title": "x", "agent_policy": "agent_ok" })).unwrap();
+        assert_eq!(NewTask::from(n).agent_policy, Some(AgentPolicy::AgentOk));
+    }
+
+    #[test]
+    fn task_filter_dto_maps_every_field() {
+        let f: TaskFilterDto = serde_json::from_value(json!({
+            "status": ["open", "in_progress"],
+            "policy": "human_only",
+            "project": "api",
+            "claimed_by": "claude-code",
+            "due_before": "2026-11-29T00:00:00Z"
+        }))
+        .unwrap();
+        let f: TaskFilter = f.into();
+        assert_eq!(f.status, Some(vec![Status::Open, Status::InProgress]));
+        assert_eq!(f.policy, Some(AgentPolicy::HumanOnly));
+        assert_eq!(f.project.as_deref(), Some("api"));
+        assert_eq!(f.claimed_by.as_deref(), Some("claude-code"));
+        assert!(f.due_before.is_some());
+        let empty: TaskFilter = serde_json::from_value::<TaskFilterDto>(json!({}))
+            .unwrap()
+            .into();
+        assert!(empty.status.is_none() && empty.due_before.is_none());
+    }
+
+    fn sample_check() -> Check {
+        Check {
+            id: 7,
+            task_id: 3,
+            def: CheckDef {
+                command: Some("df -h".into()),
+                working_dir: None,
+                schedule: Schedule::Interval { every_secs: 900 },
+                conditions: vec![],
+                combinator: Combinator::All,
+                notify_mode: NotifyMode::OnMatch,
+                timeout_secs: 60,
+            },
+            approval: dotic_core::checks::ApprovalState::Pending,
+            approved_hash: None,
+            approved_at: None,
+            proposed_by: dotic_core::Actor::Agent("claude-code".into()),
+            paused: false,
+            last_match: None,
+            next_run_at: None,
+        }
+    }
+
+    #[test]
+    fn check_dto_carries_current_hash_next_to_check_fields() {
+        let c = sample_check();
+        let v = serde_json::to_value(CheckDto::from(c.clone())).unwrap();
+        assert_eq!(v["current_hash"], json!(c.current_hash()));
+        assert_eq!(v["id"], json!(7));
+        assert_eq!(v["approval"], json!("pending"));
+        assert_eq!(v["def"]["command"], json!("df -h"));
+    }
+
+    #[test]
+    fn token_dto_maps_fields_and_never_has_a_hash() {
+        let t = AgentToken {
+            id: 1,
+            name: "cc".into(),
+            created_at: chrono::Utc::now(),
+            last_used_at: None,
+            revoked: true,
+        };
+        let v = serde_json::to_value(TokenDto::from(t)).unwrap();
+        let mut keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            ["created_at", "id", "last_used_at", "name", "revoked"]
+        );
+        assert_eq!(v["revoked"], json!(true));
+    }
+}

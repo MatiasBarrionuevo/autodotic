@@ -349,3 +349,22 @@ async fn expired_claims_are_reported() {
     let r = env.sched.tick().await.unwrap();
     assert_eq!(r.expired_claims, 1);
 }
+
+#[tokio::test]
+async fn data_fingerprint_changes_on_mutation_and_check_run_only() {
+    let env = setup(&[0]);
+    let fp0 = env.svc.data_fingerprint().unwrap();
+    assert_eq!(env.svc.data_fingerprint().unwrap(), fp0, "stable when idle");
+    let (_t, _c) = mk_check(&env, def(NotifyMode::Always, vec![]));
+    let fp1 = env.svc.data_fingerprint().unwrap();
+    assert_ne!(fp1, fp0, "logged mutations change it");
+    // Reads do not change it.
+    env.svc
+        .list_tasks(&Actor::Human, TaskFilter::default())
+        .unwrap();
+    assert_eq!(env.svc.data_fingerprint().unwrap(), fp1);
+    // A scheduler run (no activity entry) changes it.
+    let r = step(&env).await;
+    assert_eq!(r.runs, 1);
+    assert_ne!(env.svc.data_fingerprint().unwrap(), fp1);
+}

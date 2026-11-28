@@ -595,6 +595,13 @@ impl Service {
         })
     }
 
+    /// Cheap change detector for UI refresh: changes whenever a mutation is
+    /// logged or a check run is recorded (by anyone: UI, MCP or scheduler).
+    pub fn data_fingerprint(&self) -> Result<(i64, i64)> {
+        self.store
+            .tx(|tx| Ok((db::max_activity_id(tx)?, cdb::max_run_id(tx)?)))
+    }
+
     /// The service clock's current time (the scheduler schedules from this).
     pub fn now(&self) -> DateTime<Utc> {
         self.clock.now()

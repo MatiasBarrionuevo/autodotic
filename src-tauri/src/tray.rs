@@ -1,0 +1,168 @@
+//! Menu-bar tray: live counts plus quick add, open and quit.
+
+use crate::commands::AppState;
+use chrono::{DateTime, Local, Utc};
+use dotic_core::service::Service;
+use dotic_core::{Actor, Status, TaskFilter};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, Emitter, Manager, Wry};
+
+pub const QUICK_ADD: &str = "quick-add";
+const MAIN_WINDOW: &str = "main";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrayCounts {
+    /// Open or in-progress tasks due before `end_of_today` (overdue included).
+    pub due_today: usize,
+    pub to_approve: usize,
+}
+
+pub fn counts(service: &Service, end_of_today: DateTime<Utc>) -> dotic_core::Result<TrayCounts> {
+    let filter = TaskFilter {
+        status: Some(vec![Status::Open, Status::InProgress]),
+        due_before: Some(end_of_today),
+        ..Default::default()
+    };
+    Ok(TrayCounts {
+        due_today: service.list_tasks(&Actor::Human, filter)?.len(),
+        to_approve: service.list_pending_checks(&Actor::Human)?.len(),
+    })
+}
+
+/// Next local midnight, in UTC.
+fn end_of_local_today() -> DateTime<Utc> {
+    let tomorrow = Local::now().date_naive() + chrono::Days::new(1);
+    tomorrow
+        .and_hms_opt(0, 0, 0)
+        .and_then(|t| t.and_local_timezone(Local).earliest())
+        .map(|t| t.with_timezone(&Utc))
+        // Midnight skipped by a DST jump: a day from now is close enough.
+        .unwrap_or_else(|| Utc::now() + chrono::Duration::days(1))
+}
+
+/// The count items, kept to update their text.
+struct TrayItems {
+    due: MenuItem<Wry>,
+    approve: MenuItem<Wry>,
+}
+
+pub fn show_main_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+pub fn build(app: &AppHandle) -> tauri::Result<()> {
+    let due = MenuItem::with_id(app, "due", "0 due today", false, None::<&str>)?;
+    let approve = MenuItem::with_id(app, "approve", "0 to approve", false, None::<&str>)?;
+    let quick = MenuItem::with_id(app, "quick_add", "Quick add…", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "Open AuTo-DoTic", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let sep = || PredefinedMenuItem::separator(app);
+    let menu = Menu::with_items(
+        app,
+        &[&due, &approve, &sep()?, &quick, &open, &sep()?, &quit],
+    )?;
+
+    let mut tray = TrayIconBuilder::with_id("main")
+        .tooltip("AuTo-DoTic")
+        .menu(&menu)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "quick_add" => {
+                show_main_window(app);
+                let _ = app.emit(QUICK_ADD, ());
+            }
+            "open" => show_main_window(app),
+            "quit" => app.exit(0),
+            _ => {}
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    app.manage(TrayItems { due, approve });
+    Ok(())
+}
+
+/// Recomputes the counts shown in the tray menu.
+pub fn refresh(app: &AppHandle) {
+    let (Some(state), Some(items)) = (app.try_state::<AppState>(), app.try_state::<TrayItems>())
+    else {
+        return;
+    };
+    match counts(&state.service, end_of_local_today()) {
+        Ok(c) => {
+            let _ = items.due.set_text(format!("{} due today", c.due_today));
+            let _ = items
+                .approve
+                .set_text(format!("{} to approve", c.to_approve));
+        }
+        Err(e) => eprintln!("tray counts failed: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{Duration, TimeZone};
+    use dotic_core::checks::{CheckDef, Combinator, NotifyMode, Schedule};
+    use dotic_core::service::{NewTask, TaskPatch};
+    use dotic_core::{Store, SystemClock};
+    use std::sync::Arc;
+
+    fn task(svc: &Service, title: &str, due: Option<DateTime<Utc>>) -> i64 {
+        let n = NewTask {
+            title: title.into(),
+            notes: String::new(),
+            due_at: due,
+            remind_at: None,
+            project: None,
+            tags: vec![],
+            source: None,
+            agent_policy: None,
+        };
+        svc.create_task(&Actor::Human, n).unwrap().id
+    }
+
+    #[test]
+    fn counts_due_by_end_of_today_and_pending_checks() {
+        let svc = Service::new(
+            Arc::new(Store::open_in_memory().unwrap()),
+            Arc::new(SystemClock),
+        );
+        let eod = Utc.with_ymd_and_hms(2026, 11, 29, 0, 0, 0).unwrap();
+        task(&svc, "overdue", Some(eod - Duration::days(2)));
+        task(&svc, "today", Some(eod - Duration::hours(3)));
+        task(&svc, "tomorrow", Some(eod + Duration::hours(1)));
+        task(&svc, "undated", None);
+        let done = task(&svc, "done today", Some(eod - Duration::hours(1)));
+        let patch = TaskPatch {
+            status: Some(Status::Done),
+            ..Default::default()
+        };
+        svc.update_task(&Actor::Human, done, patch).unwrap();
+
+        let def = CheckDef {
+            command: Some("true".into()),
+            working_dir: None,
+            schedule: Schedule::Interval { every_secs: 600 },
+            conditions: vec![],
+            combinator: Combinator::All,
+            notify_mode: NotifyMode::Always,
+            timeout_secs: 60,
+        };
+        let t = task(&svc, "proposed", None);
+        svc.set_check(&Actor::Agent("cc".into()), t, def).unwrap();
+
+        assert_eq!(
+            counts(&svc, eod).unwrap(),
+            TrayCounts {
+                due_today: 2,
+                to_approve: 1
+            }
+        );
+    }
+}

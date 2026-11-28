@@ -291,3 +291,10 @@ pub fn list_activity(tx: &Transaction, task_id: i64) -> Result<Vec<ActivityEntry
     })?;
     rows.map(|r| r?).collect()
 }
+
+/// Highest activity id so far (0 when empty).
+pub fn max_activity_id(tx: &Transaction) -> Result<i64> {
+    let sql = "SELECT COALESCE(MAX(id), 0) FROM activity";
+    let max = tx.query_row(sql, [], |r| r.get(0))?;
+    Ok(max)
+}
