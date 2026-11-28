@@ -163,3 +163,22 @@ fn comments_roundtrip_and_cascade() {
     store.tx(|tx| delete_task(tx, id)).unwrap();
     assert_eq!(store.tx(|tx| list_comments(tx, id)).unwrap().len(), 0);
 }
+
+#[test]
+fn update_task_never_rewrites_provenance() {
+    let store = Store::open_in_memory().unwrap();
+    let id = store.tx(|tx| insert_task(tx, &base("t"))).unwrap();
+    store
+        .tx(|tx| {
+            let mut t = get_task(tx, id)?.unwrap();
+            t.created_by = Actor::Agent("evil".into());
+            t.created_at = t.created_at + Duration::days(9);
+            t.title = "changed".into();
+            update_task(tx, &t)
+        })
+        .unwrap();
+    let t = store.tx(|tx| get_task(tx, id)).unwrap().unwrap();
+    assert_eq!(t.title, "changed");
+    assert_eq!(t.created_by, Actor::Human);
+    assert_eq!(t.created_at, base("t").created_at);
+}

@@ -2,6 +2,7 @@ pub mod clock;
 pub mod error;
 pub mod model;
 pub mod perms;
+pub mod service;
 pub mod store;
 pub mod tokens;
 

@@ -1,0 +1,358 @@
+//! Single entry point for the UI and the MCP server: enforces permissions
+//! and writes the activity log, all inside one transaction per call.
+
+use crate::perms::{authorize, Action, EditField};
+use crate::store::tasks as db;
+use crate::{
+    ActivityEntry, Actor, AgentPolicy, Claim, Clock, Comment, Error, Result, SourceContext, Status,
+    Store, Task, TaskFilter,
+};
+use chrono::{DateTime, Duration, Utc};
+use rusqlite::Transaction;
+use std::sync::Arc;
+
+/// How long a claim lasts without activity from the claiming agent.
+pub const CLAIM_LEASE: Duration = Duration::hours(2);
+
+#[derive(Debug, Clone)]
+pub struct NewTask {
+    pub title: String,
+    pub notes: String,
+    pub due_at: Option<DateTime<Utc>>,
+    pub remind_at: Option<DateTime<Utc>>,
+    pub project: Option<String>,
+    pub tags: Vec<String>,
+    pub source: Option<SourceContext>,
+    pub agent_policy: Option<AgentPolicy>,
+}
+
+/// `Some` means "change this field"; the nested `Option` clears it with `Some(None)`.
+#[derive(Debug, Clone, Default)]
+pub struct TaskPatch {
+    pub title: Option<String>,
+    pub notes: Option<String>,
+    pub due_at: Option<Option<DateTime<Utc>>>,
+    pub remind_at: Option<Option<DateTime<Utc>>>,
+    pub project: Option<Option<String>>,
+    pub tags: Option<Vec<String>>,
+    pub agent_policy: Option<AgentPolicy>,
+    pub source: Option<SourceContext>,
+    pub status: Option<Status>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TaskDetail {
+    pub task: Task,
+    pub comments: Vec<Comment>,
+    pub activity: Vec<ActivityEntry>,
+}
+
+#[derive(Clone)]
+pub struct Service {
+    store: Arc<Store>,
+    clock: Arc<dyn Clock>,
+}
+
+fn json(t: &Task) -> Result<serde_json::Value> {
+    serde_json::to_value(t).map_err(|e| Error::Invalid(format!("bad json: {e}")))
+}
+
+fn log(
+    tx: &Transaction,
+    actor: &Actor,
+    task_id: i64,
+    action: &str,
+    before: Option<&Task>,
+    after: Option<&Task>,
+    at: DateTime<Utc>,
+) -> Result<()> {
+    db::insert_activity(
+        tx,
+        &ActivityEntry {
+            id: 0,
+            task_id: Some(task_id),
+            actor: actor.clone(),
+            action: action.into(),
+            before: before.map(json).transpose()?,
+            after: after.map(json).transpose()?,
+            at,
+        },
+    )?;
+    Ok(())
+}
+
+fn load(tx: &Transaction, id: i64) -> Result<Task> {
+    db::get_task(tx, id)?.ok_or(Error::NotFound)
+}
+
+/// True when `actor` is an agent holding an unexpired claim on `t`.
+fn holds_claim(actor: &Actor, t: &Task, now: DateTime<Utc>) -> bool {
+    match (actor, &t.claim) {
+        (Actor::Agent(n), Some(c)) => &c.agent == n && c.lease_expires_at > now,
+        _ => false,
+    }
+}
+
+fn renew(t: &mut Task, now: DateTime<Utc>) {
+    if let Some(c) = t.claim.as_mut() {
+        c.lease_expires_at = now + CLAIM_LEASE;
+    }
+}
+
+impl Service {
+    pub fn new(store: Arc<Store>, clock: Arc<dyn Clock>) -> Service {
+        Service { store, clock }
+    }
+
+    pub fn create_task(&self, actor: &Actor, input: NewTask) -> Result<Task> {
+        let title = input.title.trim().to_string();
+        if title.is_empty() {
+            return Err(Error::Invalid("title must not be empty".into()));
+        }
+        let policy = match actor {
+            Actor::Human => input.agent_policy.unwrap_or(AgentPolicy::HumanOnly),
+            Actor::Agent(_) => AgentPolicy::HumanOnly,
+        };
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let mut t = Task {
+                id: 0,
+                title,
+                notes: input.notes,
+                status: Status::Open,
+                agent_policy: policy,
+                due_at: input.due_at,
+                remind_at: input.remind_at,
+                project: input.project,
+                tags: input.tags,
+                created_by: actor.clone(),
+                source: input.source,
+                claim: None,
+                created_at: now,
+                updated_at: now,
+            };
+            t.id = db::insert_task(tx, &t)?;
+            log(tx, actor, t.id, "created", None, Some(&t), now)?;
+            Ok(t)
+        })
+    }
+
+    pub fn update_task(&self, actor: &Actor, id: i64, patch: TaskPatch) -> Result<Task> {
+        if matches!(&patch.title, Some(t) if t.trim().is_empty()) {
+            return Err(Error::Invalid("title must not be empty".into()));
+        }
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let before = load(tx, id)?;
+            let mut actions = Vec::new();
+            if patch.title.is_some() {
+                actions.push(Action::Edit(EditField::Title));
+            }
+            if patch.notes.is_some() {
+                actions.push(Action::Edit(EditField::Notes));
+            }
+            if patch.due_at.is_some() {
+                actions.push(Action::Edit(EditField::DueAt));
+            }
+            if patch.remind_at.is_some() {
+                actions.push(Action::Edit(EditField::RemindAt));
+            }
+            if patch.project.is_some() {
+                actions.push(Action::Edit(EditField::Project));
+            }
+            if patch.tags.is_some() {
+                actions.push(Action::Edit(EditField::Tags));
+            }
+            if let Some(p) = patch.agent_policy {
+                actions.push(Action::SetPolicy(p));
+            }
+            if patch.source.is_some() {
+                actions.push(Action::AddSource);
+            }
+            match patch.status {
+                Some(Status::Cancelled) => actions.push(Action::Cancel),
+                Some(_) => actions.push(Action::Edit(EditField::Status)),
+                None => {}
+            }
+            // Authorize everything before writing anything.
+            for a in &actions {
+                authorize(actor, Some(&before), a, now)?;
+            }
+            let holds = holds_claim(actor, &before, now);
+            let mut t = before.clone();
+            if let Some(v) = patch.title {
+                t.title = v.trim().to_string();
+            }
+            if let Some(v) = patch.notes {
+                t.notes = v;
+            }
+            if let Some(v) = patch.due_at {
+                t.due_at = v;
+            }
+            if let Some(v) = patch.remind_at {
+                t.remind_at = v;
+            }
+            if let Some(v) = patch.project {
+                t.project = v;
+            }
+            if let Some(v) = patch.tags {
+                t.tags = v;
+            }
+            if let Some(v) = patch.agent_policy {
+                t.agent_policy = v;
+            }
+            if let Some(v) = patch.source {
+                t.source = Some(v);
+            }
+            if let Some(v) = patch.status {
+                t.status = v;
+                if matches!(v, Status::Open | Status::Done | Status::Cancelled) {
+                    t.claim = None;
+                }
+            }
+            if holds {
+                renew(&mut t, now);
+            }
+            t.updated_at = now;
+            db::update_task(tx, &t)?;
+            log(tx, actor, id, "updated", Some(&before), Some(&t), now)?;
+            Ok(t)
+        })
+    }
+
+    pub fn add_comment(&self, actor: &Actor, id: i64, text: String) -> Result<Comment> {
+        if text.trim().is_empty() {
+            return Err(Error::Invalid("comment must not be empty".into()));
+        }
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let before = load(tx, id)?;
+            authorize(actor, Some(&before), &Action::Comment, now)?;
+            let mut c = Comment {
+                id: 0,
+                task_id: id,
+                author: actor.clone(),
+                text,
+                created_at: now,
+            };
+            c.id = db::insert_comment(tx, &c)?;
+            let mut after = before.clone();
+            if holds_claim(actor, &before, now) {
+                renew(&mut after, now);
+                after.updated_at = now;
+                db::update_task(tx, &after)?;
+            }
+            log(tx, actor, id, "commented", Some(&before), Some(&after), now)?;
+            Ok(c)
+        })
+    }
+
+    pub fn claim_task(&self, actor: &Actor, id: i64) -> Result<Task> {
+        let Actor::Agent(name) = actor else {
+            return Err(Error::Invalid("only agents can claim tasks".into()));
+        };
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let before = load(tx, id)?;
+            authorize(actor, Some(&before), &Action::Claim, now)?;
+            let mut t = before.clone();
+            let claimed_at = match &before.claim {
+                Some(c) if holds_claim(actor, &before, now) => c.claimed_at,
+                _ => now,
+            };
+            t.status = Status::InProgress;
+            t.claim = Some(Claim {
+                agent: name.clone(),
+                claimed_at,
+                lease_expires_at: now + CLAIM_LEASE,
+            });
+            t.updated_at = now;
+            db::update_task(tx, &t)?;
+            log(tx, actor, id, "claimed", Some(&before), Some(&t), now)?;
+            Ok(t)
+        })
+    }
+
+    pub fn release_task(&self, actor: &Actor, id: i64) -> Result<Task> {
+        self.finish(actor, id, Action::Release, Status::Open, "released")
+    }
+
+    pub fn complete_task(&self, actor: &Actor, id: i64) -> Result<Task> {
+        self.finish(actor, id, Action::Complete, Status::Done, "completed")
+    }
+
+    fn finish(
+        &self,
+        actor: &Actor,
+        id: i64,
+        action: Action,
+        status: Status,
+        label: &str,
+    ) -> Result<Task> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let before = load(tx, id)?;
+            authorize(actor, Some(&before), &action, now)?;
+            let mut t = before.clone();
+            t.status = status;
+            t.claim = None;
+            t.updated_at = now;
+            db::update_task(tx, &t)?;
+            log(tx, actor, id, label, Some(&before), Some(&t), now)?;
+            Ok(t)
+        })
+    }
+
+    pub fn delete_task(&self, actor: &Actor, id: i64) -> Result<()> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let before = load(tx, id)?;
+            authorize(actor, Some(&before), &Action::Delete, now)?;
+            db::delete_task(tx, id)?;
+            log(tx, actor, id, "deleted", Some(&before), None, now)
+        })
+    }
+
+    pub fn get_task(&self, actor: &Actor, id: i64) -> Result<TaskDetail> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let task = load(tx, id)?;
+            authorize(actor, Some(&task), &Action::Read, now)?;
+            Ok(TaskDetail {
+                comments: db::list_comments(tx, id)?,
+                activity: db::list_activity(tx, id)?,
+                task,
+            })
+        })
+    }
+
+    pub fn list_tasks(&self, actor: &Actor, filter: TaskFilter) -> Result<Vec<Task>> {
+        authorize(actor, None, &Action::Read, self.clock.now())?;
+        self.store.tx(|tx| db::list_tasks(tx, &filter))
+    }
+
+    /// Returns tasks whose claim lease has lapsed to `Open`; returns how many.
+    pub fn expire_claims(&self) -> Result<usize> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let mut n = 0;
+            for before in db::list_tasks(tx, &TaskFilter::default())? {
+                let Some(c) = &before.claim else { continue };
+                if c.lease_expires_at > now {
+                    continue;
+                }
+                let holder = Actor::Agent(c.agent.clone());
+                let mut t = before.clone();
+                t.claim = None;
+                if t.status == Status::InProgress {
+                    t.status = Status::Open;
+                }
+                t.updated_at = now;
+                db::update_task(tx, &t)?;
+                log(tx, &holder, t.id, "claim_expired", Some(&before), Some(&t), now)?;
+                n += 1;
+            }
+            Ok(n)
+        })
+    }
+}

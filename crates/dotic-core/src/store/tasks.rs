@@ -141,11 +141,12 @@ pub fn get_task(tx: &Transaction, id: i64) -> Result<Option<Task>> {
         .transpose()
 }
 
+/// Updates mutable columns; `created_by` and `created_at` are immutable provenance.
 pub fn update_task(tx: &Transaction, t: &Task) -> Result<()> {
     let n = tx.execute(
         "UPDATE tasks SET title=?2, notes=?3, status=?4, agent_policy=?5, due_at=?6, remind_at=?7, \
-         project=?8, tags=?9, created_by=?10, source=?11, claim_agent=?12, claimed_at=?13, \
-         lease_expires_at=?14, created_at=?15, updated_at=?16 WHERE id=?1",
+         project=?8, tags=?9, source=?10, claim_agent=?11, claimed_at=?12, \
+         lease_expires_at=?13, updated_at=?14 WHERE id=?1",
         params![
             t.id,
             t.title,
@@ -156,12 +157,10 @@ pub fn update_task(tx: &Transaction, t: &Task) -> Result<()> {
             t.remind_at.as_ref().map(ts),
             t.project,
             serde_json::to_string(&t.tags).map_err(json_err)?,
-            actor_str(&t.created_by),
             t.source.as_ref().map(serde_json::to_string).transpose().map_err(json_err)?,
             t.claim.as_ref().map(|c| c.agent.clone()),
             t.claim.as_ref().map(|c| ts(&c.claimed_at)),
             t.claim.as_ref().map(|c| ts(&c.lease_expires_at)),
-            ts(&t.created_at),
             ts(&t.updated_at),
         ],
     )?;
