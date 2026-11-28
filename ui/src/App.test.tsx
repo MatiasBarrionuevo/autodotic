@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "./api";
 import App from "./App";
+import TaskDetail from "./views/TaskDetail";
 import type { Task, TaskDetailDto } from "./types";
 
 vi.mock("./api", () => ({
@@ -134,5 +135,31 @@ describe("tasks UI", () => {
     await act(async () => listeners.dataChanged!());
 
     expect(await screen.findByText("added by an agent")).toBeInTheDocument();
+  });
+});
+
+describe("TaskDetail", () => {
+  it("date_field_blur_without_change_does_not_update", async () => {
+    const user = userEvent.setup();
+    const t = task({ id: 9, title: "Precise", due_at: "2026-12-01T10:15:42.123Z" });
+    mocked.getTask.mockResolvedValue(detail(t));
+    render(<TaskDetail taskId={9} version={0} />);
+
+    const due = await screen.findByLabelText("Due");
+    await user.click(due);
+    await user.tab();
+
+    expect(mocked.updateTask).not.toHaveBeenCalled();
+  });
+
+  it("comment_failure_is_shown", async () => {
+    const user = userEvent.setup();
+    mocked.getTask.mockResolvedValue(detail(task({ id: 9, title: "x" })));
+    mocked.addComment.mockRejectedValue("boom");
+    render(<TaskDetail taskId={9} version={0} />);
+
+    await user.type(await screen.findByLabelText("Add comment"), "hi{Enter}");
+
+    expect(await screen.findByText("boom")).toBeInTheDocument();
   });
 });

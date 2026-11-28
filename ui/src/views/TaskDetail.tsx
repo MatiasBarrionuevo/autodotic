@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "../api";
 import ActivityList, { actorName } from "../components/ActivityList";
 import OriginBadge from "../components/OriginBadge";
@@ -19,12 +19,18 @@ export default function TaskDetail({ taskId, version }: Props) {
   const [detail, setDetail] = useState<TaskDetailDto | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // Only the most recent load may touch state, so a slow response for a
+  // previously selected task can't render under the current selection.
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     try {
-      setDetail(await api.getTask(taskId));
+      const d = await api.getTask(taskId);
+      if (seq !== loadSeq.current) return;
+      setDetail(d);
       setError(null);
     } catch (e) {
-      setError(String(e));
+      if (seq === loadSeq.current) setError(String(e));
     }
   }, [taskId]);
 
@@ -112,8 +118,12 @@ function DateField({ label, iso, onCommit }: { label: string; iso: string | null
         type="datetime-local"
         defaultValue={toLocalInput(iso)}
         onBlur={(e) => {
-          const next = fromLocalInput(e.target.value);
-          if (next !== iso) onCommit(next);
+          // The input has minute precision; compare against the same
+          // rendering of the stored value so a bare focus+blur never rewrites
+          // a timestamp that has seconds. An emptied field (stored value was
+          // non-empty) is an explicit clear.
+          if (e.target.value === toLocalInput(iso)) return;
+          onCommit(fromLocalInput(e.target.value));
         }}
       />
     </label>
@@ -137,17 +147,24 @@ function Source({ task }: { task: Task }) {
 
 function CommentForm({ onAdd }: { onAdd: (text: string) => Promise<void> }) {
   const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
   return (
     <form
       onSubmit={async (e) => {
         e.preventDefault();
         if (!text.trim()) return;
-        await onAdd(text.trim());
-        setText("");
+        try {
+          await onAdd(text.trim());
+          setText("");
+          setError(null);
+        } catch (err) {
+          setError(String(err));
+        }
       }}
     >
       <input aria-label="Add comment" placeholder="Add a comment…" value={text}
         onChange={(e) => setText(e.target.value)} />
+      {error && <p className="error">{error}</p>}
     </form>
   );
 }
