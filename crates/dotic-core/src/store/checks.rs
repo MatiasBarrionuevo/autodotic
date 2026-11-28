@@ -1,0 +1,146 @@
+//! Persistence for checks and their run history. The store layer never
+//! changes approval state on its own; that is the service's job.
+
+use super::tasks::{actor_str, json_err, opt_ts, parse_actor, parse_ts, ts};
+use crate::checks::{ApprovalState, Check, CheckRun};
+use crate::error::{Error, Result};
+use rusqlite::{params, OptionalExtension, Row, Transaction};
+
+fn approval_str(a: ApprovalState) -> &'static str {
+    match a {
+        ApprovalState::Pending => "pending",
+        ApprovalState::Approved => "approved",
+        ApprovalState::Rejected => "rejected",
+    }
+}
+
+fn parse_approval(s: &str) -> Result<ApprovalState> {
+    Ok(match s {
+        "pending" => ApprovalState::Pending,
+        "approved" => ApprovalState::Approved,
+        "rejected" => ApprovalState::Rejected,
+        _ => return Err(Error::Invalid(format!("bad approval state {s:?}"))),
+    })
+}
+
+const CHECK_COLS: &str =
+    "id, task_id, def, approval, approved_hash, approved_at, proposed_by, paused, last_match, next_run_at";
+
+fn row_to_check(r: &Row) -> Result<Check> {
+    Ok(Check {
+        id: r.get(0)?,
+        task_id: r.get(1)?,
+        def: serde_json::from_str(&r.get::<_, String>(2)?).map_err(json_err)?,
+        approval: parse_approval(&r.get::<_, String>(3)?)?,
+        approved_hash: r.get(4)?,
+        approved_at: opt_ts(r.get(5)?)?,
+        proposed_by: parse_actor(&r.get::<_, String>(6)?)?,
+        paused: r.get(7)?,
+        last_match: r.get(8)?,
+        next_run_at: opt_ts(r.get(9)?)?,
+    })
+}
+
+/// Inserts the check (ignoring `c.id`) and returns the assigned id.
+pub fn insert_check(tx: &Transaction, c: &Check) -> Result<i64> {
+    tx.execute(
+        "INSERT INTO checks (task_id, def, approval, approved_hash, approved_at, proposed_by, \
+         paused, last_match, next_run_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        params![
+            c.task_id,
+            serde_json::to_string(&c.def).map_err(json_err)?,
+            approval_str(c.approval),
+            c.approved_hash,
+            c.approved_at.as_ref().map(ts),
+            actor_str(&c.proposed_by),
+            c.paused,
+            c.last_match,
+            c.next_run_at.as_ref().map(ts),
+        ],
+    )?;
+    Ok(tx.last_insert_rowid())
+}
+
+/// Writes every mutable column as given; does not touch approval on its own.
+pub fn update_check(tx: &Transaction, c: &Check) -> Result<()> {
+    let n = tx.execute(
+        "UPDATE checks SET def=?2, approval=?3, approved_hash=?4, approved_at=?5, proposed_by=?6, \
+         paused=?7, last_match=?8, next_run_at=?9 WHERE id=?1",
+        params![
+            c.id,
+            serde_json::to_string(&c.def).map_err(json_err)?,
+            approval_str(c.approval),
+            c.approved_hash,
+            c.approved_at.as_ref().map(ts),
+            actor_str(&c.proposed_by),
+            c.paused,
+            c.last_match,
+            c.next_run_at.as_ref().map(ts),
+        ],
+    )?;
+    if n == 0 {
+        return Err(Error::NotFound);
+    }
+    Ok(())
+}
+
+pub fn get_check(tx: &Transaction, id: i64) -> Result<Option<Check>> {
+    let sql = format!("SELECT {CHECK_COLS} FROM checks WHERE id = ?1");
+    tx.query_row(&sql, [id], |r| Ok(row_to_check(r)))
+        .optional()?
+        .transpose()
+}
+
+pub fn get_check_for_task(tx: &Transaction, task_id: i64) -> Result<Option<Check>> {
+    let sql = format!("SELECT {CHECK_COLS} FROM checks WHERE task_id = ?1");
+    tx.query_row(&sql, [task_id], |r| Ok(row_to_check(r)))
+        .optional()?
+        .transpose()
+}
+
+pub fn list_pending(tx: &Transaction) -> Result<Vec<Check>> {
+    let sql = format!("SELECT {CHECK_COLS} FROM checks WHERE approval = 'pending' ORDER BY id");
+    let mut stmt = tx.prepare(&sql)?;
+    let rows = stmt.query_map([], |r| Ok(row_to_check(r)))?;
+    rows.map(|r| r?).collect()
+}
+
+/// Inserts the run (ignoring `run.id`) and returns the assigned id.
+pub fn insert_run(tx: &Transaction, run: &CheckRun) -> Result<i64> {
+    tx.execute(
+        "INSERT INTO check_runs (check_id, started_at, ended_at, output, matched, notified) \
+         VALUES (?1,?2,?3,?4,?5,?6)",
+        params![
+            run.check_id,
+            ts(&run.started_at),
+            ts(&run.ended_at),
+            serde_json::to_string(&run.output).map_err(json_err)?,
+            run.matched,
+            run.notified,
+        ],
+    )?;
+    Ok(tx.last_insert_rowid())
+}
+
+/// Most recent runs first.
+pub fn list_runs(tx: &Transaction, check_id: i64, limit: usize) -> Result<Vec<CheckRun>> {
+    let mut stmt = tx.prepare(
+        "SELECT id, check_id, started_at, ended_at, output, matched, notified FROM check_runs \
+         WHERE check_id = ?1 ORDER BY id DESC LIMIT ?2",
+    )?;
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let rows = stmt.query_map(params![check_id, limit], |r| {
+        Ok((|| -> Result<CheckRun> {
+            Ok(CheckRun {
+                id: r.get(0)?,
+                check_id: r.get(1)?,
+                started_at: parse_ts(&r.get::<_, String>(2)?)?,
+                ended_at: parse_ts(&r.get::<_, String>(3)?)?,
+                output: serde_json::from_str(&r.get::<_, String>(4)?).map_err(json_err)?,
+                matched: r.get(5)?,
+                notified: r.get(6)?,
+            })
+        })())
+    })?;
+    rows.map(|r| r?).collect()
+}

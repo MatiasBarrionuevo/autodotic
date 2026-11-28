@@ -6,7 +6,9 @@ use super::model::{CheckDef, Condition, Schedule};
 use crate::error::Error;
 
 fn parse_cron(expr: &str) -> Result<Cron, Error> {
-    CronParser::builder().build().parse(expr)
+    CronParser::builder()
+        .build()
+        .parse(expr)
         .map_err(|e| Error::Invalid(format!("bad cron expression {expr:?}: {e}")))
 }
 
@@ -15,7 +17,9 @@ pub fn validate(def: &CheckDef) -> Result<(), Error> {
         Schedule::Once { .. } => {}
         Schedule::Interval { every_secs } => {
             if *every_secs < 60 {
-                return Err(Error::Invalid("interval must be at least 60 seconds".into()));
+                return Err(Error::Invalid(
+                    "interval must be at least 60 seconds".into(),
+                ));
             }
         }
         Schedule::Cron { expr } => {
@@ -24,11 +28,21 @@ pub fn validate(def: &CheckDef) -> Result<(), Error> {
     }
     for c in &def.conditions {
         if let Condition::Regex { pattern } | Condition::Number { pattern, .. } = c {
-            Regex::new(pattern).map_err(|e| Error::Invalid(format!("bad regex {pattern:?}: {e}")))?;
+            Regex::new(pattern)
+                .map_err(|e| Error::Invalid(format!("bad regex {pattern:?}: {e}")))?;
+        }
+        if let Condition::Number { value, .. } = c {
+            if !value.is_finite() {
+                return Err(Error::Invalid(
+                    "number condition value must be finite".into(),
+                ));
+            }
         }
     }
     if !(1..=3600).contains(&def.timeout_secs) {
-        return Err(Error::Invalid("timeout_secs must be between 1 and 3600".into()));
+        return Err(Error::Invalid(
+            "timeout_secs must be between 1 and 3600".into(),
+        ));
     }
     Ok(())
 }

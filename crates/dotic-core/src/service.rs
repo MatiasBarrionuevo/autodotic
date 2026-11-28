@@ -1,7 +1,9 @@
 //! Single entry point for the UI and the MCP server: enforces permissions
 //! and writes the activity log, all inside one transaction per call.
 
+use crate::checks::{def_hash, next_run, validate, ApprovalState, Check, CheckDef, CheckRun};
 use crate::perms::{authorize, Action, EditField};
+use crate::store::checks as cdb;
 use crate::store::tasks as db;
 use crate::{
     ActivityEntry, Actor, AgentPolicy, Claim, Clock, Comment, Error, Result, SourceContext, Status,
@@ -45,6 +47,7 @@ pub struct TaskDetail {
     pub task: Task,
     pub comments: Vec<Comment>,
     pub activity: Vec<ActivityEntry>,
+    pub check: Option<Check>,
 }
 
 #[derive(Clone)]
@@ -79,6 +82,62 @@ fn log(
         },
     )?;
     Ok(())
+}
+
+fn log_check(
+    tx: &Transaction,
+    actor: &Actor,
+    task_id: i64,
+    action: &str,
+    before: Option<&Check>,
+    after: Option<&Check>,
+    at: DateTime<Utc>,
+) -> Result<()> {
+    let to_json =
+        |c: &Check| serde_json::to_value(c).map_err(|e| Error::Invalid(format!("bad json: {e}")));
+    db::insert_activity(
+        tx,
+        &ActivityEntry {
+            id: 0,
+            task_id: Some(task_id),
+            actor: actor.clone(),
+            action: action.into(),
+            before: before.map(to_json).transpose()?,
+            after: after.map(to_json).transpose()?,
+            at,
+        },
+    )?;
+    Ok(())
+}
+
+fn load_check(tx: &Transaction, id: i64) -> Result<Check> {
+    cdb::get_check(tx, id)?.ok_or(Error::NotFound)
+}
+
+/// Pauses the task's check while the task is finished and resumes it when
+/// the task is reopened, logging only actual changes.
+fn sync_check_pause(
+    tx: &Transaction,
+    actor: &Actor,
+    task: &Task,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let Some(before) = cdb::get_check_for_task(tx, task.id)? else {
+        return Ok(());
+    };
+    let paused = matches!(task.status, Status::Done | Status::Cancelled);
+    if before.paused == paused {
+        return Ok(());
+    }
+    let mut c = before.clone();
+    c.paused = paused;
+    cdb::update_check(tx, &c)?;
+    let action = if paused {
+        "check_paused"
+    } else {
+        "check_resumed"
+    };
+    log_check(tx, actor, task.id, action, Some(&before), Some(&c), now)
 }
 
 fn load(tx: &Transaction, id: i64) -> Result<Task> {
@@ -141,6 +200,29 @@ impl Service {
         if matches!(&patch.title, Some(t) if t.trim().is_empty()) {
             return Err(Error::Invalid("title must not be empty".into()));
         }
+        let TaskPatch {
+            title,
+            notes,
+            due_at,
+            remind_at,
+            project,
+            tags,
+            agent_policy,
+            source,
+            status,
+        } = &patch;
+        if title.is_none()
+            && notes.is_none()
+            && due_at.is_none()
+            && remind_at.is_none()
+            && project.is_none()
+            && tags.is_none()
+            && agent_policy.is_none()
+            && source.is_none()
+            && status.is_none()
+        {
+            return Err(Error::Invalid("empty patch".into()));
+        }
         let now = self.clock.now();
         self.store.tx(|tx| {
             let before = load(tx, id)?;
@@ -179,6 +261,7 @@ impl Service {
                 authorize(actor, Some(&before), a, now)?;
             }
             let holds = holds_claim(actor, &before, now);
+            let patch_status_set = patch.status.is_some();
             let mut t = before.clone();
             if let Some(v) = patch.title {
                 t.title = v.trim().to_string();
@@ -216,6 +299,9 @@ impl Service {
             t.updated_at = now;
             db::update_task(tx, &t)?;
             log(tx, actor, id, "updated", Some(&before), Some(&t), now)?;
+            if patch_status_set {
+                sync_check_pause(tx, actor, &t, now)?;
+            }
             Ok(t)
         })
     }
@@ -299,6 +385,7 @@ impl Service {
             t.updated_at = now;
             db::update_task(tx, &t)?;
             log(tx, actor, id, label, Some(&before), Some(&t), now)?;
+            sync_check_pause(tx, actor, &t, now)?;
             Ok(t)
         })
     }
@@ -321,6 +408,7 @@ impl Service {
             Ok(TaskDetail {
                 comments: db::list_comments(tx, id)?,
                 activity: db::list_activity(tx, id)?,
+                check: cdb::get_check_for_task(tx, id)?,
                 task,
             })
         })
@@ -329,6 +417,172 @@ impl Service {
     pub fn list_tasks(&self, actor: &Actor, filter: TaskFilter) -> Result<Vec<Task>> {
         authorize(actor, None, &Action::Read, self.clock.now())?;
         self.store.tx(|tx| db::list_tasks(tx, &filter))
+    }
+
+    /// Creates or replaces the task's single check. Agents may propose on any
+    /// task but their command definitions stay `Pending` until a human
+    /// approves; human edits and command-less reminders are approved as set.
+    pub fn set_check(&self, actor: &Actor, task_id: i64, def: CheckDef) -> Result<Check> {
+        validate(&def)?;
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let task = load(tx, task_id)?;
+            authorize(actor, Some(&task), &Action::ProposeCheck, now)?;
+            let existing = cdb::get_check_for_task(tx, task_id)?;
+            let trusted = matches!(actor, Actor::Human) || def.command.is_none();
+            let (approval, approved_hash, approved_at) = if trusted {
+                (ApprovalState::Approved, Some(def_hash(&def)), Some(now))
+            } else {
+                (ApprovalState::Pending, None, None)
+            };
+            let mut c = Check {
+                id: existing.as_ref().map_or(0, |e| e.id),
+                task_id,
+                next_run_at: next_run(&def.schedule, now),
+                def,
+                approval,
+                approved_hash,
+                approved_at,
+                proposed_by: actor.clone(),
+                paused: matches!(task.status, Status::Done | Status::Cancelled),
+                last_match: None,
+            };
+            if existing.is_some() {
+                cdb::update_check(tx, &c)?;
+            } else {
+                c.id = cdb::insert_check(tx, &c)?;
+            }
+            let action = if trusted {
+                "check_set"
+            } else {
+                "check_proposed"
+            };
+            log_check(tx, actor, task_id, action, existing.as_ref(), Some(&c), now)?;
+            if holds_claim(actor, &task, now) {
+                let mut t = task.clone();
+                renew(&mut t, now);
+                t.updated_at = now;
+                db::update_task(tx, &t)?;
+            }
+            Ok(c)
+        })
+    }
+
+    /// Human only: approves exactly the current definition.
+    pub fn approve_check(&self, actor: &Actor, check_id: i64) -> Result<Check> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let before = load_check(tx, check_id)?;
+            let task = load(tx, before.task_id)?;
+            authorize(actor, Some(&task), &Action::ApproveCheck, now)?;
+            let mut c = before.clone();
+            c.approval = ApprovalState::Approved;
+            c.approved_hash = Some(def_hash(&c.def));
+            c.approved_at = Some(now);
+            if c.next_run_at.is_none() {
+                c.next_run_at = next_run(&c.def.schedule, now);
+            }
+            cdb::update_check(tx, &c)?;
+            log_check(
+                tx,
+                actor,
+                task.id,
+                "check_approved",
+                Some(&before),
+                Some(&c),
+                now,
+            )?;
+            Ok(c)
+        })
+    }
+
+    /// Human only: the definition is kept for audit but can never run.
+    pub fn reject_check(&self, actor: &Actor, check_id: i64) -> Result<Check> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let before = load_check(tx, check_id)?;
+            let task = load(tx, before.task_id)?;
+            authorize(actor, Some(&task), &Action::ApproveCheck, now)?;
+            let mut c = before.clone();
+            c.approval = ApprovalState::Rejected;
+            c.approved_hash = None;
+            c.approved_at = None;
+            cdb::update_check(tx, &c)?;
+            log_check(
+                tx,
+                actor,
+                task.id,
+                "check_rejected",
+                Some(&before),
+                Some(&c),
+                now,
+            )?;
+            Ok(c)
+        })
+    }
+
+    /// Human only: schedules an immediate run; errors if the check is not runnable.
+    pub fn run_now(&self, actor: &Actor, check_id: i64) -> Result<()> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let before = load_check(tx, check_id)?;
+            let task = load(tx, before.task_id)?;
+            authorize(actor, Some(&task), &Action::ApproveCheck, now)?;
+            if !before.is_runnable() {
+                return Err(Error::Invalid(
+                    "check is not runnable (pending, rejected, changed since approval, or paused)"
+                        .into(),
+                ));
+            }
+            let mut c = before.clone();
+            c.next_run_at = Some(now);
+            cdb::update_check(tx, &c)?;
+            log_check(
+                tx,
+                actor,
+                task.id,
+                "check_run_requested",
+                Some(&before),
+                Some(&c),
+                now,
+            )
+        })
+    }
+
+    /// Human only: checks awaiting approval, with their tasks.
+    pub fn list_pending_checks(&self, actor: &Actor) -> Result<Vec<(Task, Check)>> {
+        if let Actor::Agent(_) = actor {
+            return Err(Error::Forbidden("agents cannot approve checks".into()));
+        }
+        self.store.tx(|tx| {
+            cdb::list_pending(tx)?
+                .into_iter()
+                .map(|c| Ok((load(tx, c.task_id)?, c)))
+                .collect()
+        })
+    }
+
+    /// Newest runs first. Agents get empty stdout/stderr unless the task is `AgentOk`.
+    pub fn get_check_runs(
+        &self,
+        actor: &Actor,
+        check_id: i64,
+        limit: usize,
+    ) -> Result<Vec<CheckRun>> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let check = load_check(tx, check_id)?;
+            let task = load(tx, check.task_id)?;
+            authorize(actor, Some(&task), &Action::Read, now)?;
+            let mut runs = cdb::list_runs(tx, check_id, limit)?;
+            if matches!(actor, Actor::Agent(_)) && task.agent_policy == AgentPolicy::HumanOnly {
+                for r in &mut runs {
+                    r.output.stdout.clear();
+                    r.output.stderr.clear();
+                }
+            }
+            Ok(runs)
+        })
     }
 
     /// Returns tasks whose claim lease has lapsed to `Open`; returns how many.
@@ -349,7 +603,15 @@ impl Service {
                 }
                 t.updated_at = now;
                 db::update_task(tx, &t)?;
-                log(tx, &holder, t.id, "claim_expired", Some(&before), Some(&t), now)?;
+                log(
+                    tx,
+                    &holder,
+                    t.id,
+                    "claim_expired",
+                    Some(&before),
+                    Some(&t),
+                    now,
+                )?;
                 n += 1;
             }
             Ok(n)

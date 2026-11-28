@@ -29,6 +29,7 @@ fn eval_one(cond: &Condition, out: &RunOutput, haystack: &str) -> bool {
                 re.captures(haystack)
                     .and_then(|c| c.get(1))
                     .and_then(|m| m.as_str().trim().parse::<f64>().ok())
+                    .filter(|n| n.is_finite())
             })
             .is_some_and(|n| op.apply(n, *value)),
     }

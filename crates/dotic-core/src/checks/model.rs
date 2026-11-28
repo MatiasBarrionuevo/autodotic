@@ -29,10 +29,21 @@ impl CmpOp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Condition {
-    ExitCode { op: CmpOp, value: i32 },
-    Contains { text: String },
-    Regex { pattern: String },
-    Number { pattern: String, op: CmpOp, value: f64 },
+    ExitCode {
+        op: CmpOp,
+        value: i32,
+    },
+    Contains {
+        text: String,
+    },
+    Regex {
+        pattern: String,
+    },
+    Number {
+        pattern: String,
+        op: CmpOp,
+        value: f64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,4 +88,47 @@ pub struct RunOutput {
     pub stderr: String,
     pub timed_out: bool,
     pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalState {
+    Pending,
+    Approved,
+    Rejected,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Check {
+    pub id: i64,
+    pub task_id: i64,
+    pub def: CheckDef,
+    pub approval: ApprovalState,
+    pub approved_hash: Option<String>,
+    pub approved_at: Option<DateTime<Utc>>,
+    pub proposed_by: crate::Actor,
+    pub paused: bool,
+    pub last_match: Option<bool>,
+    pub next_run_at: Option<DateTime<Utc>>,
+}
+
+impl Check {
+    /// A command only runs when a human approved exactly this definition.
+    pub fn is_runnable(&self) -> bool {
+        !self.paused
+            && (self.def.command.is_none()
+                || (self.approval == ApprovalState::Approved
+                    && self.approved_hash.as_deref() == Some(super::def_hash(&self.def).as_str())))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckRun {
+    pub id: i64,
+    pub check_id: i64,
+    pub started_at: DateTime<Utc>,
+    pub ended_at: DateTime<Utc>,
+    pub output: RunOutput,
+    pub matched: bool,
+    pub notified: bool,
 }

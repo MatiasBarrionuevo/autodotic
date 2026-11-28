@@ -1,3 +1,4 @@
+pub mod checks;
 pub mod tasks;
 pub mod tokens;
 
@@ -12,6 +13,7 @@ fn migrations() -> Migrations<'static> {
     Migrations::new(vec![
         M::up(include_str!("../../migrations/001_init.sql")),
         M::up(include_str!("../../migrations/002_tokens.sql")),
+        M::up(include_str!("../../migrations/003_checks.sql")),
     ])
 }
 
@@ -35,7 +37,9 @@ impl Store {
         migrations()
             .to_latest(&mut conn)
             .map_err(|e| crate::Error::Invalid(format!("migration failed: {e}")))?;
-        Ok(Store { conn: Mutex::new(conn) })
+        Ok(Store {
+            conn: Mutex::new(conn),
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, Connection> {

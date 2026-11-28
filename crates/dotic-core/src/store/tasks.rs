@@ -4,17 +4,17 @@ use chrono::{DateTime, Utc};
 use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, OptionalExtension, Row, Transaction};
 
-fn ts(t: &DateTime<Utc>) -> String {
+pub(super) fn ts(t: &DateTime<Utc>) -> String {
     t.to_rfc3339()
 }
 
-fn parse_ts(s: &str) -> Result<DateTime<Utc>> {
+pub(super) fn parse_ts(s: &str) -> Result<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(s)
         .map(|d| d.with_timezone(&Utc))
         .map_err(|e| Error::Invalid(format!("bad timestamp {s:?}: {e}")))
 }
 
-fn opt_ts(s: Option<String>) -> Result<Option<DateTime<Utc>>> {
+pub(super) fn opt_ts(s: Option<String>) -> Result<Option<DateTime<Utc>>> {
     s.as_deref().map(parse_ts).transpose()
 }
 
@@ -52,14 +52,14 @@ fn parse_policy(s: &str) -> Result<AgentPolicy> {
     })
 }
 
-fn actor_str(a: &Actor) -> String {
+pub(super) fn actor_str(a: &Actor) -> String {
     match a {
         Actor::Human => "human".into(),
         Actor::Agent(n) => format!("agent:{n}"),
     }
 }
 
-fn parse_actor(s: &str) -> Result<Actor> {
+pub(super) fn parse_actor(s: &str) -> Result<Actor> {
     if s == "human" {
         Ok(Actor::Human)
     } else if let Some(n) = s.strip_prefix("agent:") {
@@ -69,11 +69,12 @@ fn parse_actor(s: &str) -> Result<Actor> {
     }
 }
 
-fn json_err(e: serde_json::Error) -> Error {
+pub(super) fn json_err(e: serde_json::Error) -> Error {
     Error::Invalid(format!("bad json: {e}"))
 }
 
-const TASK_COLS: &str = "id, title, notes, status, agent_policy, due_at, remind_at, project, tags, \
+const TASK_COLS: &str =
+    "id, title, notes, status, agent_policy, due_at, remind_at, project, tags, \
      created_by, source, claim_agent, claimed_at, lease_expires_at, created_at, updated_at";
 
 fn row_to_task(r: &Row) -> Result<Task> {
@@ -100,7 +101,10 @@ fn row_to_task(r: &Row) -> Result<Task> {
         project: r.get(7)?,
         tags: serde_json::from_str(&r.get::<_, String>(8)?).map_err(json_err)?,
         created_by: parse_actor(&r.get::<_, String>(9)?)?,
-        source: source.map(|s| serde_json::from_str(&s)).transpose().map_err(json_err)?,
+        source: source
+            .map(|s| serde_json::from_str(&s))
+            .transpose()
+            .map_err(json_err)?,
         claim,
         created_at: parse_ts(&r.get::<_, String>(14)?)?,
         updated_at: parse_ts(&r.get::<_, String>(15)?)?,
@@ -123,7 +127,11 @@ pub fn insert_task(tx: &Transaction, t: &Task) -> Result<i64> {
             t.project,
             serde_json::to_string(&t.tags).map_err(json_err)?,
             actor_str(&t.created_by),
-            t.source.as_ref().map(serde_json::to_string).transpose().map_err(json_err)?,
+            t.source
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(json_err)?,
             t.claim.as_ref().map(|c| c.agent.clone()),
             t.claim.as_ref().map(|c| ts(&c.claimed_at)),
             t.claim.as_ref().map(|c| ts(&c.lease_expires_at)),
@@ -269,8 +277,14 @@ pub fn list_activity(tx: &Transaction, task_id: i64) -> Result<Vec<ActivityEntry
                 task_id: r.get(1)?,
                 actor: parse_actor(&r.get::<_, String>(2)?)?,
                 action: r.get(3)?,
-                before: before.map(|s| serde_json::from_str(&s)).transpose().map_err(json_err)?,
-                after: after.map(|s| serde_json::from_str(&s)).transpose().map_err(json_err)?,
+                before: before
+                    .map(|s| serde_json::from_str(&s))
+                    .transpose()
+                    .map_err(json_err)?,
+                after: after
+                    .map(|s| serde_json::from_str(&s))
+                    .transpose()
+                    .map_err(json_err)?,
                 at: parse_ts(&r.get::<_, String>(6)?)?,
             })
         })())
