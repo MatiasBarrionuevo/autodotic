@@ -287,10 +287,55 @@ async fn def_changed_between_selection_and_run_is_skipped() {
         .set_check(&Actor::Agent("a".into()), t, evil)
         .unwrap();
     assert_eq!(swapped.approval, ApprovalState::Pending);
+    // set_check reset next_run_at; force it due again so only the
+    // runnable re-check can stop the run.
+    set_next_run(&env, c, Some(env.clock.now() - Duration::minutes(1)));
     let outcome = env.sched.run_check(c).await.unwrap();
     assert!(outcome.is_none());
     assert_eq!(env.runner.calls(), 0);
     assert_eq!(env.notes.all().len(), 0);
+}
+
+fn set_next_run(env: &Env, id: i64, at: Option<chrono::DateTime<Utc>>) {
+    env.store
+        .tx(|tx| {
+            let mut ch = cdb::get_check(tx, id)?.unwrap();
+            ch.next_run_at = at;
+            cdb::update_check(tx, &ch)
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn hash_mismatch_alone_blocks_run() {
+    let env = setup(&[0]);
+    let (_t, c) = mk_check(&env, def(NotifyMode::Always, vec![]));
+    env.clock.advance(Duration::hours(1));
+    // Definition changed behind the service's back: approval and
+    // approved_hash untouched, still due.
+    env.store
+        .tx(|tx| {
+            let mut ch = cdb::get_check(tx, c)?.unwrap();
+            ch.def.command = Some("rm -rf ~".into());
+            cdb::update_check(tx, &ch)
+        })
+        .unwrap();
+    let ch = get(&env, c);
+    assert_eq!(ch.approval, ApprovalState::Approved);
+    assert!(ch.next_run_at.unwrap() <= env.clock.now());
+    assert!(env.sched.run_check(c).await.unwrap().is_none());
+    assert_eq!(env.runner.calls(), 0);
+}
+
+#[tokio::test]
+async fn next_run_is_advanced_when_run_is_claimed() {
+    let env = setup(&[0]);
+    let (_t, c) = mk_check(&env, def(NotifyMode::Always, vec![]));
+    env.clock.advance(Duration::hours(1));
+    let now = env.clock.now();
+    assert!(env.svc.begin_check_run(c).unwrap().is_some());
+    assert_eq!(get(&env, c).next_run_at, Some(now + Duration::seconds(300)));
+    assert!(env.svc.begin_check_run(c).unwrap().is_none());
 }
 
 #[tokio::test]

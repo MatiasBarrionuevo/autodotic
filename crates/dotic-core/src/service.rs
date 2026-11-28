@@ -613,7 +613,8 @@ impl Service {
         })
     }
 
-    /// Re-reads the check in a fresh transaction and returns it with its task
+    /// Re-reads the check in a fresh transaction, advances its `next_run_at`
+    /// from now (claiming the run), and returns the check as read with its task
     /// only if it is still due and runnable (approved, hash matches, not
     /// paused). A definition edited after selection therefore never runs.
     pub fn begin_check_run(&self, check_id: i64) -> Result<Option<(Check, Task)>> {
@@ -626,13 +627,18 @@ impl Service {
                 return Ok(None);
             }
             let task = load(tx, c.task_id)?;
+            // Claim the run: reschedule from now before executing, so a later
+            // bookkeeping failure can never cause a re-run on every tick.
+            let mut claimed = c.clone();
+            claimed.next_run_at = next_run(&c.def.schedule, now);
+            cdb::update_check(tx, &claimed)?;
             Ok(Some((c, task)))
         })
     }
 
     /// Scheduler bookkeeping after a run: stores the `CheckRun` (the
-    /// scheduler's own log, so no activity entry), sets `last_match` when
-    /// given, and reschedules from now so missed slots are never replayed.
+    /// scheduler's own log, so no activity entry) and sets `last_match` when
+    /// given. Rescheduling already happened in `begin_check_run`.
     pub fn record_run(
         &self,
         check_id: i64,
@@ -659,9 +665,9 @@ impl Service {
             )?;
             if last_match.is_some() {
                 c.last_match = last_match;
+                cdb::update_check(tx, &c)?;
             }
-            c.next_run_at = next_run(&c.def.schedule, now);
-            cdb::update_check(tx, &c)
+            Ok(())
         })
     }
 
