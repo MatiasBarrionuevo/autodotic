@@ -1,0 +1,146 @@
+// Mirrors the serde JSON shapes of the Rust DTOs in src-tauri/src/commands.rs
+// and dotic-core. Timestamps are RFC 3339 strings (chrono DateTime<Utc>).
+
+export type Status = "open" | "in_progress" | "done" | "cancelled";
+export type AgentPolicy = "human_only" | "agent_ok";
+/** serde external tagging: `"human"` or `{ "agent": "<name>" }`. */
+export type Actor = "human" | { agent: string };
+
+export interface SourceContext {
+  repo_path: string | null;
+  branch: string | null;
+  session_url: string | null;
+  note: string | null;
+}
+
+export interface Claim {
+  agent: string;
+  claimed_at: string;
+  lease_expires_at: string;
+}
+
+export interface Task {
+  id: number;
+  title: string;
+  notes: string;
+  status: Status;
+  agent_policy: AgentPolicy;
+  due_at: string | null;
+  remind_at: string | null;
+  project: string | null;
+  tags: string[];
+  created_by: Actor;
+  source: SourceContext | null;
+  claim: Claim | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Comment {
+  id: number;
+  task_id: number;
+  author: Actor;
+  text: string;
+  created_at: string;
+}
+
+export interface ActivityEntry {
+  id: number;
+  task_id: number | null;
+  actor: Actor;
+  action: string;
+  before: unknown | null;
+  after: unknown | null;
+  at: string;
+}
+
+// ---- checks -------------------------------------------------------------
+
+export type CmpOp = "eq" | "ne" | "gt" | "ge" | "lt" | "le";
+
+export type Condition =
+  | { type: "exit_code"; op: CmpOp; value: number }
+  | { type: "contains"; text: string }
+  | { type: "regex"; pattern: string }
+  | { type: "number"; pattern: string; op: CmpOp; value: number };
+
+export type Combinator = "all" | "any";
+export type NotifyMode = "always" | "on_match";
+
+export type Schedule =
+  | { type: "once"; at: string }
+  | { type: "interval"; every_secs: number }
+  | { type: "cron"; expr: string };
+
+export interface CheckDef {
+  command: string | null;
+  working_dir: string | null;
+  schedule: Schedule;
+  conditions: Condition[];
+  combinator: Combinator;
+  notify_mode: NotifyMode;
+  timeout_secs: number;
+}
+
+export type ApprovalState = "pending" | "approved" | "rejected";
+
+/** `Check` flattened, plus `current_hash` (CheckDto). */
+export interface CheckDto {
+  id: number;
+  task_id: number;
+  def: CheckDef;
+  approval: ApprovalState;
+  approved_hash: string | null;
+  approved_at: string | null;
+  proposed_by: Actor;
+  paused: boolean;
+  last_match: boolean | null;
+  next_run_at: string | null;
+  current_hash: string;
+}
+
+export interface TaskDetailDto {
+  task: Task;
+  comments: Comment[];
+  activity: ActivityEntry[];
+  check: CheckDto | null;
+}
+
+export interface PendingCheckDto {
+  task: Task;
+  check: CheckDto;
+}
+
+// ---- command inputs -----------------------------------------------------
+
+export interface TaskFilter {
+  status?: Status[];
+  policy?: AgentPolicy;
+  project?: string;
+  claimed_by?: string;
+  due_before?: string;
+}
+
+export interface NewTask {
+  title: string;
+  notes?: string;
+  due_at?: string | null;
+  remind_at?: string | null;
+  project?: string | null;
+  tags?: string[];
+  source?: SourceContext | null;
+  agent_policy?: AgentPolicy | null;
+}
+
+/** Omitted = unchanged; `null` on a nullable field = clear it. */
+export interface TaskPatch {
+  title?: string;
+  notes?: string;
+  due_at?: string | null;
+  remind_at?: string | null;
+  project?: string | null;
+  tags?: string[];
+  agent_policy?: AgentPolicy;
+  source?: SourceContext;
+  status?: Status;
+}

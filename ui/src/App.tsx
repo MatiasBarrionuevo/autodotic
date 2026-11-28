@@ -1,8 +1,99 @@
-// Placeholder shell; the task list and settings views arrive in later tasks.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import * as api from "./api";
+import QuickAdd from "./components/QuickAdd";
+import type { Task } from "./types";
+import TaskDetail from "./views/TaskDetail";
+import TaskList, { type Tab } from "./views/TaskList";
+import "./styles.css";
+
+type View = "tasks" | "approvals" | "settings";
+
 export default function App() {
+  const [view, setView] = useState<View>("tasks");
+  const [tab, setTab] = useState<Tab>("Inbox");
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [pending, setPending] = useState<Task[]>([]);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [version, setVersion] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const quickAddRef = useRef<HTMLInputElement>(null);
+
+  const refresh = useCallback(async () => {
+    try {
+      const [all, checks] = await Promise.all([api.listTasks(), api.listPendingChecks()]);
+      setTasks(all);
+      setPending(checks.map((c) => c.task));
+      setVersion((v) => v + 1);
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+    const subs = [
+      api.onDataChanged(() => void refresh()),
+      api.onQuickAdd(() => {
+        setView("tasks");
+        quickAddRef.current?.focus();
+      }),
+      api.onOpenTask((id) => {
+        setView("tasks");
+        setSelectedId(id);
+      }),
+    ];
+    return () => {
+      subs.forEach((s) => void s.then((unlisten) => unlisten()));
+    };
+  }, [refresh]);
+
+  const checkTaskIds = useMemo(() => new Set(pending.map((t) => t.id)), [pending]);
+
+  async function toggleDone(t: Task) {
+    try {
+      await api.updateTask(t.id, { status: t.status === "done" ? "open" : "done" });
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
   return (
-    <main style={{ fontFamily: "system-ui, sans-serif", padding: 24 }}>
-      <h1>AuTo-DoTic</h1>
-    </main>
+    <div className="app">
+      <header>
+        <h1>AuTo-DoTic</h1>
+        <nav>
+          <button onClick={() => setView("tasks")}>Tasks</button>
+          {pending.length > 0 && (
+            <button className="approve-badge" onClick={() => setView("approvals")}>
+              ⚠ {pending.length} to approve
+            </button>
+          )}
+          <button onClick={() => setView("settings")}>Settings</button>
+        </nav>
+      </header>
+      {error && <p className="error">{error}</p>}
+      {view === "tasks" && (
+        <main className="tasks-view">
+          <QuickAdd ref={quickAddRef} onCreated={() => void refresh()} />
+          <div className="panes">
+            <TaskList
+              tasks={tasks}
+              tab={tab}
+              onTab={setTab}
+              selectedId={selectedId}
+              onSelect={setSelectedId}
+              onToggleDone={toggleDone}
+              checkTaskIds={checkTaskIds}
+            />
+            {selectedId !== null && <TaskDetail taskId={selectedId} version={version} />}
+          </div>
+        </main>
+      )}
+      {/* Placeholder slots; Task 12 provides the Approvals and Settings views. */}
+      {view === "approvals" && <main data-testid="approvals-slot">Approvals</main>}
+      {view === "settings" && <main data-testid="settings-slot">Settings</main>}
+    </div>
   );
 }

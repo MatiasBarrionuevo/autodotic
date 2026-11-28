@@ -1,0 +1,153 @@
+import { useCallback, useEffect, useState } from "react";
+import * as api from "../api";
+import ActivityList, { actorName } from "../components/ActivityList";
+import OriginBadge from "../components/OriginBadge";
+import PolicyBadge from "../components/PolicyBadge";
+import { formatDateTime, fromLocalInput, toLocalInput } from "../dates";
+import type { Task, TaskDetailDto, TaskPatch } from "../types";
+
+interface Props {
+  taskId: number;
+  /** Bumped by the parent whenever data changed elsewhere; reloads the detail. */
+  version: number;
+}
+
+const parseTags = (s: string) =>
+  s.split(",").map((t) => t.trim()).filter(Boolean);
+
+export default function TaskDetail({ taskId, version }: Props) {
+  const [detail, setDetail] = useState<TaskDetailDto | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setDetail(await api.getTask(taskId));
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    }
+  }, [taskId]);
+
+  useEffect(() => {
+    void load();
+  }, [load, version]);
+
+  async function save(patch: TaskPatch) {
+    try {
+      await api.updateTask(taskId, patch);
+      await load();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  if (error && !detail) return <section aria-label="Task detail" className="detail"><p className="error">{error}</p></section>;
+  if (!detail) return <section aria-label="Task detail" className="detail" />;
+
+  const { task, comments, activity, check } = detail;
+  return (
+    <section aria-label="Task detail" className="detail">
+      {error && <p className="error">{error}</p>}
+      {/* key remounts the fields when the stored value changes underneath */}
+      <TextField key={`title-${task.updated_at}`} label="Title" value={task.title}
+        onCommit={(v) => v.trim() && v !== task.title && save({ title: v.trim() })} />
+      <div className="meta">
+        <PolicyBadge policy={task.agent_policy} onToggle={(agent_policy) => save({ agent_policy })} />
+        <OriginBadge actor={task.created_by} />
+        {check && (
+          <span className={`badge check ${check.approval}`}>⏱ check: {check.approval}</span>
+        )}
+      </div>
+      <label>
+        Notes
+        <textarea key={`notes-${task.updated_at}`} defaultValue={task.notes}
+          onBlur={(e) => e.target.value !== task.notes && save({ notes: e.target.value })} />
+      </label>
+      <DateField key={`due-${task.updated_at}`} label="Due" iso={task.due_at}
+        onCommit={(due_at) => save({ due_at })} />
+      <DateField key={`remind-${task.updated_at}`} label="Remind" iso={task.remind_at}
+        onCommit={(remind_at) => save({ remind_at })} />
+      <TextField key={`project-${task.updated_at}`} label="Project" value={task.project ?? ""}
+        onCommit={(v) => v.trim() !== (task.project ?? "") && save({ project: v.trim() || null })} />
+      <TextField key={`tags-${task.updated_at}`} label="Tags (comma separated)" value={task.tags.join(", ")}
+        onCommit={(v) => v !== task.tags.join(", ") && save({ tags: parseTags(v) })} />
+      <Source task={task} />
+      {task.claim && (
+        <p>
+          Claimed by <strong>{task.claim.agent}</strong>, lease expires{" "}
+          {formatDateTime(task.claim.lease_expires_at)}
+        </p>
+      )}
+      <h3>Comments</h3>
+      <ul className="comments">
+        {comments.map((c) => (
+          <li key={c.id}>
+            <strong>{actorName(c.author)}</strong>{" "}
+            <span className="muted">{formatDateTime(c.created_at)}</span>
+            <div>{c.text}</div>
+          </li>
+        ))}
+      </ul>
+      <CommentForm onAdd={async (text) => { await api.addComment(taskId, text); await load(); }} />
+      <h3>History</h3>
+      <ActivityList entries={activity} />
+    </section>
+  );
+}
+
+function TextField({ label, value, onCommit }: { label: string; value: string; onCommit: (v: string) => void }) {
+  return (
+    <label>
+      {label}
+      <input defaultValue={value} onBlur={(e) => onCommit(e.target.value)} />
+    </label>
+  );
+}
+
+function DateField({ label, iso, onCommit }: { label: string; iso: string | null; onCommit: (v: string | null) => void }) {
+  return (
+    <label>
+      {label}
+      <input
+        type="datetime-local"
+        defaultValue={toLocalInput(iso)}
+        onBlur={(e) => {
+          const next = fromLocalInput(e.target.value);
+          if (next !== iso) onCommit(next);
+        }}
+      />
+    </label>
+  );
+}
+
+function Source({ task }: { task: Task }) {
+  const s = task.source;
+  if (!s || !(s.repo_path || s.branch || s.session_url || s.note)) return null;
+  return (
+    <dl className="source">
+      <dt>Source</dt>
+      <dd>
+        {[s.repo_path, s.branch && `branch ${s.branch}`, s.session_url, s.note]
+          .filter(Boolean)
+          .join(" · ")}
+      </dd>
+    </dl>
+  );
+}
+
+function CommentForm({ onAdd }: { onAdd: (text: string) => Promise<void> }) {
+  const [text, setText] = useState("");
+  return (
+    <form
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (!text.trim()) return;
+        await onAdd(text.trim());
+        setText("");
+      }}
+    >
+      <input aria-label="Add comment" placeholder="Add a comment…" value={text}
+        onChange={(e) => setText(e.target.value)} />
+    </form>
+  );
+}
