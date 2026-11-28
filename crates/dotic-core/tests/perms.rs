@@ -46,7 +46,11 @@ fn claim(by: &str, expires_in: Duration) -> Claim {
 }
 
 fn claimed_by(by: &str, expires_in: Duration) -> Task {
-    task(AgentPolicy::AgentOk, Status::InProgress, Some(claim(by, expires_in)))
+    task(
+        AgentPolicy::AgentOk,
+        Status::InProgress,
+        Some(claim(by, expires_in)),
+    )
 }
 
 fn forbidden(r: Result<(), Error>) -> String {
@@ -85,7 +89,10 @@ fn all_actions() -> Vec<Action> {
 fn human_can_do_everything() {
     let t = human_only();
     for a in all_actions() {
-        assert!(authorize(&Actor::Human, Some(&t), &a, now()).is_ok(), "{a:?}");
+        assert!(
+            authorize(&Actor::Human, Some(&t), &a, now()).is_ok(),
+            "{a:?}"
+        );
     }
 }
 
@@ -136,7 +143,12 @@ fn agent_cannot_claim_done_or_cancelled() {
 
 #[test]
 fn agent_cannot_complete_without_claim() {
-    forbidden(authorize(&agent("cc"), Some(&agent_ok()), &Action::Complete, now()));
+    forbidden(authorize(
+        &agent("cc"),
+        Some(&agent_ok()),
+        &Action::Complete,
+        now(),
+    ));
 }
 
 #[test]
@@ -161,14 +173,22 @@ fn agent_with_claim_can_release_complete_and_edit() {
         Action::Edit(EditField::Title),
         Action::Edit(EditField::Tags),
     ] {
-        assert!(authorize(&agent("cc"), Some(&t), &a, now()).is_ok(), "{a:?}");
+        assert!(
+            authorize(&agent("cc"), Some(&t), &a, now()).is_ok(),
+            "{a:?}"
+        );
     }
 }
 
 #[test]
 fn agent_cannot_edit_status_even_with_claim() {
     let t = claimed_by("cc", Duration::hours(1));
-    let m = forbidden(authorize(&agent("cc"), Some(&t), &Action::Edit(EditField::Status), now()));
+    let m = forbidden(authorize(
+        &agent("cc"),
+        Some(&t),
+        &Action::Edit(EditField::Status),
+        now(),
+    ));
     assert!(m.contains("claim, release or complete"));
 }
 
@@ -176,34 +196,76 @@ fn agent_cannot_edit_status_even_with_claim() {
 fn agent_cannot_edit_human_only_even_with_claim() {
     let mut t = claimed_by("cc", Duration::hours(1));
     t.agent_policy = AgentPolicy::HumanOnly;
-    for a in [Action::Release, Action::Complete, Action::Edit(EditField::Notes)] {
+    for a in [
+        Action::Release,
+        Action::Complete,
+        Action::Edit(EditField::Notes),
+    ] {
         assert!(forbidden(authorize(&agent("cc"), Some(&t), &a, now())).contains("human-only"));
     }
 }
 
 #[test]
 fn agent_can_tighten_but_not_loosen_policy() {
-    assert!(authorize(&agent("cc"), Some(&agent_ok()), &Action::SetPolicy(AgentPolicy::HumanOnly), now()).is_ok());
-    assert!(authorize(&agent("cc"), Some(&human_only()), &Action::SetPolicy(AgentPolicy::HumanOnly), now()).is_ok());
-    forbidden(authorize(&agent("cc"), Some(&human_only()), &Action::SetPolicy(AgentPolicy::AgentOk), now()));
-    forbidden(authorize(&agent("cc"), Some(&agent_ok()), &Action::SetPolicy(AgentPolicy::AgentOk), now()));
+    assert!(authorize(
+        &agent("cc"),
+        Some(&agent_ok()),
+        &Action::SetPolicy(AgentPolicy::HumanOnly),
+        now()
+    )
+    .is_ok());
+    assert!(authorize(
+        &agent("cc"),
+        Some(&human_only()),
+        &Action::SetPolicy(AgentPolicy::HumanOnly),
+        now()
+    )
+    .is_ok());
+    forbidden(authorize(
+        &agent("cc"),
+        Some(&human_only()),
+        &Action::SetPolicy(AgentPolicy::AgentOk),
+        now(),
+    ));
+    forbidden(authorize(
+        &agent("cc"),
+        Some(&agent_ok()),
+        &Action::SetPolicy(AgentPolicy::AgentOk),
+        now(),
+    ));
 }
 
 #[test]
 fn agent_never_deletes_approves_cancels_or_manages_tokens() {
     let t = claimed_by("cc", Duration::hours(1));
-    for a in [Action::Delete, Action::ApproveCheck, Action::Cancel, Action::ManageTokens] {
+    for a in [
+        Action::Delete,
+        Action::ApproveCheck,
+        Action::Cancel,
+        Action::ManageTokens,
+    ] {
         forbidden(authorize(&agent("cc"), Some(&t), &a, now()));
     }
-    assert!(forbidden(authorize(&agent("cc"), Some(&t), &Action::Delete, now())).contains("cannot delete"));
+    assert!(
+        forbidden(authorize(&agent("cc"), Some(&t), &Action::Delete, now()))
+            .contains("cannot delete")
+    );
     forbidden(authorize(&agent("cc"), None, &Action::ManageTokens, now()));
 }
 
 #[test]
 fn agent_can_comment_add_source_read_propose_on_human_only() {
     let t = human_only();
-    for a in [Action::Read, Action::Comment, Action::AddSource, Action::ProposeCheck] {
-        assert!(authorize(&agent("cc"), Some(&t), &a, now()).is_ok(), "{a:?}");
+    for a in [
+        Action::Read,
+        Action::Comment,
+        Action::AddSource,
+        Action::ProposeCheck,
+    ] {
+        assert!(
+            authorize(&agent("cc"), Some(&t), &a, now()).is_ok(),
+            "{a:?}"
+        );
     }
 }
 
@@ -212,8 +274,25 @@ fn no_task_is_valid_only_for_read_and_manage_tokens() {
     assert!(authorize(&Actor::Human, None, &Action::Read, now()).is_ok());
     assert!(authorize(&agent("cc"), None, &Action::Read, now()).is_ok());
     assert!(authorize(&Actor::Human, None, &Action::ManageTokens, now()).is_ok());
-    for a in [Action::Comment, Action::Claim, Action::Delete, Action::Edit(EditField::Title)] {
-        assert!(matches!(authorize(&Actor::Human, None, &a, now()), Err(Error::Invalid(_))), "{a:?}");
-        assert!(matches!(authorize(&agent("cc"), None, &a, now()), Err(Error::Invalid(_))), "{a:?}");
+    for a in [
+        Action::Comment,
+        Action::Claim,
+        Action::Delete,
+        Action::Edit(EditField::Title),
+    ] {
+        assert!(
+            matches!(
+                authorize(&Actor::Human, None, &a, now()),
+                Err(Error::Invalid(_))
+            ),
+            "{a:?}"
+        );
+        assert!(
+            matches!(
+                authorize(&agent("cc"), None, &a, now()),
+                Err(Error::Invalid(_))
+            ),
+            "{a:?}"
+        );
     }
 }

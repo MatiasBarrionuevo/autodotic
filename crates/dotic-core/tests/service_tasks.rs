@@ -47,7 +47,10 @@ fn agent_created_task_is_human_only_even_if_requested_agent_ok() {
         n
     });
     assert_eq!(h.unwrap().agent_policy, AgentPolicy::AgentOk);
-    assert!(matches!(svc.create_task(&Actor::Human, nt("  ")), Err(Error::Invalid(_))));
+    assert!(matches!(
+        svc.create_task(&Actor::Human, nt("  ")),
+        Err(Error::Invalid(_))
+    ));
 }
 
 #[test]
@@ -114,7 +117,10 @@ fn action_renews_lease() {
     clock.advance(Duration::minutes(90));
     svc.add_comment(&a, id, "progress".into()).unwrap();
     let t = svc.get_task(&a, id).unwrap().task;
-    assert_eq!(t.claim.unwrap().lease_expires_at, t0 + Duration::minutes(90) + CLAIM_LEASE);
+    assert_eq!(
+        t.claim.unwrap().lease_expires_at,
+        t0 + Duration::minutes(90) + CLAIM_LEASE
+    );
 }
 
 #[test]
@@ -137,8 +143,14 @@ fn expired_claim_returns_task_to_open() {
 fn agent_update_on_human_only_is_forbidden_and_writes_no_activity() {
     let (svc, _) = setup();
     let id = svc.create_task(&Actor::Human, nt("mine")).unwrap().id;
-    let patch = TaskPatch { title: Some("x".into()), ..Default::default() };
-    assert!(matches!(svc.update_task(&agent("a"), id, patch), Err(Error::Forbidden(_))));
+    let patch = TaskPatch {
+        title: Some("x".into()),
+        ..Default::default()
+    };
+    assert!(matches!(
+        svc.update_task(&agent("a"), id, patch),
+        Err(Error::Forbidden(_))
+    ));
     let d = svc.get_task(&Actor::Human, id).unwrap();
     assert_eq!(d.task.title, "mine");
     assert_eq!(d.activity.len(), 1);
@@ -156,15 +168,27 @@ fn refused_patch_writes_nothing() {
         status: Some(Status::Done),
         ..Default::default()
     };
-    assert!(matches!(svc.update_task(&a, id, patch), Err(Error::Forbidden(_))));
+    assert!(matches!(
+        svc.update_task(&a, id, patch),
+        Err(Error::Forbidden(_))
+    ));
     let d = svc.get_task(&a, id).unwrap();
     assert_eq!(d.task.title, "work");
     assert_eq!(d.activity.len(), 2);
     // agents can't loosen policy or cancel
-    let p = TaskPatch { status: Some(Status::Cancelled), ..Default::default() };
+    let p = TaskPatch {
+        status: Some(Status::Cancelled),
+        ..Default::default()
+    };
     assert!(svc.update_task(&a, id, p).is_err());
-    let p = TaskPatch { agent_policy: Some(AgentPolicy::HumanOnly), ..Default::default() };
-    assert_eq!(svc.update_task(&a, id, p).unwrap().agent_policy, AgentPolicy::HumanOnly);
+    let p = TaskPatch {
+        agent_policy: Some(AgentPolicy::HumanOnly),
+        ..Default::default()
+    };
+    assert_eq!(
+        svc.update_task(&a, id, p).unwrap().agent_policy,
+        AgentPolicy::HumanOnly
+    );
 }
 
 #[test]
@@ -173,7 +197,11 @@ fn human_can_cancel_and_clear_optional_fields() {
     let mut n = nt("t");
     n.due_at = Some(clock.now());
     let id = svc.create_task(&Actor::Human, n).unwrap().id;
-    let p = TaskPatch { due_at: Some(None), status: Some(Status::Cancelled), ..Default::default() };
+    let p = TaskPatch {
+        due_at: Some(None),
+        status: Some(Status::Cancelled),
+        ..Default::default()
+    };
     let t = svc.update_task(&Actor::Human, id, p).unwrap();
     assert_eq!(t.due_at, None);
     assert_eq!(t.status, Status::Cancelled);
@@ -185,14 +213,25 @@ fn every_mutation_logs_activity_with_actor() {
     let h = Actor::Human;
     let a = agent("a");
     let id = agent_ok_task(&svc);
-    svc.update_task(&h, id, TaskPatch { notes: Some("n".into()), ..Default::default() }).unwrap();
+    svc.update_task(
+        &h,
+        id,
+        TaskPatch {
+            notes: Some("n".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
     svc.add_comment(&h, id, "hi".into()).unwrap();
     svc.claim_task(&a, id).unwrap();
     svc.release_task(&a, id).unwrap();
     svc.claim_task(&a, id).unwrap();
     svc.complete_task(&a, id).unwrap();
     let acts = svc.get_task(&h, id).unwrap().activity;
-    let got: Vec<_> = acts.iter().map(|e| (e.action.as_str(), e.actor.clone())).collect();
+    let got: Vec<_> = acts
+        .iter()
+        .map(|e| (e.action.as_str(), e.actor.clone()))
+        .collect();
     assert_eq!(
         got,
         vec![
@@ -216,7 +255,13 @@ fn agents_cannot_delete_and_list_filters() {
     let (svc, _) = setup();
     let id = agent_ok_task(&svc);
     svc.create_task(&Actor::Human, nt("other")).unwrap();
-    assert!(matches!(svc.delete_task(&agent("a"), id), Err(Error::Forbidden(_))));
-    let f = TaskFilter { policy: Some(AgentPolicy::AgentOk), ..Default::default() };
+    assert!(matches!(
+        svc.delete_task(&agent("a"), id),
+        Err(Error::Forbidden(_))
+    ));
+    let f = TaskFilter {
+        policy: Some(AgentPolicy::AgentOk),
+        ..Default::default()
+    };
     assert_eq!(svc.list_tasks(&agent("a"), f).unwrap().len(), 1);
 }

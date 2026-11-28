@@ -15,7 +15,10 @@ fn created_token_verifies_to_its_name() {
     assert!(!tok.revoked);
     assert!(tok.last_used_at.is_none());
     let later = t0() + Duration::minutes(5);
-    assert_eq!(verify_token(&s, &plain, later).unwrap(), Some("claude-code".to_string()));
+    assert_eq!(
+        verify_token(&s, &plain, later).unwrap(),
+        Some("claude-code".to_string())
+    );
     let listed = list_tokens(&s).unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].last_used_at, Some(later));
@@ -52,8 +55,20 @@ fn plaintext_is_not_stored() {
 fn duplicate_or_invalid_name_rejected() {
     let s = Store::open_in_memory().unwrap();
     create_token(&s, "a", t0()).unwrap();
-    assert!(matches!(create_token(&s, "a", t0()), Err(Error::Invalid(_))));
-    for bad in ["Claude Code", "", "UPPER", "has_underscore", &"x".repeat(33)] {
-        assert!(matches!(create_token(&s, bad, t0()), Err(Error::Invalid(_))), "{bad}");
+    assert!(matches!(
+        create_token(&s, "a", t0()),
+        Err(Error::Invalid(_))
+    ));
+    for bad in [
+        "Claude Code",
+        "",
+        "UPPER",
+        "has_underscore",
+        &"x".repeat(33),
+    ] {
+        assert!(
+            matches!(create_token(&s, bad, t0()), Err(Error::Invalid(_))),
+            "{bad}"
+        );
     }
 }

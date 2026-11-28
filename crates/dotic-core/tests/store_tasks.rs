@@ -76,7 +76,10 @@ fn task_roundtrip_preserves_all_fields() {
 
     store.tx(|tx| delete_task(tx, id)).unwrap();
     assert_eq!(store.tx(|tx| get_task(tx, id)).unwrap(), None);
-    assert!(matches!(store.tx(|tx| delete_task(tx, id)), Err(Error::NotFound)));
+    assert!(matches!(
+        store.tx(|tx| delete_task(tx, id)),
+        Err(Error::NotFound)
+    ));
 }
 
 #[test]
@@ -105,15 +108,27 @@ fn list_filters_by_status_policy_and_claimed_by() {
         .unwrap();
     let list = |f: TaskFilter| store.tx(|tx| list_tasks(tx, &f)).unwrap();
     assert_eq!(list(TaskFilter::default()).len(), 3);
-    let f = TaskFilter { status: Some(vec![Status::Open, Status::InProgress]), ..Default::default() };
+    let f = TaskFilter {
+        status: Some(vec![Status::Open, Status::InProgress]),
+        ..Default::default()
+    };
     assert_eq!(list(f).len(), 2);
-    let f = TaskFilter { policy: Some(AgentPolicy::AgentOk), ..Default::default() };
+    let f = TaskFilter {
+        policy: Some(AgentPolicy::AgentOk),
+        ..Default::default()
+    };
     assert_eq!(list(f).len(), 2);
-    let f = TaskFilter { claimed_by: Some("cc".into()), ..Default::default() };
+    let f = TaskFilter {
+        claimed_by: Some("cc".into()),
+        ..Default::default()
+    };
     let r = list(f);
     assert_eq!(r.len(), 1);
     assert_eq!(r[0].title, "b");
-    let f = TaskFilter { project: Some("p".into()), ..Default::default() };
+    let f = TaskFilter {
+        project: Some("p".into()),
+        ..Default::default()
+    };
     assert_eq!(list(f)[0].title, "a");
 }
 
@@ -131,7 +146,11 @@ fn activity_is_listed_in_insertion_order() {
                     &ActivityEntry {
                         id: 0,
                         task_id: Some(id),
-                        actor: if i == 1 { Actor::Agent("cc".into()) } else { Actor::Human },
+                        actor: if i == 1 {
+                            Actor::Agent("cc".into())
+                        } else {
+                            Actor::Human
+                        },
                         action: action.to_string(),
                         before: None,
                         after: Some(serde_json::json!({"i": i})),
@@ -156,7 +175,16 @@ fn comments_roundtrip_and_cascade() {
     let id = store.tx(|tx| insert_task(tx, &t)).unwrap();
     store
         .tx(|tx| {
-            insert_comment(tx, &Comment { id: 0, task_id: id, author: Actor::Human, text: "hi".into(), created_at: t.created_at })
+            insert_comment(
+                tx,
+                &Comment {
+                    id: 0,
+                    task_id: id,
+                    author: Actor::Human,
+                    text: "hi".into(),
+                    created_at: t.created_at,
+                },
+            )
         })
         .unwrap();
     assert_eq!(store.tx(|tx| list_comments(tx, id)).unwrap().len(), 1);

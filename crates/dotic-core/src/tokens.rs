@@ -22,18 +22,25 @@ pub struct AgentToken {
 }
 
 fn hash(plaintext: &str) -> String {
-    Sha256::digest(plaintext.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(plaintext.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn valid_name(name: &str) -> bool {
     (1..=32).contains(&name.len())
-        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// Create a token; returns the record and the plaintext (shown only this once).
 pub fn create_token(store: &Store, name: &str, now: DateTime<Utc>) -> Result<(AgentToken, String)> {
     if !valid_name(name) {
-        return Err(Error::Invalid("token name must match [a-z0-9-]{1,32}".into()));
+        return Err(Error::Invalid(
+            "token name must match [a-z0-9-]{1,32}".into(),
+        ));
     }
     let mut bytes = [0u8; 32];
     OsRng.fill_bytes(&mut bytes);

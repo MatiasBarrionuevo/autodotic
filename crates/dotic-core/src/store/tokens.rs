@@ -28,7 +28,12 @@ fn build(raw: (i64, String, String, Option<String>, bool)) -> Result<AgentToken>
 }
 
 impl Store {
-    pub(crate) fn insert_token(&self, name: &str, hash: &str, now: DateTime<Utc>) -> Result<AgentToken> {
+    pub(crate) fn insert_token(
+        &self,
+        name: &str,
+        hash: &str,
+        now: DateTime<Utc>,
+    ) -> Result<AgentToken> {
         self.tx(|tx| {
             let dup: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM agent_tokens WHERE name = ?1)",
@@ -36,7 +41,9 @@ impl Store {
                 |r| r.get(0),
             )?;
             if dup {
-                return Err(Error::Invalid(format!("token name {name:?} already exists")));
+                return Err(Error::Invalid(format!(
+                    "token name {name:?} already exists"
+                )));
             }
             tx.execute(
                 "INSERT INTO agent_tokens (name, token_hash, created_at) VALUES (?1, ?2, ?3)",
@@ -53,7 +60,11 @@ impl Store {
     }
 
     /// Look up by hash; if the token exists and is not revoked, stamp `last_used_at` and return its name.
-    pub(crate) fn touch_token_by_hash(&self, hash: &str, now: DateTime<Utc>) -> Result<Option<String>> {
+    pub(crate) fn touch_token_by_hash(
+        &self,
+        hash: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<String>> {
         self.tx(|tx| {
             let found: Option<(i64, String)> = tx
                 .query_row(
@@ -87,8 +98,12 @@ impl Store {
 
     pub(crate) fn all_tokens(&self) -> Result<Vec<AgentToken>> {
         let conn = self.lock();
-        let mut stmt = conn.prepare(&format!("SELECT {COLS} FROM agent_tokens ORDER BY created_at, id"))?;
-        let raws = stmt.query_map([], row_to_token)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {COLS} FROM agent_tokens ORDER BY created_at, id"
+        ))?;
+        let raws = stmt
+            .query_map([], row_to_token)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         raws.into_iter().map(build).collect()
     }
 
@@ -96,7 +111,9 @@ impl Store {
     #[cfg(feature = "testing")]
     pub fn dump_table_text(&self, table: &str) -> Result<Vec<String>> {
         let conn = self.lock();
-        let ncols = conn.prepare(&format!("SELECT * FROM {table}"))?.column_count();
+        let ncols = conn
+            .prepare(&format!("SELECT * FROM {table}"))?
+            .column_count();
         let mut stmt = conn.prepare(&format!("SELECT * FROM {table}"))?;
         let mut rows = stmt.query([])?;
         let mut out = Vec::new();
