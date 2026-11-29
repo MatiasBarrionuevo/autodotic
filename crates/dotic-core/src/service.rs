@@ -22,7 +22,8 @@ pub const CLAIM_LEASE: Duration = Duration::hours(2);
 pub const MAX_CHECK_RUNS: usize = 200;
 
 mod handoff;
-pub use handoff::{HandoffTicket, LaunchOutcome, LauncherInput};
+pub(crate) use handoff::refusal_reason;
+pub use handoff::{failure_reason, CheckHandoff, HandoffTicket, LaunchOutcome, LauncherInput};
 
 #[derive(Debug, Clone)]
 pub struct NewTask {

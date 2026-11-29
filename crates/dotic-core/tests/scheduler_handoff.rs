@@ -348,18 +348,71 @@ async fn nonzero_exit_is_failed_with_stderr() {
 }
 
 #[tokio::test]
-async fn timed_out_launch_says_timed_out() {
-    let mut o = out(None, "partial\n");
-    o.timed_out = true;
-    let env = setup_with(FakeRunner::with_outputs(vec![o]));
-    let id = task(&env, None);
-    arm_time(&env, id, t0());
+async fn timed_out_launch_reports_stderr_else_timed_out() {
+    let mut with_err = out(None, "\nstill working: step 3\nmore\n");
+    with_err.timed_out = true;
+    let mut silent = out(None, "");
+    silent.timed_out = true;
+    let env = setup_with(FakeRunner::with_outputs(vec![with_err, silent]));
+    let a = task(&env, None);
+    let b = task(&env, None);
+    arm_time(&env, a, t0());
     tick(&env).await;
-    assert_eq!(get_task(&env, id).handoff.state, HandoffState::Failed);
-    assert_eq!(
-        bodies(&env).last().unwrap(),
-        &format!("⚠️ Launch failed for #{id}: timed out")
-    );
+    arm_time(&env, b, t0());
+    tick(&env).await;
+    for id in [a, b] {
+        assert_eq!(get_task(&env, id).handoff.state, HandoffState::Failed);
+    }
+    let b_ = bodies(&env);
+    assert!(b_.contains(&format!("⚠️ Launch failed for #{a}: still working: step 3")));
+    assert!(b_.contains(&format!("⚠️ Launch failed for #{b}: timed out")));
+}
+
+#[test]
+fn failure_reason_order() {
+    let mut o = out(Some(1), "  \n first line \nsecond");
+    o.timed_out = true;
+    assert_eq!(failure_reason(&o, true), "first line", "stderr wins");
+    let mut o = out(None, "");
+    o.timed_out = true;
+    assert_eq!(failure_reason(&o, true), "timed out");
+    assert_eq!(failure_reason(&out(None, " \n"), true), "interrupted");
+    assert_eq!(failure_reason(&out(Some(2), ""), false), "exit code 2");
+    assert_eq!(failure_reason(&out(None, ""), false), "failed to run");
+}
+
+/// The reason stored with the last `handoff_failed` entry.
+fn failed_reason(env: &Env, id: i64) -> String {
+    let a = env
+        .svc
+        .get_task(&Actor::Human, id)
+        .unwrap()
+        .activity
+        .pop()
+        .unwrap();
+    assert_eq!(a.action, "handoff_failed");
+    a.after.unwrap()["reason"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn interrupted_launch_reports_stderr_else_interrupted() {
+    let env = setup();
+    for (stderr, want) in [
+        ("killed mid-edit\n", "killed mid-edit"),
+        ("", "interrupted"),
+    ] {
+        let id = task(&env, None);
+        let tk = env
+            .svc
+            .hand_off(&Actor::Human, id, None, LaunchTrigger::Manual)
+            .unwrap();
+        let o = env
+            .svc
+            .finish_launch(tk.run_id, out(None, stderr), true)
+            .unwrap();
+        assert_eq!(o, LaunchOutcome::Interrupted);
+        assert_eq!(failed_reason(&env, id), want);
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -604,5 +657,87 @@ fn mark_handoff_failed_is_noop_unless_still_armed() {
     assert_eq!(
         (a.action.as_str(), a.actor),
         ("handoff_failed", Actor::System)
+    );
+}
+
+fn add_launcher(env: &Env, name: &str, command: &str) -> i64 {
+    env.svc
+        .create_launcher(
+            &Actor::Human,
+            LauncherInput {
+                name: name.into(),
+                command: command.into(),
+                working_dir: None,
+                timeout_secs: None,
+                enabled: true,
+            },
+        )
+        .unwrap()
+        .id
+}
+
+/// Runs one tick whose check run is slow; `edit` happens while the check
+/// command is running. The match belongs to the old definition, so nothing
+/// is handed off and nothing is reported as failed.
+async fn edit_mid_run(edit: impl FnOnce(&Env, i64)) -> (Env, i64, i64) {
+    let env =
+        setup_with(FakeRunner::with_exit_codes(&[0]).delayed(std::time::Duration::from_secs(10)));
+    let (id, cid) = mk_check(&env, None);
+    env.clock.advance(Duration::seconds(300));
+    let t = env.sched.tick().unwrap();
+    while env.runner.calls() == 0 {
+        tokio::task::yield_now().await;
+    }
+    edit(&env, id);
+    t.finish().await;
+    assert_eq!(env.runner.commands(), vec!["echo hi".to_string()]);
+    assert!(runs(&env, id).is_empty());
+    let task_now = get_task(&env, id);
+    assert_eq!(task_now.handoff.state, HandoffState::None);
+    assert_eq!(task_now.agent_policy, AgentPolicy::HumanOnly);
+    let c = get_check(&env, cid);
+    assert_eq!(c.stopped_reason, None, "the new check keeps running");
+    assert!(c.is_runnable());
+    assert!(
+        !bodies(&env)
+            .iter()
+            .any(|b| b.starts_with("⚠️") || b.starts_with("🤖")),
+        "{:?}",
+        bodies(&env)
+    );
+    assert!(!actions(&env, id).contains(&"handoff_failed".to_string()));
+    (env, id, cid)
+}
+
+#[tokio::test(start_paused = true)]
+async fn launcher_changed_mid_run_is_silent() {
+    edit_mid_run(|env, id| {
+        let m = add_launcher(env, "M", "other {id}");
+        env.svc
+            .set_check(&Actor::Human, id, handoff_def(m))
+            .unwrap();
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn command_changed_mid_run_is_silent_then_new_check_hands_off() {
+    let (env, id, _) = edit_mid_run(|env, id| {
+        let d = CheckDef {
+            command: Some("echo changed".into()),
+            ..handoff_def(env.l)
+        };
+        env.svc.set_check(&Actor::Human, id, d).unwrap();
+    })
+    .await;
+    // The edited definition still hands off on its own first match.
+    step(&env).await;
+    assert_eq!(
+        env.runner.commands(),
+        vec![
+            "echo hi".to_string(),
+            "echo changed".to_string(),
+            format!("run {id}")
+        ]
     );
 }

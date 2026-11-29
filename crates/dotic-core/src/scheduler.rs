@@ -7,7 +7,9 @@ use crate::checks::runner::{run_command, run_command_cancellable};
 use crate::checks::{evaluate, Check, NotifyMode, RunOutput};
 use crate::launchers::LaunchTrigger;
 use crate::notify::{Notification, Notifier};
-use crate::service::{HandoffTicket, LaunchOutcome, Service};
+use crate::service::{
+    failure_reason, refusal_reason, CheckHandoff, HandoffTicket, LaunchOutcome, Service,
+};
 use crate::{Actor, Error, Result};
 use async_trait::async_trait;
 use std::collections::HashSet;
@@ -244,14 +246,6 @@ impl Drop for RunningGuard<'_> {
     }
 }
 
-/// The message of a refused hand-off, without the error kind prefix.
-fn refusal_reason(e: &Error) -> String {
-    match e {
-        Error::Invalid(m) | Error::Forbidden(m) => m.clone(),
-        other => other.to_string(),
-    }
-}
-
 fn head(s: &str) -> String {
     s.chars().take(120).collect()
 }
@@ -344,6 +338,7 @@ impl Scheduler {
                 self.cancel.child_token(),
             )
             .await;
+        let reason = failure_reason(&output, interrupted);
         let outcome = match self.service.finish_launch(run_id, output, interrupted) {
             Ok(o) => o,
             Err(e) => {
@@ -359,7 +354,7 @@ impl Scheduler {
                 Some(format!("🤖 Agent finished without completing #{id}"))
             }
             LaunchOutcome::Failed(reason) => Some(format!("⚠️ Launch failed for #{id}: {reason}")),
-            LaunchOutcome::Interrupted => Some(format!("⚠️ Launch failed for #{id}: interrupted")),
+            LaunchOutcome::Interrupted => Some(format!("⚠️ Launch failed for #{id}: {reason}")),
             LaunchOutcome::Gone => None,
         };
         if let Some(body) = body {
@@ -567,27 +562,27 @@ impl Scheduler {
             && decision == AlertDecision::Notify
             && matched
             && task.due_at.is_none_or(|d| started < d);
-        let mut refused = None;
+        let mut failed = None;
         if hands_off {
-            match self.service.hand_off(
-                &Actor::System,
-                task.id,
-                def.handoff_launcher_id,
-                LaunchTrigger::CheckMatch,
-            ) {
-                Ok(ticket) => {
+            // Only if the definition that matched is still the check's.
+            match self
+                .service
+                .hand_off_on_match(check_id, &check.current_hash())?
+            {
+                CheckHandoff::Fired(ticket) => {
                     // The hand-off notifications replace the run's.
                     self.launch(ticket).await;
                     return Ok(Some(RunOutcome { notified: true }));
                 }
-                Err(e) => refused = Some(e),
+                CheckHandoff::Failed(t, reason) => failed = Some((t, reason)),
+                CheckHandoff::Skipped => {}
             }
         }
         if notify {
             self.notify_task(&task, body);
         }
-        if let Some(e) = refused {
-            self.handoff_refused(task.id, LaunchTrigger::CheckMatch, &e);
+        if let Some((t, reason)) = failed {
+            self.notify_task(&t, format!("⚠️ Launch failed for #{}: {reason}", t.id));
         }
         Ok(Some(RunOutcome { notified: notify }))
     }

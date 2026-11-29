@@ -225,14 +225,36 @@ pub enum LaunchOutcome {
     Gone,
 }
 
-/// One line saying why a launch failed: a timeout, else the first non-empty
-/// stderr line, else the exit status.
-fn failure_reason(out: &RunOutput) -> String {
+/// The message of a refused hand-off, without the error kind prefix.
+pub(crate) fn refusal_reason(e: &Error) -> String {
+    match e {
+        Error::Invalid(m) | Error::Forbidden(m) => m.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// What [`Service::hand_off_on_match`] did.
+#[derive(Debug, Clone)]
+pub enum CheckHandoff {
+    /// Handed off: start the launch from the ticket.
+    Fired(HandoffTicket),
+    /// Refused while still armed: marked `Failed` with this reason.
+    Failed(Task, String),
+    /// The check changed or was disarmed since it ran: nothing happened.
+    Skipped,
+}
+
+/// One line saying why a launch failed: the first non-empty stderr line,
+/// else "timed out", else "interrupted", else the exit status.
+pub fn failure_reason(out: &RunOutput, interrupted: bool) -> String {
+    if let Some(line) = out.stderr.lines().map(str::trim).find(|l| !l.is_empty()) {
+        return line.chars().take(200).collect();
+    }
     if out.timed_out {
         return "timed out".into();
     }
-    if let Some(line) = out.stderr.lines().map(str::trim).find(|l| !l.is_empty()) {
-        return line.chars().take(200).collect();
+    if interrupted {
+        return "interrupted".into();
     }
     match out.exit_code {
         Some(code) => format!("exit code {code}"),
@@ -269,6 +291,161 @@ fn record_failed(
         },
     )?;
     Ok(t)
+}
+
+/// `hand_off` inside the caller's transaction. Every refusal returns before
+/// anything is written.
+fn fire(
+    tx: &Transaction,
+    actor: &Actor,
+    task_id: i64,
+    launcher_id: Option<i64>,
+    trigger: LaunchTrigger,
+    now: DateTime<Utc>,
+) -> Result<HandoffTicket> {
+    let before = load(tx, task_id)?;
+    if !is_live(&before) {
+        return Err(Error::Invalid(format!(
+            "#{task_id} is finished; only open tasks can be handed off"
+        )));
+    }
+    if ldb::has_unfinished_launch(tx, task_id)? {
+        return Err(Error::Invalid(format!(
+            "a launch is already running for #{task_id}"
+        )));
+    }
+    let check = cdb::get_check_for_task(tx, task_id)?;
+    // The trigger must still hold (it may have been disarmed since it
+    // was selected) and fires only with the launcher it was armed with.
+    let armed_with = match trigger {
+        LaunchTrigger::Time => {
+            let due = before.handoff.state == HandoffState::Scheduled
+                && before.handoff.at.is_some_and(|at| at <= now);
+            if !due {
+                return Err(Error::Invalid(format!(
+                    "#{task_id} has no due time hand-off"
+                )));
+            }
+            before.handoff.launcher_id
+        }
+        LaunchTrigger::CheckMatch => {
+            let c = check.as_ref().filter(|c| {
+                c.is_runnable()
+                    && c.stopped_reason.is_none()
+                    && before.due_at.is_none_or(|d| now < d)
+            });
+            match c.and_then(|c| c.def.handoff_launcher_id) {
+                Some(id) => Some(id),
+                None => {
+                    return Err(Error::Invalid(format!(
+                        "#{task_id} has no approved, running hand-off check"
+                    )))
+                }
+            }
+        }
+        LaunchTrigger::Manual => None,
+    };
+    if let (Some(armed), Some(asked)) = (armed_with, launcher_id) {
+        if armed != asked {
+            return Err(Error::Invalid(format!(
+                "#{task_id} is armed with launcher {armed}, not {asked}"
+            )));
+        }
+    }
+    let launcher = match armed_with.or(launcher_id).or(before.handoff.launcher_id) {
+        Some(id) => usable_launcher(tx, id)?,
+        None if trigger == LaunchTrigger::Manual => default_launcher(tx)?,
+        None => return Err(Error::Invalid(format!("#{task_id} has no launcher"))),
+    };
+    let mut t = before.clone();
+    t.agent_policy = AgentPolicy::AgentOk;
+    t.handoff.state = HandoffState::Fired;
+    t.handoff.handed_off_at = Some(now);
+    t.handoff.at = None;
+    t.handoff.launcher_id = Some(launcher.id);
+    t.updated_at = now;
+    db::update_task(tx, &t)?;
+    if let Some(mut c) = check {
+        if c.def.handoff_launcher_id.is_some() && c.stopped_reason.is_none() {
+            c.stopped_reason = Some(StopReason::HandedOff);
+            cdb::update_check(tx, &c)?;
+        }
+    }
+    let command = expand_command(&launcher.command, task_id);
+    let run_id = ldb::insert_launch_run(
+        tx,
+        &LaunchRun {
+            id: 0,
+            task_id,
+            launcher_id: Some(launcher.id),
+            launcher_name: launcher.name.clone(),
+            command: command.clone(),
+            trigger,
+            started_at: now,
+            ended_at: None,
+            output: None,
+            interrupted: false,
+        },
+    )?;
+    log(
+        tx,
+        actor,
+        task_id,
+        "handoff_fired",
+        Some(&before),
+        Some(&t),
+        now,
+    )?;
+    Ok(HandoffTicket {
+        task: t,
+        launcher,
+        trigger,
+        run_id,
+        command,
+    })
+}
+
+/// `mark_handoff_failed` inside the caller's transaction.
+fn mark_failed(
+    tx: &Transaction,
+    task_id: i64,
+    trigger: LaunchTrigger,
+    reason: &str,
+    now: DateTime<Utc>,
+) -> Result<Option<Task>> {
+    let Some(before) = db::get_task(tx, task_id)? else {
+        return Ok(None);
+    };
+    if !is_live(&before) {
+        return Ok(None);
+    }
+    let mut t = before.clone();
+    match trigger {
+        LaunchTrigger::Time => {
+            let armed = before.handoff.state == HandoffState::Scheduled
+                && before.handoff.at.is_some_and(|at| at <= now);
+            if !armed {
+                return Ok(None);
+            }
+            t.handoff.at = None;
+        }
+        LaunchTrigger::CheckMatch => {
+            // Past due a check never hands off, so that refusal is
+            // not a failure either.
+            if before.due_at.is_some_and(|d| now >= d) {
+                return Ok(None);
+            }
+            let Some(mut c) = cdb::get_check_for_task(tx, task_id)?.filter(|c| {
+                c.def.handoff_launcher_id.is_some() && c.stopped_reason.is_none() && c.is_runnable()
+            }) else {
+                return Ok(None);
+            };
+            c.stopped_reason = Some(StopReason::HandedOff);
+            cdb::update_check(tx, &c)?;
+        }
+        LaunchTrigger::Manual => return Ok(None),
+    }
+    record_failed(tx, &before, t, reason, now).map(Some)
 }
 
 /// Tasks with an armed hand-off on this launcher: a scheduled time hand-off,
@@ -518,108 +695,8 @@ impl Service {
             return Err(Error::Forbidden("agents cannot hand off tasks".into()));
         }
         let now = self.clock.now();
-        self.store.tx(|tx| {
-            let before = load(tx, task_id)?;
-            if !is_live(&before) {
-                return Err(Error::Invalid(format!(
-                    "#{task_id} is finished; only open tasks can be handed off"
-                )));
-            }
-            if ldb::has_unfinished_launch(tx, task_id)? {
-                return Err(Error::Invalid(format!(
-                    "a launch is already running for #{task_id}"
-                )));
-            }
-            let check = cdb::get_check_for_task(tx, task_id)?;
-            // The trigger must still hold (it may have been disarmed since it
-            // was selected) and fires only with the launcher it was armed with.
-            let armed_with = match trigger {
-                LaunchTrigger::Time => {
-                    let due = before.handoff.state == HandoffState::Scheduled
-                        && before.handoff.at.is_some_and(|at| at <= now);
-                    if !due {
-                        return Err(Error::Invalid(format!(
-                            "#{task_id} has no due time hand-off"
-                        )));
-                    }
-                    before.handoff.launcher_id
-                }
-                LaunchTrigger::CheckMatch => {
-                    let c = check.as_ref().filter(|c| {
-                        c.is_runnable()
-                            && c.stopped_reason.is_none()
-                            && before.due_at.is_none_or(|d| now < d)
-                    });
-                    match c.and_then(|c| c.def.handoff_launcher_id) {
-                        Some(id) => Some(id),
-                        None => {
-                            return Err(Error::Invalid(format!(
-                                "#{task_id} has no approved, running hand-off check"
-                            )))
-                        }
-                    }
-                }
-                LaunchTrigger::Manual => None,
-            };
-            if let (Some(armed), Some(asked)) = (armed_with, launcher_id) {
-                if armed != asked {
-                    return Err(Error::Invalid(format!(
-                        "#{task_id} is armed with launcher {armed}, not {asked}"
-                    )));
-                }
-            }
-            let launcher = match armed_with.or(launcher_id).or(before.handoff.launcher_id) {
-                Some(id) => usable_launcher(tx, id)?,
-                None if trigger == LaunchTrigger::Manual => default_launcher(tx)?,
-                None => return Err(Error::Invalid(format!("#{task_id} has no launcher"))),
-            };
-            let mut t = before.clone();
-            t.agent_policy = AgentPolicy::AgentOk;
-            t.handoff.state = HandoffState::Fired;
-            t.handoff.handed_off_at = Some(now);
-            t.handoff.at = None;
-            t.handoff.launcher_id = Some(launcher.id);
-            t.updated_at = now;
-            db::update_task(tx, &t)?;
-            if let Some(mut c) = check {
-                if c.def.handoff_launcher_id.is_some() && c.stopped_reason.is_none() {
-                    c.stopped_reason = Some(StopReason::HandedOff);
-                    cdb::update_check(tx, &c)?;
-                }
-            }
-            let command = expand_command(&launcher.command, task_id);
-            let run_id = ldb::insert_launch_run(
-                tx,
-                &LaunchRun {
-                    id: 0,
-                    task_id,
-                    launcher_id: Some(launcher.id),
-                    launcher_name: launcher.name.clone(),
-                    command: command.clone(),
-                    trigger,
-                    started_at: now,
-                    ended_at: None,
-                    output: None,
-                    interrupted: false,
-                },
-            )?;
-            log(
-                tx,
-                actor,
-                task_id,
-                "handoff_fired",
-                Some(&before),
-                Some(&t),
-                now,
-            )?;
-            Ok(HandoffTicket {
-                task: t,
-                launcher,
-                trigger,
-                run_id,
-                command,
-            })
-        })
+        self.store
+            .tx(|tx| fire(tx, actor, task_id, launcher_id, trigger, now))
     }
 
     /// Ids of live tasks whose scheduled time hand-off is due.
@@ -663,11 +740,11 @@ impl Service {
             };
             let fired = before.handoff.state == HandoffState::Fired;
             if interrupted || output.timed_out || output.exit_code != Some(0) {
-                let (outcome, reason) = if interrupted {
-                    (LaunchOutcome::Interrupted, "interrupted".to_string())
+                let reason = failure_reason(&output, interrupted);
+                let outcome = if interrupted {
+                    LaunchOutcome::Interrupted
                 } else {
-                    let r = failure_reason(&output);
-                    (LaunchOutcome::Failed(r.clone()), r)
+                    LaunchOutcome::Failed(reason.clone())
                 };
                 if fired {
                     record_failed(tx, &before, before.clone(), &reason, now)?;
@@ -732,42 +809,45 @@ impl Service {
         reason: &str,
     ) -> Result<Option<Task>> {
         let now = self.clock.now();
+        self.store
+            .tx(|tx| mark_failed(tx, task_id, trigger, reason, now))
+    }
+
+    /// The app's check-match hand-off after check `check_id` ran definition
+    /// `ran_hash` and matched, in one transaction. If the check was replaced
+    /// or edited since (a different hash, even only its launcher), the match
+    /// belongs to an old definition and nothing happens. Otherwise this is
+    /// `hand_off(System, …, CheckMatch)` with the check's launcher, and a
+    /// refusal is `mark_handoff_failed`.
+    pub fn hand_off_on_match(&self, check_id: i64, ran_hash: &str) -> Result<CheckHandoff> {
+        let now = self.clock.now();
         self.store.tx(|tx| {
-            let Some(before) = db::get_task(tx, task_id)? else {
-                return Ok(None);
+            let Some(c) = cdb::get_check(tx, check_id)? else {
+                return Ok(CheckHandoff::Skipped);
             };
-            if !is_live(&before) {
-                return Ok(None);
+            if c.current_hash() != ran_hash {
+                return Ok(CheckHandoff::Skipped);
             }
-            let mut t = before.clone();
-            match trigger {
-                LaunchTrigger::Time => {
-                    let armed = before.handoff.state == HandoffState::Scheduled
-                        && before.handoff.at.is_some_and(|at| at <= now);
-                    if !armed {
-                        return Ok(None);
-                    }
-                    t.handoff.at = None;
+            let trigger = LaunchTrigger::CheckMatch;
+            match fire(
+                tx,
+                &Actor::System,
+                c.task_id,
+                c.def.handoff_launcher_id,
+                trigger,
+                now,
+            ) {
+                Ok(ticket) => Ok(CheckHandoff::Fired(ticket)),
+                // Refusals return before `fire` writes anything.
+                Err(e @ (Error::Invalid(_) | Error::Forbidden(_) | Error::NotFound)) => {
+                    let reason = refusal_reason(&e);
+                    Ok(match mark_failed(tx, c.task_id, trigger, &reason, now)? {
+                        Some(t) => CheckHandoff::Failed(t, reason),
+                        None => CheckHandoff::Skipped,
+                    })
                 }
-                LaunchTrigger::CheckMatch => {
-                    // Past due a check never hands off, so that refusal is
-                    // not a failure either.
-                    if before.due_at.is_some_and(|d| now >= d) {
-                        return Ok(None);
-                    }
-                    let Some(mut c) = cdb::get_check_for_task(tx, task_id)?.filter(|c| {
-                        c.def.handoff_launcher_id.is_some()
-                            && c.stopped_reason.is_none()
-                            && c.is_runnable()
-                    }) else {
-                        return Ok(None);
-                    };
-                    c.stopped_reason = Some(StopReason::HandedOff);
-                    cdb::update_check(tx, &c)?;
-                }
-                LaunchTrigger::Manual => return Ok(None),
+                Err(e) => Err(e),
             }
-            record_failed(tx, &before, t, reason, now).map(Some)
         })
     }
 }
