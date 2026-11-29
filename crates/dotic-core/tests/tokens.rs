@@ -72,3 +72,12 @@ fn duplicate_or_invalid_name_rejected() {
         );
     }
 }
+
+#[test]
+fn token_name_human_is_reserved() {
+    let s = Store::open_in_memory().unwrap();
+    let r = create_token(&s, "human", t0());
+    assert!(matches!(r, Err(Error::Invalid(m)) if m.contains("reserved")));
+    assert!(list_tokens(&s).unwrap().is_empty());
+    assert!(create_token(&s, "human-helper", t0()).is_ok());
+}

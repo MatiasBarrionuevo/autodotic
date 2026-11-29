@@ -12,6 +12,9 @@ use sha2::{Digest, Sha256};
 
 const PREFIX: &str = "adt_";
 
+/// Names that would be confused with the human in task history.
+const RESERVED_NAMES: &[&str] = &["human"];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentToken {
     pub id: i64,
@@ -41,6 +44,9 @@ pub fn create_token(store: &Store, name: &str, now: DateTime<Utc>) -> Result<(Ag
         return Err(Error::Invalid(
             "token name must match [a-z0-9-]{1,32}".into(),
         ));
+    }
+    if RESERVED_NAMES.contains(&name) {
+        return Err(Error::Invalid(format!("token name {name:?} is reserved")));
     }
     let mut bytes = [0u8; 32];
     OsRng.fill_bytes(&mut bytes);
