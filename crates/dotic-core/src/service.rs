@@ -169,35 +169,29 @@ impl Service {
     }
 
     pub fn create_task(&self, actor: &Actor, input: NewTask) -> Result<Task> {
-        let title = input.title.trim().to_string();
-        if title.is_empty() {
-            return Err(Error::Invalid("title must not be empty".into()));
+        let now = self.clock.now();
+        self.store.tx(|tx| insert_new_task(tx, actor, input, now))
+    }
+
+    /// Creates a task and, when given, proposes its check in the same
+    /// transaction: an invalid check leaves no task behind.
+    pub fn create_task_with_check(
+        &self,
+        actor: &Actor,
+        input: NewTask,
+        check: Option<CheckDef>,
+    ) -> Result<(Task, Option<Check>)> {
+        if let Some(def) = &check {
+            validate(def)?;
         }
-        let policy = match actor {
-            Actor::Human => input.agent_policy.unwrap_or(AgentPolicy::HumanOnly),
-            Actor::Agent(_) | Actor::System => AgentPolicy::HumanOnly,
-        };
         let now = self.clock.now();
         self.store.tx(|tx| {
-            let mut t = Task {
-                id: 0,
-                title,
-                notes: input.notes,
-                status: Status::Open,
-                agent_policy: policy,
-                due_at: input.due_at,
-                remind_at: input.remind_at,
-                project: input.project,
-                tags: input.tags,
-                created_by: actor.clone(),
-                source: input.source,
-                claim: None,
-                created_at: now,
-                updated_at: now,
+            let t = insert_new_task(tx, actor, input, now)?;
+            let c = match check {
+                Some(def) => Some(put_check(tx, actor, t.id, def, now)?),
+                None => None,
             };
-            t.id = db::insert_task(tx, &t)?;
-            log(tx, actor, t.id, "created", None, Some(&t), now)?;
-            Ok(t)
+            Ok((t, c))
         })
     }
 
@@ -456,51 +450,7 @@ impl Service {
     pub fn set_check(&self, actor: &Actor, task_id: i64, def: CheckDef) -> Result<Check> {
         validate(&def)?;
         let now = self.clock.now();
-        self.store.tx(|tx| {
-            let task = load(tx, task_id)?;
-            authorize(actor, Some(&task), &Action::ProposeCheck, now)?;
-            let existing = cdb::get_check_for_task(tx, task_id)?;
-            let trusted = matches!(actor, Actor::Human);
-            let (approval, approved_hash, approved_at) = if trusted {
-                (ApprovalState::Approved, Some(def_hash(&def)), Some(now))
-            } else {
-                (ApprovalState::Pending, None, None)
-            };
-            let mut c = Check {
-                id: existing.as_ref().map_or(0, |e| e.id),
-                task_id,
-                next_run_at: next_run(&def.schedule, now),
-                def,
-                approval,
-                approved_hash,
-                approved_at,
-                // A human edit approves the check but keeps who proposed it.
-                proposed_by: match (&existing, trusted) {
-                    (Some(e), true) => e.proposed_by.clone(),
-                    _ => actor.clone(),
-                },
-                paused: matches!(task.status, Status::Done | Status::Cancelled),
-                last_match: None,
-            };
-            if existing.is_some() {
-                cdb::update_check(tx, &c)?;
-            } else {
-                c.id = cdb::insert_check(tx, &c)?;
-            }
-            let action = if trusted {
-                "check_set"
-            } else {
-                "check_proposed"
-            };
-            log_check(tx, actor, task_id, action, existing.as_ref(), Some(&c), now)?;
-            if holds_claim(actor, &task, now) {
-                let mut t = task.clone();
-                renew(&mut t, now);
-                t.updated_at = now;
-                db::update_task(tx, &t)?;
-            }
-            Ok(c)
-        })
+        self.store.tx(|tx| put_check(tx, actor, task_id, def, now))
     }
 
     /// Human only: approves the definition whose hash the human reviewed.
@@ -838,4 +788,93 @@ impl Service {
             Ok(n)
         })
     }
+}
+
+/// Inserts a new task and logs `created`; agents always get `HumanOnly`.
+fn insert_new_task(
+    tx: &Transaction,
+    actor: &Actor,
+    input: NewTask,
+    now: DateTime<Utc>,
+) -> Result<Task> {
+    let title = input.title.trim().to_string();
+    if title.is_empty() {
+        return Err(Error::Invalid("title must not be empty".into()));
+    }
+    let policy = match actor {
+        Actor::Human => input.agent_policy.unwrap_or(AgentPolicy::HumanOnly),
+        Actor::Agent(_) | Actor::System => AgentPolicy::HumanOnly,
+    };
+    let mut t = Task {
+        id: 0,
+        title,
+        notes: input.notes,
+        status: Status::Open,
+        agent_policy: policy,
+        due_at: input.due_at,
+        remind_at: input.remind_at,
+        project: input.project,
+        tags: input.tags,
+        created_by: actor.clone(),
+        source: input.source,
+        claim: None,
+        created_at: now,
+        updated_at: now,
+    };
+    t.id = db::insert_task(tx, &t)?;
+    log(tx, actor, t.id, "created", None, Some(&t), now)?;
+    Ok(t)
+}
+
+/// Creates or replaces the task's check inside `tx`; the caller validated `def`.
+fn put_check(
+    tx: &Transaction,
+    actor: &Actor,
+    task_id: i64,
+    def: CheckDef,
+    now: DateTime<Utc>,
+) -> Result<Check> {
+    let task = load(tx, task_id)?;
+    authorize(actor, Some(&task), &Action::ProposeCheck, now)?;
+    let existing = cdb::get_check_for_task(tx, task_id)?;
+    let trusted = matches!(actor, Actor::Human);
+    let (approval, approved_hash, approved_at) = if trusted {
+        (ApprovalState::Approved, Some(def_hash(&def)), Some(now))
+    } else {
+        (ApprovalState::Pending, None, None)
+    };
+    let mut c = Check {
+        id: existing.as_ref().map_or(0, |e| e.id),
+        task_id,
+        next_run_at: next_run(&def.schedule, now),
+        def,
+        approval,
+        approved_hash,
+        approved_at,
+        // A human edit approves the check but keeps who proposed it.
+        proposed_by: match (&existing, trusted) {
+            (Some(e), true) => e.proposed_by.clone(),
+            _ => actor.clone(),
+        },
+        paused: matches!(task.status, Status::Done | Status::Cancelled),
+        last_match: None,
+    };
+    if existing.is_some() {
+        cdb::update_check(tx, &c)?;
+    } else {
+        c.id = cdb::insert_check(tx, &c)?;
+    }
+    let action = if trusted {
+        "check_set"
+    } else {
+        "check_proposed"
+    };
+    log_check(tx, actor, task_id, action, existing.as_ref(), Some(&c), now)?;
+    if holds_claim(actor, &task, now) {
+        let mut t = task.clone();
+        renew(&mut t, now);
+        t.updated_at = now;
+        db::update_task(tx, &t)?;
+    }
+    Ok(c)
 }

@@ -713,3 +713,66 @@ fn human_edit_keeps_original_proposer() {
         .unwrap();
     assert_eq!(own.proposed_by, Actor::Human);
 }
+
+#[test]
+fn create_with_check_is_pending_and_logged() {
+    let env = setup();
+    let (t, c) = env
+        .svc
+        .create_task_with_check(
+            &agent("a"),
+            nt("wait ci", AgentPolicy::AgentOk),
+            Some(def(Some("gh pr checks 1"))),
+        )
+        .unwrap();
+    let c = c.unwrap();
+    assert_eq!(t.agent_policy, AgentPolicy::HumanOnly);
+    assert_eq!(c.task_id, t.id);
+    assert_eq!(c.approval, ApprovalState::Pending);
+    assert_eq!(c.proposed_by, agent("a"));
+    let acts = actions(&env, t.id);
+    assert_eq!(acts.len(), 2, "{acts:?}");
+    assert!(acts.contains(&"created".to_string()) && acts.contains(&"check_proposed".to_string()));
+}
+
+#[test]
+fn create_with_reminder_check_without_command() {
+    let env = setup();
+    let (_, c) = env
+        .svc
+        .create_task_with_check(
+            &agent("a"),
+            nt("r", AgentPolicy::HumanOnly),
+            Some(def(None)),
+        )
+        .unwrap();
+    assert_eq!(c.unwrap().approval, ApprovalState::Pending);
+}
+
+#[test]
+fn create_with_invalid_check_creates_nothing() {
+    let env = setup();
+    let mut bad = def(Some("x"));
+    bad.schedule = Schedule::Interval { every_secs: 10 };
+    let err = env
+        .svc
+        .create_task_with_check(&agent("a"), nt("t", AgentPolicy::HumanOnly), Some(bad))
+        .unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err:?}");
+    assert!(env
+        .svc
+        .list_tasks(&Actor::Human, Default::default())
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn create_without_check_matches_create_task() {
+    let env = setup();
+    let (t, c) = env
+        .svc
+        .create_task_with_check(&agent("a"), nt("t", AgentPolicy::HumanOnly), None)
+        .unwrap();
+    assert!(c.is_none());
+    assert_eq!(actions(&env, t.id), vec!["created".to_string()]);
+}
