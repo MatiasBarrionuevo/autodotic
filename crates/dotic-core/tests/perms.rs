@@ -84,6 +84,8 @@ fn all_actions() -> Vec<Action> {
         Action::ApproveCheck,
         Action::DeleteCheck,
         Action::ManageTokens,
+        Action::ManageLaunchers,
+        Action::CancelHandoff,
     ]
 }
 
@@ -317,4 +319,13 @@ fn system_actor_is_never_authorized() {
             "{a:?}"
         );
     }
+}
+
+#[test]
+fn agents_cannot_manage_launchers_but_can_cancel_handoffs() {
+    let t = human_only();
+    let a = Actor::Agent("cc".into());
+    let m = forbidden(authorize(&a, None, &Action::ManageLaunchers, now()));
+    assert_eq!(m, "agents cannot manage launchers");
+    assert!(authorize(&a, Some(&t), &Action::CancelHandoff, now()).is_ok());
 }

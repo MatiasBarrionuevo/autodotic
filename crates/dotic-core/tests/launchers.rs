@@ -6,8 +6,10 @@ use dotic_core::checks::{
 use dotic_core::launchers::{
     expand_command, validate_command, LaunchRun, LaunchTrigger, DEFAULT_LAUNCH_TIMEOUT_SECS,
 };
+use dotic_core::service::{LauncherInput, Service};
 use dotic_core::store::{checks as cdb, launchers as ldb, tasks as tdb};
 use dotic_core::*;
+use std::sync::Arc;
 
 /// Hash of the JSON in `old_check_def_hash_is_unchanged`, computed on the
 /// commit before `handoff_launcher_id` existed.
@@ -228,4 +230,278 @@ fn launch_run_roundtrip_and_interrupt_marking() {
             Ok(())
         })
         .unwrap();
+}
+
+// ---- launcher management (service) ----
+
+fn setup() -> (Service, Arc<Store>) {
+    let clock = Arc::new(FakeClock::new(t0()));
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    (Service::new(store.clone(), clock), store)
+}
+
+fn input(name: &str, enabled: bool) -> LauncherInput {
+    LauncherInput {
+        name: name.into(),
+        command: "claude -p 'task #{id}'".into(),
+        working_dir: None,
+        timeout_secs: None,
+        enabled,
+    }
+}
+
+fn seeded(svc: &Service, id: i64) -> LauncherInput {
+    let l = svc
+        .list_launchers(&Actor::Human)
+        .unwrap()
+        .into_iter()
+        .find(|l| l.id == id)
+        .unwrap();
+    LauncherInput {
+        name: l.name,
+        command: l.command,
+        working_dir: l.working_dir,
+        timeout_secs: Some(l.timeout_secs),
+        enabled: l.enabled,
+    }
+}
+
+fn human() -> Actor {
+    Actor::Human
+}
+
+#[test]
+fn agents_cannot_manage_launchers() {
+    let (svc, _) = setup();
+    let a = Actor::Agent("cc".into());
+    let forbidden = |r: Result<()>| assert!(matches!(r, Err(Error::Forbidden(_))), "{r:?}");
+    forbidden(svc.create_launcher(&a, input("x", true)).map(|_| ()));
+    forbidden(svc.update_launcher(&a, 1, input("x", true)).map(|_| ()));
+    forbidden(svc.delete_launcher(&a, 1));
+    forbidden(svc.set_default_launcher(&a, 1).map(|_| ()));
+    assert_eq!(svc.list_launchers(&a).unwrap().len(), 2);
+}
+
+#[test]
+fn create_rejects_missing_id_and_duplicate_name() {
+    let (svc, _) = setup();
+    let mut bad = input("new", true);
+    bad.command = "claude -p hi".into();
+    assert!(matches!(
+        svc.create_launcher(&human(), bad),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        svc.create_launcher(&human(), input("read-only", true)),
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(svc.list_launchers(&human()).unwrap().len(), 2);
+}
+
+#[test]
+fn first_enabled_launcher_becomes_default() {
+    let (svc, _) = setup();
+    let mut i = seeded(&svc, 1);
+    i.enabled = true;
+    let l = svc.update_launcher(&human(), 1, i).unwrap();
+    assert!(l.is_default && l.enabled);
+    // a second enabled launcher does not steal the default
+    let b = svc.create_launcher(&human(), input("b", true)).unwrap();
+    assert!(!b.is_default);
+}
+
+#[test]
+fn exactly_one_default() {
+    let (svc, _) = setup();
+    let a = svc.create_launcher(&human(), input("a", true)).unwrap();
+    let b = svc.create_launcher(&human(), input("b", true)).unwrap();
+    assert!(a.is_default && !b.is_default);
+    let b = svc.set_default_launcher(&human(), b.id).unwrap();
+    assert!(b.is_default);
+    let ls = svc.list_launchers(&human()).unwrap();
+    assert_eq!(ls.iter().filter(|l| l.is_default).count(), 1);
+    assert!(!ls.iter().find(|l| l.id == a.id).unwrap().is_default);
+    // seeded launcher 1 is still disabled
+    assert!(matches!(
+        svc.set_default_launcher(&human(), 1),
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[test]
+fn cannot_disable_or_delete_default_while_others_enabled() {
+    let (svc, _) = setup();
+    let a = svc.create_launcher(&human(), input("a", true)).unwrap();
+    svc.create_launcher(&human(), input("b", true)).unwrap();
+    let mut off = input("a", false);
+    off.timeout_secs = Some(a.timeout_secs);
+    let e = svc.update_launcher(&human(), a.id, off).unwrap_err();
+    assert!(
+        matches!(&e, Error::Invalid(m) if m.contains("make another launcher the default first"))
+    );
+    let e = svc.delete_launcher(&human(), a.id).unwrap_err();
+    assert!(
+        matches!(&e, Error::Invalid(m) if m.contains("make another launcher the default first"))
+    );
+    // after switching default both work
+    let b = svc
+        .list_launchers(&human())
+        .unwrap()
+        .into_iter()
+        .find(|l| l.name == "b")
+        .unwrap();
+    svc.set_default_launcher(&human(), b.id).unwrap();
+    svc.delete_launcher(&human(), a.id).unwrap();
+}
+
+#[test]
+fn last_enabled_default_can_be_disabled() {
+    let (svc, _) = setup();
+    let a = svc.create_launcher(&human(), input("a", true)).unwrap();
+    let l = svc
+        .update_launcher(&human(), a.id, input("a", false))
+        .unwrap();
+    assert!(!l.enabled && !l.is_default);
+    assert!(svc
+        .list_launchers(&human())
+        .unwrap()
+        .iter()
+        .all(|l| !l.is_default));
+    // re-enabling restores a default
+    let l = svc
+        .update_launcher(&human(), a.id, input("a", true))
+        .unwrap();
+    assert!(l.is_default);
+}
+
+fn armed_by_time(store: &Store, launcher: i64) -> i64 {
+    store
+        .tx(|tx| {
+            let mut t = base_task();
+            t.handoff = HandoffInfo {
+                at: Some(t0() + Duration::hours(1)),
+                launcher_id: Some(launcher),
+                state: HandoffState::Scheduled,
+                handed_off_at: None,
+            };
+            tdb::insert_task(tx, &t)
+        })
+        .unwrap()
+}
+
+fn armed_by_check(
+    store: &Store,
+    launcher: i64,
+    stopped: Option<StopReason>,
+    approval: ApprovalState,
+) -> i64 {
+    store
+        .tx(|tx| {
+            let tid = tdb::insert_task(tx, &base_task())?;
+            cdb::insert_check(
+                tx,
+                &Check {
+                    id: 0,
+                    task_id: tid,
+                    def: handoff_def(NotifyMode::OnMatchHandoff, Some("true"), Some(launcher)),
+                    approval,
+                    approved_hash: None,
+                    approved_at: None,
+                    proposed_by: Actor::Human,
+                    paused: false,
+                    last_match: None,
+                    next_run_at: None,
+                    stopped_reason: stopped,
+                    run_requested: false,
+                },
+            )?;
+            Ok(tid)
+        })
+        .unwrap()
+}
+
+#[test]
+fn cannot_disable_or_delete_launcher_in_use() {
+    let (svc, store) = setup();
+    let l = svc.create_launcher(&human(), input("l", true)).unwrap();
+    svc.create_launcher(&human(), input("other", true)).unwrap();
+    svc.set_default_launcher(&human(), 4).unwrap();
+    let tid = armed_by_time(&store, l.id);
+    assert_eq!(tid, 1);
+    let e = svc
+        .update_launcher(&human(), l.id, input("l", false))
+        .unwrap_err();
+    assert!(matches!(&e, Error::Invalid(m) if m.contains("#1")), "{e:?}");
+    let e = svc.delete_launcher(&human(), l.id).unwrap_err();
+    assert!(matches!(&e, Error::Invalid(m) if m.contains("#1")), "{e:?}");
+    let mut edit = input("l", true);
+    edit.command = "other {id}".into();
+    assert_eq!(
+        svc.update_launcher(&human(), l.id, edit).unwrap().command,
+        "other {id}"
+    );
+    assert_eq!(
+        svc.launcher_users(&Actor::Agent("cc".into()), l.id)
+            .unwrap(),
+        vec![1]
+    );
+}
+
+#[test]
+fn armed_users_cover_time_and_live_checks_only() {
+    let (svc, store) = setup();
+    let l = svc.create_launcher(&human(), input("l", true)).unwrap();
+    let a = armed_by_time(&store, l.id);
+    let b = armed_by_check(&store, l.id, None, ApprovalState::Approved);
+    let c = armed_by_check(&store, l.id, None, ApprovalState::Pending);
+    armed_by_check(
+        &store,
+        l.id,
+        Some(StopReason::HandedOff),
+        ApprovalState::Approved,
+    );
+    armed_by_check(&store, l.id, None, ApprovalState::Rejected);
+    armed_by_check(&store, l.id + 100, None, ApprovalState::Approved);
+    // a finished task's check does not count
+    let done = armed_by_check(&store, l.id, None, ApprovalState::Approved);
+    store
+        .tx(|tx| {
+            let mut t = tdb::get_task(tx, done)?.unwrap();
+            t.status = Status::Done;
+            tdb::update_task(tx, &t)
+        })
+        .unwrap();
+    assert_eq!(svc.launcher_users(&human(), l.id).unwrap(), vec![a, b, c]);
+}
+
+#[test]
+fn launcher_changes_are_logged_without_task() {
+    let (svc, store) = setup();
+    let l = svc.create_launcher(&human(), input("l", true)).unwrap();
+    svc.update_launcher(&human(), l.id, input("l2", true))
+        .unwrap();
+    svc.delete_launcher(&human(), l.id).unwrap();
+    let n = store
+        .tx(|tx| {
+            Ok(tx.query_row(
+                "SELECT group_concat(action) FROM activity WHERE task_id IS NULL",
+                [],
+                |r| r.get::<_, String>(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(n, "launcher_created,launcher_updated,launcher_deleted");
+}
+
+#[test]
+fn timeout_defaults_to_1800() {
+    let (svc, _) = setup();
+    let l = svc.create_launcher(&human(), input("a", true)).unwrap();
+    assert_eq!(l.timeout_secs, 1800);
+    let mut i = input("a", true);
+    i.timeout_secs = Some(60);
+    assert_eq!(
+        svc.update_launcher(&human(), l.id, i).unwrap().timeout_secs,
+        60
+    );
 }

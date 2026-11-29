@@ -21,6 +21,9 @@ pub const CLAIM_LEASE: Duration = Duration::hours(2);
 /// Upper bound on runs returned by one `get_check_runs` call.
 pub const MAX_CHECK_RUNS: usize = 200;
 
+mod handoff;
+pub use handoff::LauncherInput;
+
 #[derive(Debug, Clone)]
 pub struct NewTask {
     pub title: String,

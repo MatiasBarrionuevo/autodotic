@@ -30,6 +30,8 @@ pub enum Action {
     ApproveCheck,
     DeleteCheck,
     ManageTokens,
+    ManageLaunchers,
+    CancelHandoff,
 }
 
 fn forbidden(msg: impl Into<String>) -> Result<(), Error> {
@@ -39,7 +41,7 @@ fn forbidden(msg: impl Into<String>) -> Result<(), Error> {
 /// Decide whether `actor` may perform `action`, optionally on `task`.
 ///
 /// `task` may be `None` only for actions that do not target a task
-/// (`ManageTokens`, and `Read` for listing); other actions return
+/// (`ManageTokens`, `ManageLaunchers`, and `Read` for listing); other actions return
 /// `Error::Invalid`. A claim is active while `lease_expires_at > now`.
 pub fn authorize(
     actor: &Actor,
@@ -48,7 +50,7 @@ pub fn authorize(
     now: DateTime<Utc>,
 ) -> Result<(), Error> {
     let task = match (action, task) {
-        (Action::ManageTokens | Action::Read, t) => t,
+        (Action::ManageTokens | Action::ManageLaunchers | Action::Read, t) => t,
         (_, Some(t)) => Some(t),
         (a, None) => {
             return Err(Error::Invalid(format!("{a:?} requires a task")));
@@ -62,7 +64,11 @@ pub fn authorize(
     };
 
     match action {
-        Action::Read | Action::Comment | Action::AddSource | Action::ProposeCheck => Ok(()),
+        Action::Read
+        | Action::Comment
+        | Action::AddSource
+        | Action::ProposeCheck
+        | Action::CancelHandoff => Ok(()),
         Action::SetPolicy(AgentPolicy::HumanOnly) => Ok(()),
         Action::SetPolicy(AgentPolicy::AgentOk) => {
             forbidden("agents cannot loosen a task's policy to agent-ok")
@@ -72,6 +78,7 @@ pub fn authorize(
         Action::ApproveCheck => forbidden("agents cannot approve checks"),
         Action::DeleteCheck => forbidden("agents cannot delete checks"),
         Action::ManageTokens => forbidden("agents cannot manage tokens"),
+        Action::ManageLaunchers => forbidden("agents cannot manage launchers"),
         Action::Claim => {
             let t = task.expect("task presence checked above");
             require_agent_ok(t)?;
