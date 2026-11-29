@@ -5,11 +5,17 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CmpOp {
+    /// Equal.
     Eq,
+    /// Not equal.
     Ne,
+    /// Greater than.
     Gt,
+    /// Greater than or equal.
     Ge,
+    /// Less than.
     Lt,
+    /// Less than or equal.
     Le,
 }
 
@@ -30,16 +36,15 @@ impl CmpOp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Condition {
-    ExitCode {
-        op: CmpOp,
-        value: i32,
-    },
-    Contains {
-        text: String,
-    },
-    Regex {
-        pattern: String,
-    },
+    /// Compares the command's exit status; a timed-out run counts as "not
+    /// equal" to every value.
+    ExitCode { op: CmpOp, value: i32 },
+    /// Output contains this exact substring.
+    Contains { text: String },
+    /// Output matches this (Rust syntax) regular expression.
+    Regex { pattern: String },
+    /// Parses the first capture group of `pattern` as a number and compares
+    /// it with `value`, e.g. pattern `"coverage: ([0-9.]+)%"`, op `ge`, value 80.
     Number {
         pattern: String,
         op: CmpOp,
@@ -50,14 +55,19 @@ pub enum Condition {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Combinator {
+    /// Every condition must hold.
     All,
+    /// At least one condition must hold.
     Any,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NotifyMode {
+    /// Notify the human after every run.
     Always,
+    /// Notify only when the result goes from not-matching to matching
+    /// (e.g. CI turns green), not on every matching run.
     OnMatch,
 }
 
@@ -65,8 +75,11 @@ pub enum NotifyMode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Schedule {
+    /// Run once at this RFC 3339 time.
     Once { at: DateTime<Utc> },
+    /// Run every `every_secs` seconds (at least 60).
     Interval { every_secs: u64 },
+    /// Run on a cron expression, in the system's local time.
     Cron { expr: String },
 }
 
@@ -74,12 +87,23 @@ pub enum Schedule {
 /// once a human approved it (human-set checks are approved as set).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CheckDef {
+    /// Shell command, run with `$SHELL -lc` on the human's machine; null makes
+    /// the check a plain recurring reminder.
     pub command: Option<String>,
+    /// Absolute directory to run the command in (`~` is not expanded); null
+    /// runs it in the app's working directory.
     pub working_dir: Option<String>,
+    /// When the check runs.
     pub schedule: Schedule,
+    /// Tests on the run's stdout followed by stderr; an empty list always
+    /// matches.
     pub conditions: Vec<Condition>,
+    /// `all`: every condition must hold; `any`: at least one.
     pub combinator: Combinator,
+    /// `always`: notify after every run; `on_match`: notify only when the
+    /// result goes from not-matching to matching.
     pub notify_mode: NotifyMode,
+    /// Kill the command after this many seconds (1 to 3600).
     pub timeout_secs: u64,
 }
 

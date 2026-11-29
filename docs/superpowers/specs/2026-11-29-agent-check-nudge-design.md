@@ -69,7 +69,7 @@ Chosen: **1**, agreed with Matias ("go ahead"); 2/3 deferred.
   ```json
   {"task_id": 42, "check": {
     "command": "gh pr checks 123 --required",
-    "working_dir": "~/projects/foo",
+    "working_dir": "/abs/path/to/repo",
     "schedule": {"type": "interval", "every_secs": 600},
     "conditions": [{"type": "exit_code", "op": "eq", "value": 0}],
     "combinator": "all", "notify_mode": "on_match", "timeout_secs": 60}}

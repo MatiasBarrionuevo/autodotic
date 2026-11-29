@@ -591,3 +591,42 @@ async fn create_task_with_invalid_check_creates_nothing() {
         .unwrap()
         .is_empty());
 }
+
+#[tokio::test]
+async fn check_guidance_is_visible_to_agents() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let init = c.rpc("initialize", init_body()["params"].clone()).await;
+    assert!(
+        init["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("attach a check"),
+        "{init}"
+    );
+    let r = c.rpc("tools/list", json!({})).await;
+    let tool = |n: &str| {
+        r["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == n)
+            .unwrap()
+            .clone()
+    };
+    assert!(tool("create_task")["inputSchema"]["properties"]["check"].is_object());
+    assert!(tool("create_task")["description"]
+        .as_str()
+        .unwrap()
+        .contains("check"));
+    assert!(tool("propose_check")["description"]
+        .as_str()
+        .unwrap()
+        .contains("gh pr checks 123"));
+    let schema = tool("propose_check")["inputSchema"].to_string();
+    assert!(schema.contains("at least 60"), "every_secs doc missing");
+    assert!(
+        schema.contains("not-matching to matching"),
+        "notify_mode doc missing"
+    );
+}

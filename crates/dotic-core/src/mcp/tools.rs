@@ -343,7 +343,7 @@ impl DoticTools {
     }
 
     #[tool(
-        description = "Create a task, e.g. a follow-up you could not finish; tasks you create are always human-only until a human marks them agent-ok."
+        description = "Create a task, e.g. a follow-up you could not finish; tasks you create are always human-only until a human marks them agent-ok. If finishing it can be verified by a command (CI green, PR merged, deploy reachable, file exists), pass `check` too (same shape as propose_check's): it lands pending human approval and the human is notified when it holds."
     )]
     async fn create_task(
         &self,
@@ -449,7 +449,7 @@ impl DoticTools {
     }
 
     #[tool(
-        description = "Propose (or replace) the task's scheduled check. Every proposal, with or without a command (a command-less check is a plain recurring reminder), waits for human approval in the app; nothing runs and commands never run until approved, and every proposal you make resets approval to pending."
+        description = "Propose (or replace) the task's scheduled check. Use it when a task waits on something a command can test (CI status, PR merged, deploy reachable, file exists), so the human is notified instead of polling. Every proposal, with or without a command (a command-less check is a plain recurring reminder), waits for human approval in the app; nothing runs and commands never run until approved, and every proposal you make resets approval to pending. Example, notify once PR 123's required CI checks pass: {\"task_id\": 42, \"check\": {\"command\": \"gh pr checks 123 --required\", \"working_dir\": \"/abs/path/to/repo\", \"schedule\": {\"type\": \"interval\", \"every_secs\": 600}, \"conditions\": [{\"type\": \"exit_code\", \"op\": \"eq\", \"value\": 0}], \"combinator\": \"all\", \"notify_mode\": \"on_match\", \"timeout_secs\": 60}}"
     )]
     async fn propose_check(
         &self,
@@ -484,6 +484,6 @@ impl DoticTools {
 #[tool_handler(
     router = self.tool_router,
     name = "auto-dotic",
-    instructions = "AuTo-DoTic is the human's to-do list. Record follow-ups you cannot finish with create_task; work on a task only after claim_task succeeds (agent-ok tasks only); never expect a proposed check command to run before a human approves it."
+    instructions = "AuTo-DoTic is the human's to-do list. Record follow-ups you cannot finish with create_task; work on a task only after claim_task succeeds (agent-ok tasks only); never expect a proposed check command to run before a human approves it. When a follow-up can be verified by a command (CI, PR merged, deploy reachable, file exists), attach a check: create_task's check field, or propose_check later. It waits for human approval before it ever runs."
 )]
 impl ServerHandler for DoticTools {}
