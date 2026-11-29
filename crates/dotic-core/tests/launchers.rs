@@ -220,7 +220,7 @@ fn launch_run_roundtrip_and_interrupt_marking() {
                 timed_out: false,
                 truncated: false,
             };
-            ldb::finish_launch_run(tx, id2, now, &out)?;
+            ldb::finish_launch_run(tx, id2, now, &out, false)?;
             let got = ldb::list_launch_runs(tx, tid, 10)?;
             assert_eq!(got[0].id, id2);
             assert_eq!(got[0].output, Some(out));

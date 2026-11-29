@@ -167,19 +167,28 @@ pub fn finish_launch_run(
     id: i64,
     ended_at: DateTime<Utc>,
     output: &RunOutput,
+    interrupted: bool,
 ) -> Result<()> {
     let n = tx.execute(
-        "UPDATE launch_runs SET ended_at=?2, output=?3 WHERE id=?1",
+        "UPDATE launch_runs SET ended_at=?2, output=?3, interrupted=?4 WHERE id=?1",
         params![
             id,
             ts(&ended_at),
-            serde_json::to_string(output).map_err(json_err)?
+            serde_json::to_string(output).map_err(json_err)?,
+            interrupted,
         ],
     )?;
     if n == 0 {
         return Err(Error::NotFound);
     }
     Ok(())
+}
+
+pub fn get_launch_run(tx: &Transaction, id: i64) -> Result<Option<LaunchRun>> {
+    let sql = format!("SELECT {RUN_COLS} FROM launch_runs WHERE id = ?1");
+    tx.query_row(&sql, [id], |r| Ok(row_to_run(r)))
+        .optional()?
+        .transpose()
 }
 
 /// Most recent runs first.

@@ -1,7 +1,7 @@
 //! Launcher management and hand-off bookkeeping.
 
-use super::{load, log, Service};
-use crate::checks::{ApprovalState, Check, CheckDef, StopReason};
+use super::{json, load, log, Service};
+use crate::checks::{ApprovalState, Check, CheckDef, RunOutput, StopReason};
 use crate::launchers::{
     expand_command, validate_command, LaunchRun, LaunchTrigger, Launcher,
     DEFAULT_LAUNCH_TIMEOUT_SECS,
@@ -208,6 +208,67 @@ pub struct HandoffTicket {
     pub trigger: LaunchTrigger,
     pub run_id: i64,
     pub command: String,
+}
+
+/// How a launch ended, as recorded by [`Service::finish_launch`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchOutcome {
+    /// Exited 0 with the task done.
+    Completed,
+    /// Exited 0 but the task isn't done.
+    Incomplete,
+    /// Non-zero exit, timeout or failure to start, with a one-line reason.
+    Failed(String),
+    /// Killed because the app shut down.
+    Interrupted,
+    /// The task was deleted while the launch ran.
+    Gone,
+}
+
+/// One line saying why a launch failed: a timeout, else the first non-empty
+/// stderr line, else the exit status.
+fn failure_reason(out: &RunOutput) -> String {
+    if out.timed_out {
+        return "timed out".into();
+    }
+    if let Some(line) = out.stderr.lines().map(str::trim).find(|l| !l.is_empty()) {
+        return line.chars().take(200).collect();
+    }
+    match out.exit_code {
+        Some(code) => format!("exit code {code}"),
+        None => "failed to run".into(),
+    }
+}
+
+/// Sets the hand-off state to `Failed` and logs `handoff_failed` by the app,
+/// with the reason next to the task in the entry's `after`.
+fn record_failed(
+    tx: &Transaction,
+    before: &Task,
+    mut t: Task,
+    reason: &str,
+    now: DateTime<Utc>,
+) -> Result<Task> {
+    t.handoff.state = HandoffState::Failed;
+    t.updated_at = now;
+    db::update_task(tx, &t)?;
+    let mut after = json(&t)?;
+    if let Some(obj) = after.as_object_mut() {
+        obj.insert("reason".into(), reason.into());
+    }
+    db::insert_activity(
+        tx,
+        &ActivityEntry {
+            id: 0,
+            task_id: Some(t.id),
+            actor: Actor::System,
+            action: "handoff_failed".into(),
+            before: Some(json(before)?),
+            after: Some(after),
+            at: now,
+        },
+    )?;
+    Ok(t)
 }
 
 /// Tasks with an armed hand-off on this launcher: a scheduled time hand-off,
@@ -577,6 +638,136 @@ impl Service {
                 })
                 .map(|t| t.id)
                 .collect())
+        })
+    }
+
+    /// Records how a launch ended. A failure (interrupted, timed out or a
+    /// non-zero exit) sets the hand-off `Failed`; exit 0 on a task that isn't
+    /// done sets it `Incomplete`. The state only changes while it still says
+    /// `Fired`, so a hand-off armed meanwhile is never overwritten.
+    pub fn finish_launch(
+        &self,
+        run_id: i64,
+        output: RunOutput,
+        interrupted: bool,
+    ) -> Result<LaunchOutcome> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            // Runs are deleted with their task.
+            let Some(run) = ldb::get_launch_run(tx, run_id)? else {
+                return Ok(LaunchOutcome::Gone);
+            };
+            ldb::finish_launch_run(tx, run_id, now, &output, interrupted)?;
+            let Some(before) = db::get_task(tx, run.task_id)? else {
+                return Ok(LaunchOutcome::Gone);
+            };
+            let fired = before.handoff.state == HandoffState::Fired;
+            if interrupted || output.timed_out || output.exit_code != Some(0) {
+                let (outcome, reason) = if interrupted {
+                    (LaunchOutcome::Interrupted, "interrupted".to_string())
+                } else {
+                    let r = failure_reason(&output);
+                    (LaunchOutcome::Failed(r.clone()), r)
+                };
+                if fired {
+                    record_failed(tx, &before, before.clone(), &reason, now)?;
+                }
+                return Ok(outcome);
+            }
+            if before.status == Status::Done {
+                return Ok(LaunchOutcome::Completed);
+            }
+            if fired {
+                let mut t = before.clone();
+                t.handoff.state = HandoffState::Incomplete;
+                t.updated_at = now;
+                db::update_task(tx, &t)?;
+                log(
+                    tx,
+                    &Actor::System,
+                    t.id,
+                    "handoff_incomplete",
+                    Some(&before),
+                    Some(&t),
+                    now,
+                )?;
+            }
+            Ok(LaunchOutcome::Incomplete)
+        })
+    }
+
+    /// At startup: marks every launch run that never finished (the app quit
+    /// mid-launch) as interrupted and their hand-offs `Failed`. Returns the
+    /// affected task ids.
+    pub fn recover_interrupted_launches(&self) -> Result<Vec<i64>> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let mut ids = Vec::new();
+            for run in ldb::mark_unfinished_interrupted(tx, now)? {
+                if ids.contains(&run.task_id) {
+                    continue;
+                }
+                ids.push(run.task_id);
+                if let Some(before) = db::get_task(tx, run.task_id)? {
+                    if before.handoff.state == HandoffState::Fired {
+                        record_failed(tx, &before, before.clone(), "interrupted", now)?;
+                    }
+                }
+            }
+            Ok(ids)
+        })
+    }
+
+    /// The app could not fire a hand-off (`hand_off` refused it): marks it
+    /// `Failed` so it doesn't retry, without ever substituting a launcher.
+    /// A no-op returning `None` unless the trigger is still armed (time: the
+    /// task is still scheduled and due; check: the task isn't past due and its
+    /// check still hands off, is approved and hasn't stopped), so a race with cancel, complete
+    /// or delete never reports a false failure. Manual launches have no
+    /// trigger to disarm and are never marked here.
+    pub fn mark_handoff_failed(
+        &self,
+        task_id: i64,
+        trigger: LaunchTrigger,
+        reason: &str,
+    ) -> Result<Option<Task>> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let Some(before) = db::get_task(tx, task_id)? else {
+                return Ok(None);
+            };
+            if !is_live(&before) {
+                return Ok(None);
+            }
+            let mut t = before.clone();
+            match trigger {
+                LaunchTrigger::Time => {
+                    let armed = before.handoff.state == HandoffState::Scheduled
+                        && before.handoff.at.is_some_and(|at| at <= now);
+                    if !armed {
+                        return Ok(None);
+                    }
+                    t.handoff.at = None;
+                }
+                LaunchTrigger::CheckMatch => {
+                    // Past due a check never hands off, so that refusal is
+                    // not a failure either.
+                    if before.due_at.is_some_and(|d| now >= d) {
+                        return Ok(None);
+                    }
+                    let Some(mut c) = cdb::get_check_for_task(tx, task_id)?.filter(|c| {
+                        c.def.handoff_launcher_id.is_some()
+                            && c.stopped_reason.is_none()
+                            && c.is_runnable()
+                    }) else {
+                        return Ok(None);
+                    };
+                    c.stopped_reason = Some(StopReason::HandedOff);
+                    cdb::update_check(tx, &c)?;
+                }
+                LaunchTrigger::Manual => return Ok(None),
+            }
+            record_failed(tx, &before, t, reason, now).map(Some)
         })
     }
 }

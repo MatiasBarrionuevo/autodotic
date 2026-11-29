@@ -1,8 +1,9 @@
 #![cfg(unix)]
 
-use dotic_core::checks::runner::run_command;
+use dotic_core::checks::runner::{run_command, run_command_cancellable};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+use tokio_util::sync::CancellationToken;
 
 const T: Duration = Duration::from_secs(10);
 
@@ -90,4 +91,42 @@ async fn no_orphans_after_normal_exit() {
         .output()
         .unwrap();
     assert!(found.stdout.is_empty());
+}
+
+#[tokio::test]
+async fn cancellable_run_kills_group_on_cancel() {
+    let cancel = CancellationToken::new();
+    let trigger = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        trigger.cancel();
+    });
+    let start = Instant::now();
+    let (out, interrupted) = run_command_cancellable(
+        "echo started; sleep 30.789 & sleep 30.789",
+        None,
+        Duration::from_secs(60),
+        cancel,
+    )
+    .await;
+    assert!(interrupted);
+    assert!(!out.timed_out);
+    assert_eq!(out.exit_code, None);
+    assert_eq!(out.stdout, "started\n", "output so far is kept");
+    assert!(start.elapsed() < Duration::from_secs(2));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let found = std::process::Command::new("pgrep")
+        .args(["-f", "sleep 30.789"])
+        .output()
+        .unwrap();
+    assert!(found.stdout.is_empty());
+}
+
+#[tokio::test]
+async fn cancellable_run_not_cancelled_finishes_normally() {
+    let (out, interrupted) =
+        run_command_cancellable("echo hi", None, T, CancellationToken::new()).await;
+    assert!(!interrupted);
+    assert_eq!(out.exit_code, Some(0));
+    assert_eq!(out.stdout, "hi\n");
 }

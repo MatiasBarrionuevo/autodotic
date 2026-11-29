@@ -22,7 +22,7 @@ pub const CLAIM_LEASE: Duration = Duration::hours(2);
 pub const MAX_CHECK_RUNS: usize = 200;
 
 mod handoff;
-pub use handoff::{HandoffTicket, LauncherInput};
+pub use handoff::{HandoffTicket, LaunchOutcome, LauncherInput};
 
 #[derive(Debug, Clone)]
 pub struct NewTask {
