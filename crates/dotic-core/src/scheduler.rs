@@ -255,8 +255,15 @@ impl Scheduler {
             }
         };
         let notify = decision != AlertDecision::Silent;
-        self.service
-            .record_run(check_id, started, output, matched, notify, last_match)?;
+        self.service.record_run(
+            check_id,
+            &check.current_hash(),
+            started,
+            output,
+            matched,
+            notify,
+            last_match,
+        )?;
         if notify {
             self.notifier.notify(Notification {
                 title: task.title,

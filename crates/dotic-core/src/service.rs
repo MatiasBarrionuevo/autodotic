@@ -665,10 +665,14 @@ impl Service {
 
     /// Scheduler bookkeeping after a run: stores the `CheckRun` (the
     /// scheduler's own log, so no activity entry) and sets `last_match` when
-    /// given. Rescheduling already happened in `begin_check_run`.
+    /// given, but only if the check still has the definition that ran
+    /// (`ran_hash`): a result of a replaced definition must not seed the new
+    /// one's alert edge. Rescheduling already happened in `begin_check_run`.
+    #[allow(clippy::too_many_arguments)]
     pub fn record_run(
         &self,
         check_id: i64,
+        ran_hash: &str,
         started_at: DateTime<Utc>,
         output: RunOutput,
         matched: bool,
@@ -690,7 +694,7 @@ impl Service {
                     notified,
                 },
             )?;
-            if last_match.is_some() {
+            if last_match.is_some() && c.current_hash() == ran_hash {
                 c.last_match = last_match;
                 cdb::update_check(tx, &c)?;
             }

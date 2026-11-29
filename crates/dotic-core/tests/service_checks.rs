@@ -580,3 +580,59 @@ fn approved_hash_survives_store_roundtrip_for_awkward_floats() {
     let got = env.svc.get_task(&Actor::Human, id).unwrap().check.unwrap();
     assert!(got.is_runnable());
 }
+
+fn ok_output() -> RunOutput {
+    RunOutput {
+        exit_code: Some(0),
+        stdout: String::new(),
+        stderr: String::new(),
+        timed_out: false,
+        truncated: false,
+    }
+}
+
+#[test]
+fn record_run_skips_last_match_when_definition_changed_mid_run() {
+    let env = setup();
+    let id = task(&env, AgentPolicy::HumanOnly);
+    let c = env
+        .svc
+        .set_check(&Actor::Human, id, def(Some("echo A")))
+        .unwrap();
+    env.clock.advance(Duration::minutes(10));
+    let (ran, _task) = env.svc.begin_check_run(c.id).unwrap().unwrap();
+    let ran_hash = ran.current_hash();
+    // The human replaces the definition while A is still running.
+    env.svc
+        .set_check(&Actor::Human, id, def(Some("echo B")))
+        .unwrap();
+    let started = env.clock.now();
+    env.svc
+        .record_run(
+            c.id,
+            &ran_hash,
+            started,
+            ok_output(),
+            true,
+            true,
+            Some(true),
+        )
+        .unwrap();
+    let got = env.svc.get_task(&Actor::Human, id).unwrap().check.unwrap();
+    assert_eq!(got.last_match, None, "stale result must not seed B's edge");
+    assert_eq!(
+        env.svc
+            .get_check_runs(&Actor::Human, c.id, 10)
+            .unwrap()
+            .len(),
+        1,
+        "the run itself is still recorded"
+    );
+    // A run of the current definition does update it.
+    let current = got.current_hash();
+    env.svc
+        .record_run(c.id, &current, started, ok_output(), true, true, Some(true))
+        .unwrap();
+    let got = env.svc.get_task(&Actor::Human, id).unwrap().check.unwrap();
+    assert_eq!(got.last_match, Some(true));
+}
