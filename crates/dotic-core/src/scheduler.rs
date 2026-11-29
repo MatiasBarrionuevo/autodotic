@@ -1,5 +1,7 @@
-//! The 15 s tick: expires stale claims, fires one-shot reminders and runs
-//! due, human-approved checks with edge-triggered notifications.
+//! The 15 s tick: expires stale claims, fires one-shot reminders and starts
+//! due, human-approved checks with edge-triggered notifications. Each check
+//! runs in its own task, so a slow command never delays reminders, claim
+//! expiry or other checks.
 
 use crate::checks::runner::run_command;
 use crate::checks::{evaluate, RunOutput};
@@ -119,6 +121,31 @@ pub struct TickReport {
     pub expired_claims: usize,
 }
 
+/// One tick: what it did synchronously (claims, reminders) and the check
+/// runs it started.
+pub struct Tick {
+    pub report: TickReport,
+    pub checks: Vec<(i64, JoinHandle<Option<RunOutcome>>)>,
+}
+
+impl Tick {
+    /// Waits for the check runs this tick started and adds them to the report.
+    pub async fn finish(self) -> TickReport {
+        let mut report = self.report;
+        for (id, handle) in self.checks {
+            match handle.await {
+                Ok(Some(o)) => {
+                    report.runs += 1;
+                    report.notifications += usize::from(o.notified);
+                }
+                Ok(None) => {}
+                Err(e) => eprintln!("scheduler: check {id} task failed: {e}"),
+            }
+        }
+        report
+    }
+}
+
 /// What a single executed check did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunOutcome {
@@ -184,7 +211,10 @@ impl Scheduler {
         self.service.due_checks()
     }
 
-    pub async fn tick(&self) -> Result<TickReport> {
+    /// Expires claims and fires due reminders right away, then starts each
+    /// due check in its own task without waiting for it. Await
+    /// [`Tick::finish`] to wait for those runs (tests do; the loop doesn't).
+    pub fn tick(self: &Arc<Self>) -> Result<Tick> {
         let mut report = TickReport {
             expired_claims: self.service.expire_claims()?,
             ..Default::default()
@@ -204,26 +234,31 @@ impl Scheduler {
                 Err(e) => eprintln!("scheduler: reminder {id} failed: {e}"),
             }
         }
-        for id in self.service.due_checks()? {
-            match self.run_check(id).await {
-                Ok(Some(o)) => {
-                    report.runs += 1;
-                    report.notifications += usize::from(o.notified);
-                }
-                Ok(None) => {}
-                Err(e) => eprintln!("scheduler: check {id} failed: {e}"),
-            }
-        }
-        Ok(report)
+        let checks = self
+            .service
+            .due_checks()?
+            .into_iter()
+            .map(|id| {
+                let this = Arc::clone(self);
+                let run = async move {
+                    // Logged here: the scheduler loop never awaits this task.
+                    this.run_check(id).await.unwrap_or_else(|e| {
+                        eprintln!("scheduler: check {id} failed: {e}");
+                        None
+                    })
+                };
+                (id, tokio::spawn(run))
+            })
+            .collect();
+        Ok(Tick { report, checks })
     }
 
     /// Runs one check if it is still due and runnable right now, re-read from
     /// the store (the selection may be stale: an agent may have edited the
     /// definition, which makes it `Pending`). `None` means it was skipped.
+    /// A check whose previous run is still going is skipped (one concurrent
+    /// run per check) and keeps its schedule.
     pub async fn run_check(&self, check_id: i64) -> Result<Option<RunOutcome>> {
-        let Some((check, task)) = self.service.begin_check_run(check_id)? else {
-            return Ok(None);
-        };
         {
             let mut running = self.running.lock().unwrap_or_else(|p| p.into_inner());
             if !running.insert(check_id) {
@@ -231,6 +266,9 @@ impl Scheduler {
             }
         }
         let _guard = RunningGuard(&self.running, check_id);
+        let Some((check, task)) = self.service.begin_check_run(check_id)? else {
+            return Ok(None);
+        };
 
         let started = self.service.now();
         let def = &check.def;
@@ -274,13 +312,14 @@ impl Scheduler {
         Ok(Some(RunOutcome { notified: notify }))
     }
 
-    pub fn spawn(self, interval: Duration) -> JoinHandle<()> {
+    /// Ticks forever; check runs started by a tick are detached.
+    pub fn spawn(self: Arc<Self>, interval: Duration) -> JoinHandle<()> {
         tokio::spawn(async move {
             let mut timer = tokio::time::interval(interval);
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 timer.tick().await;
-                if let Err(e) = self.tick().await {
+                if let Err(e) = self.tick() {
                     eprintln!("scheduler: tick failed: {e}");
                 }
             }

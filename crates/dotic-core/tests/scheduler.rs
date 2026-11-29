@@ -13,7 +13,7 @@ struct Env {
     clock: Arc<FakeClock>,
     runner: Arc<FakeRunner>,
     notes: Arc<RecordingNotifier>,
-    sched: Scheduler,
+    sched: Arc<Scheduler>,
 }
 
 fn setup(exit_codes: &[i32]) -> Env {
@@ -27,7 +27,7 @@ fn setup_with(runner: FakeRunner) -> Env {
     let svc = Service::new(store.clone(), clock.clone());
     let runner = Arc::new(runner);
     let notes = Arc::new(RecordingNotifier::default());
-    let sched = Scheduler::new(svc.clone(), runner.clone(), notes.clone());
+    let sched = Arc::new(Scheduler::new(svc.clone(), runner.clone(), notes.clone()));
     Env {
         svc,
         store,
@@ -83,9 +83,14 @@ fn get(env: &Env, id: i64) -> Check {
         .unwrap()
 }
 
+/// One tick, waiting for the check runs it started.
+async fn tick(env: &Env) -> TickReport {
+    env.sched.tick().unwrap().finish().await
+}
+
 async fn step(env: &Env) -> TickReport {
     env.clock.advance(Duration::seconds(300));
-    env.sched.tick().await.unwrap()
+    tick(&env).await
 }
 
 #[test]
@@ -127,7 +132,7 @@ async fn pending_check_never_runs() {
         .unwrap();
     assert_eq!(c.approval, ApprovalState::Pending);
     env.clock.advance(Duration::hours(1));
-    let r = env.sched.tick().await.unwrap();
+    let r = tick(&env).await;
     assert_eq!((r.runs, r.notifications), (0, 0));
     assert_eq!(env.runner.calls(), 0);
 }
@@ -139,7 +144,7 @@ async fn on_match_notifies_once_then_on_recovery() {
     let (_t, c) = mk_check(&env, def(NotifyMode::OnMatch, exit_nonzero()));
     for _ in 0..4 {
         env.clock.advance(Duration::seconds(300));
-        env.sched.tick().await.unwrap();
+        tick(&env).await;
     }
     let bodies: Vec<String> = env.notes.all().into_iter().map(|n| n.body).collect();
     assert_eq!(bodies.len(), 2, "{bodies:?}");
@@ -184,11 +189,11 @@ async fn long_sleep_runs_once_and_reschedules_from_now() {
         .unwrap();
     env.clock.advance(Duration::hours(10));
     let now = env.clock.now();
-    let r = env.sched.tick().await.unwrap();
+    let r = tick(&env).await;
     assert_eq!(r.runs, 1);
     assert!(r.notifications <= 1);
     assert_eq!(get(&env, c).next_run_at, Some(now + Duration::seconds(300)));
-    let r2 = env.sched.tick().await.unwrap();
+    let r2 = tick(&env).await;
     assert_eq!(r2.runs, 0);
 }
 
@@ -202,9 +207,9 @@ async fn once_check_has_no_next_run_after_firing() {
     };
     let c = env.svc.set_check(&Actor::Human, t.id, d).unwrap();
     env.clock.advance(Duration::minutes(2));
-    assert_eq!(env.sched.tick().await.unwrap().runs, 1);
+    assert_eq!(tick(&env).await.runs, 1);
     assert_eq!(get(&env, c.id).next_run_at, None);
-    assert_eq!(env.sched.tick().await.unwrap().runs, 0);
+    assert_eq!(tick(&env).await.runs, 0);
 }
 
 #[tokio::test]
@@ -215,7 +220,7 @@ async fn commandless_check_just_notifies() {
     d.command = None;
     let c = env.svc.set_check(&Actor::Human, t.id, d).unwrap();
     env.clock.advance(Duration::seconds(301));
-    let r = env.sched.tick().await.unwrap();
+    let r = tick(&env).await;
     assert_eq!((r.runs, r.notifications), (1, 1));
     assert_eq!(env.runner.calls(), 0);
     let n: Notification = env.notes.all().remove(0);
@@ -257,10 +262,10 @@ async fn due_reminder_notifies_once() {
     let mut n = nt("Call mum");
     n.remind_at = Some(env.clock.now() + Duration::minutes(10));
     let t = env.svc.create_task(&Actor::Human, n).unwrap();
-    let r = env.sched.tick().await.unwrap();
+    let r = tick(&env).await;
     assert_eq!(r.notifications, 0);
     env.clock.advance(Duration::minutes(11));
-    let r = env.sched.tick().await.unwrap();
+    let r = tick(&env).await;
     assert_eq!(r.notifications, 1);
     let got = env.notes.all();
     assert_eq!(
@@ -270,7 +275,7 @@ async fn due_reminder_notifies_once() {
     let task = env.svc.get_task(&Actor::Human, t.id).unwrap();
     assert_eq!(task.task.remind_at, None);
     assert!(task.activity.iter().any(|a| a.action == "reminder_fired"));
-    assert_eq!(env.sched.tick().await.unwrap().notifications, 0);
+    assert_eq!(tick(&env).await.notifications, 0);
 }
 
 #[tokio::test]
@@ -281,7 +286,7 @@ async fn reminder_on_done_task_does_not_fire() {
     let t = env.svc.create_task(&Actor::Human, n).unwrap();
     env.svc.complete_task(&Actor::Human, t.id).unwrap();
     env.clock.advance(Duration::hours(1));
-    assert_eq!(env.sched.tick().await.unwrap().notifications, 0);
+    assert_eq!(tick(&env).await.notifications, 0);
 }
 
 #[tokio::test]
@@ -290,7 +295,7 @@ async fn paused_check_does_not_run() {
     let (t, _c) = mk_check(&env, def(NotifyMode::Always, vec![]));
     env.svc.complete_task(&Actor::Human, t).unwrap();
     env.clock.advance(Duration::hours(1));
-    let r = env.sched.tick().await.unwrap();
+    let r = tick(&env).await;
     assert_eq!((r.runs, r.notifications), (0, 0));
     assert_eq!(env.runner.calls(), 0);
 }
@@ -369,7 +374,7 @@ async fn expired_claims_are_reported() {
     let t = env.svc.create_task(&Actor::Human, n).unwrap();
     env.svc.claim_task(&Actor::Agent("a".into()), t.id).unwrap();
     env.clock.advance(Duration::hours(3));
-    let r = env.sched.tick().await.unwrap();
+    let r = tick(&env).await;
     assert_eq!(r.expired_claims, 1);
 }
 
@@ -433,4 +438,51 @@ async fn failed_run_in_always_mode_reports_failure_not_pass() {
     mk_check(&env, def(NotifyMode::Always, vec![]));
     step(&env).await;
     assert_eq!(env.notes.all()[0].body, "⚠ check timed out");
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_check_does_not_delay_due_reminder() {
+    let slow = std::time::Duration::from_secs(3600);
+    let env = setup_with(FakeRunner::with_exit_codes(&[0]).delayed(slow));
+    mk_check(&env, def(NotifyMode::Always, vec![]));
+    let mut n = nt("Call mum");
+    n.remind_at = Some(env.clock.now() + Duration::seconds(310));
+    env.svc.create_task(&Actor::Human, n).unwrap();
+    env.clock.advance(Duration::seconds(300)); // check due, reminder not yet
+                                               // `tick` is synchronous: it starts the check and returns at once.
+    let first = env.sched.tick().unwrap();
+    assert_eq!(first.checks.len(), 1);
+    while env.runner.calls() == 0 {
+        tokio::task::yield_now().await;
+    }
+    env.clock.advance(Duration::seconds(15)); // next tick: reminder due
+    let second = env.sched.tick().unwrap();
+    assert_eq!(second.report.notifications, 1);
+    assert_eq!(env.notes.all()[0].body, "⏰ reminder");
+    assert_eq!(env.runner.finished(), 0, "the slow check is still running");
+    assert_eq!(env.runner.calls(), 1, "never started twice");
+    // The slow run still completes and is recorded.
+    let done = tokio::time::timeout(slow * 2, first.finish())
+        .await
+        .expect("slow run finishes");
+    assert_eq!(done.runs, 1);
+    second.finish().await;
+    assert_eq!(env.runner.finished(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn running_check_is_not_started_again() {
+    let slow = std::time::Duration::from_secs(3600);
+    let env = setup_with(FakeRunner::with_exit_codes(&[0]).delayed(slow));
+    let (_t, c) = mk_check(&env, def(NotifyMode::Always, vec![]));
+    env.clock.advance(Duration::seconds(300));
+    let first = env.sched.tick().unwrap();
+    while env.runner.calls() == 0 {
+        tokio::task::yield_now().await;
+    }
+    // Force it due again while the first run is still going.
+    set_next_run(&env, c, Some(env.clock.now()));
+    assert_eq!(env.sched.run_check(c).await.unwrap(), None);
+    assert_eq!(env.runner.calls(), 1);
+    first.finish().await;
 }

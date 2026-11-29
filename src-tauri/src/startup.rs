@@ -84,8 +84,12 @@ pub async fn start_core(
     std::fs::create_dir_all(data_dir)?;
     let store = Arc::new(Store::open(&data_dir.join(DB_FILE))?);
     let service = Service::new(store.clone(), Arc::new(SystemClock));
-    let scheduler =
-        Scheduler::new(service.clone(), Arc::new(ShellRunner), notifier).spawn(TICK_INTERVAL);
+    let scheduler = Arc::new(Scheduler::new(
+        service.clone(),
+        Arc::new(ShellRunner),
+        notifier,
+    ))
+    .spawn(TICK_INTERVAL);
     let mcp = Arc::new(McpServer::new(service.clone(), store.clone()));
     let mcp_status = mcp.start(settings.mcp_port).await;
     Ok(CoreHandles {
