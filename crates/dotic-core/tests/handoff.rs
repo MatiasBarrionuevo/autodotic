@@ -802,3 +802,216 @@ fn approving_rejected_handoff_check_with_disabled_launcher_is_invalid() {
         Err(Error::Invalid(_))
     ));
 }
+
+fn run_out(code: Option<i32>, stderr: &str, timed_out: bool) -> RunOutput {
+    RunOutput {
+        exit_code: code,
+        stdout: String::new(),
+        stderr: stderr.into(),
+        timed_out,
+        truncated: false,
+    }
+}
+
+fn get_check(env: &Env, id: i64) -> Check {
+    env.store
+        .tx(|tx| Ok(cdb::get_check(tx, id)?.unwrap()))
+        .unwrap()
+}
+
+#[test]
+fn approving_after_cancel_clears_stop_and_runs() {
+    let env = setup();
+    let id = task(&env, AgentPolicy::HumanOnly);
+    env.svc
+        .set_check(&Actor::Human, id, handoff_def(env.l))
+        .unwrap();
+    env.svc.cancel_handoff(&agent(), id).unwrap();
+    // The agent re-proposes a plain check; the stop stays while pending.
+    let p = env.svc.set_check(&agent(), id, plain_def()).unwrap();
+    assert_eq!(p.stopped_reason, Some(StopReason::Cancelled));
+    let c = env
+        .svc
+        .approve_check(&Actor::Human, p.id, &p.current_hash())
+        .unwrap();
+    assert_eq!(c.approval, ApprovalState::Approved);
+    assert_eq!(c.stopped_reason, None);
+    assert_eq!(get_check(&env, p.id).stopped_reason, None);
+    env.clock.advance(Duration::seconds(301));
+    assert!(env.svc.due_checks().unwrap().contains(&p.id));
+}
+
+#[test]
+fn approving_after_fired_handoff_rearms() {
+    let env = setup();
+    let id = task(&env, AgentPolicy::HumanOnly);
+    let c = env
+        .svc
+        .set_check(&Actor::Human, id, handoff_def(env.l))
+        .unwrap();
+    let tk = env
+        .svc
+        .hand_off(&Actor::System, id, None, LaunchTrigger::CheckMatch)
+        .unwrap();
+    assert_eq!(
+        get_check(&env, c.id).stopped_reason,
+        Some(StopReason::HandedOff)
+    );
+    env.svc
+        .finish_launch(tk.run_id, run_out(Some(0), "", false), false)
+        .unwrap();
+    let p = env.svc.set_check(&agent(), id, handoff_def(env.l)).unwrap();
+    assert_eq!(p.stopped_reason, Some(StopReason::HandedOff));
+    let a = env
+        .svc
+        .approve_check(&Actor::Human, p.id, &p.current_hash())
+        .unwrap();
+    assert_eq!(a.stopped_reason, None);
+    assert_eq!(
+        env.svc.launcher_users(&Actor::Human, env.l).unwrap(),
+        vec![id]
+    );
+    env.clock.advance(Duration::seconds(301));
+    assert!(env.svc.due_checks().unwrap().contains(&p.id));
+}
+
+#[test]
+fn arming_is_refused_while_a_launch_runs() {
+    let env = setup();
+    let id = task(&env, AgentPolicy::HumanOnly);
+    // An agent proposal (pending) made before the launch.
+    let p = env.svc.set_check(&agent(), id, handoff_def(env.l)).unwrap();
+    let tk = env
+        .svc
+        .hand_off(&Actor::Human, id, None, LaunchTrigger::Manual)
+        .unwrap();
+    is_invalid(
+        env.svc.set_handoff(&Actor::Human, id, later(), None),
+        "launch is still running",
+    );
+    is_invalid(
+        env.svc.set_check(&Actor::Human, id, handoff_def(env.l)),
+        "launch is still running",
+    );
+    is_invalid(
+        env.svc
+            .approve_check(&Actor::Human, p.id, &p.current_hash()),
+        "launch is still running",
+    );
+    // A plain check is not a hand-off: allowed.
+    env.svc.set_check(&Actor::Human, id, plain_def()).unwrap();
+    env.svc
+        .finish_launch(tk.run_id, run_out(Some(0), "", false), false)
+        .unwrap();
+    env.svc
+        .set_handoff(&Actor::Human, id, later(), None)
+        .unwrap();
+}
+
+#[test]
+fn set_handoff_refuses_past_or_now() {
+    let env = setup();
+    let id = task(&env, AgentPolicy::HumanOnly);
+    for at in [t0(), t0() - Duration::minutes(5)] {
+        is_invalid(
+            env.svc.set_handoff(&Actor::Human, id, at, None),
+            "hand-off time must be in the future",
+        );
+    }
+    assert_eq!(detail(&env, id).task.handoff.state, HandoffState::None);
+}
+
+#[test]
+fn mark_failed_is_noop_while_a_launch_runs() {
+    let env = setup();
+    let id = task(&env, AgentPolicy::HumanOnly);
+    env.svc
+        .set_handoff(&Actor::Human, id, later(), None)
+        .unwrap();
+    // A launch already running (armed before it, bypassing the guard).
+    env.store
+        .tx(|tx| {
+            ldb::insert_launch_run(
+                tx,
+                &dotic_core::launchers::LaunchRun {
+                    id: 0,
+                    task_id: id,
+                    launcher_id: Some(env.l),
+                    launcher_name: "L".into(),
+                    command: format!("run {id}"),
+                    trigger: LaunchTrigger::Manual,
+                    started_at: t0(),
+                    ended_at: None,
+                    output: None,
+                    interrupted: false,
+                },
+            )
+        })
+        .unwrap();
+    env.clock.set(later());
+    assert!(env
+        .svc
+        .mark_handoff_failed(id, LaunchTrigger::Time, "a launch is already running")
+        .unwrap()
+        .is_none());
+    let t = detail(&env, id).task;
+    assert_eq!(t.handoff.state, HandoffState::Scheduled);
+    assert_eq!(t.handoff.at, Some(later()));
+}
+
+#[test]
+fn launch_again_reuses_stored_launcher_without_fallback() {
+    let env = setup();
+    let m = other_launcher(&env);
+    for gone in ["disabled", "deleted"] {
+        let id = task(&env, AgentPolicy::HumanOnly);
+        let tk = env
+            .svc
+            .hand_off(&Actor::Human, id, Some(m), LaunchTrigger::Manual)
+            .unwrap();
+        env.svc
+            .finish_launch(tk.run_id, run_out(Some(1), "boom", false), false)
+            .unwrap();
+        assert_eq!(detail(&env, id).task.handoff.state, HandoffState::Failed);
+        // Launch again: no launcher given, the stored one (not the default) runs.
+        let again = env
+            .svc
+            .hand_off(&Actor::Human, id, None, LaunchTrigger::Manual)
+            .unwrap();
+        assert_eq!(again.launcher.id, m);
+        assert_eq!(again.command, format!("other {id}"));
+        env.svc
+            .finish_launch(again.run_id, run_out(Some(1), "boom", false), false)
+            .unwrap();
+        if gone == "disabled" {
+            env.svc
+                .update_launcher(
+                    &Actor::Human,
+                    m,
+                    LauncherInput {
+                        enabled: false,
+                        ..launcher_input("M", "other {id}")
+                    },
+                )
+                .unwrap();
+            is_invalid(
+                env.svc
+                    .hand_off(&Actor::Human, id, None, LaunchTrigger::Manual),
+                "disabled",
+            );
+            // Re-enable for the next round.
+            env.svc
+                .update_launcher(&Actor::Human, m, launcher_input("M", "other {id}"))
+                .unwrap();
+        } else {
+            env.svc.delete_launcher(&Actor::Human, m).unwrap();
+            is_invalid(
+                env.svc
+                    .hand_off(&Actor::Human, id, None, LaunchTrigger::Manual),
+                "does not exist",
+            );
+        }
+        assert_eq!(runs(&env, id), 2, "no fallback launch");
+        assert_eq!(detail(&env, id).task.handoff.state, HandoffState::Failed);
+    }
+}

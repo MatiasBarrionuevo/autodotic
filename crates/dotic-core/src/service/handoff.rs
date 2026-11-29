@@ -157,6 +157,27 @@ fn default_launcher(tx: &Transaction) -> Result<Launcher> {
         .ok_or_else(|| Error::Invalid("no default launcher is set".into()))
 }
 
+/// Arming a hand-off while a launch of the task is still running would let
+/// the new trigger fire into (and overwrite) that launch, so it is refused.
+pub(super) fn ensure_no_running_launch(tx: &Transaction, task_id: i64) -> Result<()> {
+    if ldb::has_unfinished_launch(tx, task_id)? {
+        return Err(Error::Invalid(format!(
+            "a launch is still running for #{task_id}; wait for it to finish before arming a hand-off"
+        )));
+    }
+    Ok(())
+}
+
+/// A human arming a hand-off check (setting or approving it): the
+/// `check_handoff_def` rules, and no launch of the task may be running.
+pub(super) fn check_handoff_arm(tx: &Transaction, task: &Task, def: &CheckDef) -> Result<()> {
+    check_handoff_def(tx, task, def)?;
+    if def.handoff_launcher_id.is_some() {
+        ensure_no_running_launch(tx, task.id)?;
+    }
+    Ok(())
+}
+
 /// `set_check` rules for a hand-off definition: its launcher must be usable,
 /// and the task must not already have a scheduled time hand-off.
 pub(super) fn check_handoff_def(tx: &Transaction, task: &Task, def: &CheckDef) -> Result<()> {
@@ -421,6 +442,11 @@ fn mark_failed(
     if !is_live(&before) {
         return Ok(None);
     }
+    // A launch still running owns the hand-off state: a refusal now (e.g.
+    // "a launch is already running") is not that launch's failure.
+    if ldb::has_unfinished_launch(tx, task_id)? {
+        return Ok(None);
+    }
     let mut t = before.clone();
     match trigger {
         LaunchTrigger::Time => {
@@ -631,6 +657,9 @@ impl Service {
             }
         }
         let now = self.clock.now();
+        if at <= now {
+            return Err(Error::Invalid("hand-off time must be in the future".into()));
+        }
         self.store.tx(|tx| {
             let before = load(tx, task_id)?;
             if !is_live(&before) {
@@ -638,6 +667,7 @@ impl Service {
                     "#{task_id} is finished; only open tasks can be handed off"
                 )));
             }
+            ensure_no_running_launch(tx, task_id)?;
             if armed_check(tx, &before)?.is_some() {
                 return Err(Error::Invalid(format!(
                     "#{task_id} already hands off from its check; cancel that first"
@@ -741,10 +771,13 @@ impl Service {
         })
     }
 
-    /// Records how a launch ended. A failure (interrupted, timed out or a
-    /// non-zero exit) sets the hand-off `Failed`; exit 0 on a task that isn't
-    /// done sets it `Incomplete`. The state only changes while it still says
-    /// `Fired`, so a hand-off armed meanwhile is never overwritten.
+    /// Records how a launch ended. A task that is done by then is
+    /// `Completed` whatever the exit (the agent finished the work, then
+    /// exited non-zero, timed out or was killed); the run keeps its exit code.
+    /// Otherwise a failure (timed out or a non-zero exit) sets the hand-off
+    /// `Failed`; exit 0 on a task that isn't done sets it `Incomplete`. The
+    /// state only changes while it still says `Fired`, so a hand-off armed
+    /// meanwhile is never overwritten.
     pub fn finish_launch(
         &self,
         run_id: i64,
@@ -762,6 +795,9 @@ impl Service {
                 return Ok(LaunchOutcome::Gone);
             };
             let fired = before.handoff.state == HandoffState::Fired;
+            if before.status == Status::Done {
+                return Ok(LaunchOutcome::Completed);
+            }
             if interrupted || output.timed_out || output.exit_code != Some(0) {
                 let reason = failure_reason(&output, interrupted);
                 let outcome = if interrupted {
@@ -773,9 +809,6 @@ impl Service {
                     record_failed(tx, &before, before.clone(), &reason, now)?;
                 }
                 return Ok(outcome);
-            }
-            if before.status == Status::Done {
-                return Ok(LaunchOutcome::Completed);
             }
             if fired {
                 let mut t = before.clone();
@@ -809,7 +842,9 @@ impl Service {
                 }
                 ids.push(run.task_id);
                 if let Some(before) = db::get_task(tx, run.task_id)? {
-                    if before.handoff.state == HandoffState::Fired {
+                    // A task the agent completed didn't fail.
+                    if before.handoff.state == HandoffState::Fired && before.status != Status::Done
+                    {
                         record_failed(tx, &before, before.clone(), "interrupted", now)?;
                     }
                 }

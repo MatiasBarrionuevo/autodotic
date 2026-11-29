@@ -232,8 +232,22 @@ fn changed_fields(
     (!out.is_empty()).then_some(out)
 }
 
-impl From<ActivityEntry> for AgentActivityEntry {
-    fn from(e: ActivityEntry) -> Self {
+/// Extra keys an entry carries next to the task: a failed launch's `reason`
+/// is its first stderr line, launch output agents may not see on a
+/// human-only task.
+const LAUNCH_OUTPUT_FIELDS: [&str; 1] = ["reason"];
+
+impl AgentActivityEntry {
+    fn new(mut e: ActivityEntry, human_only: bool) -> Self {
+        if human_only {
+            for v in [e.before.as_mut(), e.after.as_mut()].into_iter().flatten() {
+                if let Some(obj) = v.as_object_mut() {
+                    for k in LAUNCH_OUTPUT_FIELDS {
+                        obj.remove(k);
+                    }
+                }
+            }
+        }
         AgentActivityEntry {
             changes: changed_fields(e.before.as_ref(), e.after.as_ref()),
             id: e.id,
@@ -255,6 +269,7 @@ struct AgentTaskView {
 
 impl AgentTaskView {
     fn new(d: TaskDetail, names: &HashMap<i64, String>) -> Self {
+        let human_only = d.task.agent_policy == AgentPolicy::HumanOnly;
         AgentTaskView {
             handoff: AgentHandoffView {
                 state: d.task.handoff.state,
@@ -270,7 +285,7 @@ impl AgentTaskView {
             activity: d
                 .activity
                 .into_iter()
-                .map(AgentActivityEntry::from)
+                .map(|e| AgentActivityEntry::new(e, human_only))
                 .collect(),
             check: d.check.map(|c| AgentCheckView::new(c, names)),
         }

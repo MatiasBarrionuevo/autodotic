@@ -705,3 +705,67 @@ async fn agent_cannot_set_handoff_fields_on_update_task() {
         HandoffState::None
     );
 }
+
+#[tokio::test]
+async fn launch_failure_reason_hidden_from_agents_on_human_only_tasks() {
+    let env = start().await;
+    enable_launcher(&env, "git + gh");
+    let mut c = connected(&env).await;
+    let id = agent_ok_task(&env);
+    let tk = env
+        .svc
+        .hand_off(
+            &Actor::Human,
+            id,
+            None,
+            dotic_core::launchers::LaunchTrigger::Manual,
+        )
+        .unwrap();
+    env.svc
+        .finish_launch(
+            tk.run_id,
+            dotic_core::checks::RunOutput {
+                exit_code: Some(1),
+                stdout: String::new(),
+                stderr: "secret-token-leak\n".into(),
+                timed_out: false,
+                truncated: false,
+            },
+            false,
+        )
+        .unwrap();
+    let failed = |text: &str| -> Value {
+        let d: Value = serde_json::from_str(text).unwrap();
+        d["activity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["action"] == "handoff_failed")
+            .unwrap()
+            .clone()
+    };
+    // Agent-ok: the reason is visible.
+    let (err, text) = c.call("get_task", json!({"task_id": id})).await;
+    assert!(!err, "{text}");
+    assert_eq!(
+        failed(&text)["changes"]["reason"]["to"],
+        "secret-token-leak"
+    );
+    // Human-only: the entry stays, the reason is gone.
+    env.svc
+        .update_task(
+            &Actor::Human,
+            id,
+            service::TaskPatch {
+                agent_policy: Some(AgentPolicy::HumanOnly),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let (err, text) = c.call("get_task", json!({"task_id": id})).await;
+    assert!(!err, "{text}");
+    assert!(!text.contains("secret-token-leak"), "{text}");
+    let e = failed(&text);
+    assert!(e["changes"].get("reason").is_none(), "{e}");
+    assert_eq!(e["changes"]["handoff"]["to"]["state"], "failed");
+}

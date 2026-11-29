@@ -146,8 +146,17 @@ async fn step(env: &Env) -> dotic_core::scheduler::TickReport {
     tick(env).await
 }
 
+/// Arms a time hand-off at `at`. A time that isn't in the future is armed
+/// one second from now and the clock moved there, so it is due.
 fn arm_time(env: &Env, id: i64, at: DateTime<Utc>) {
-    env.svc.set_handoff(&Actor::Human, id, at, None).unwrap();
+    let now = env.clock.now();
+    if at <= now {
+        let soon = now + Duration::seconds(1);
+        env.svc.set_handoff(&Actor::Human, id, soon, None).unwrap();
+        env.clock.set(soon);
+    } else {
+        env.svc.set_handoff(&Actor::Human, id, at, None).unwrap();
+    }
 }
 
 fn out(code: Option<i32>, stderr: &str) -> RunOutput {
@@ -740,4 +749,49 @@ async fn command_changed_mid_run_is_silent_then_new_check_hands_off() {
             format!("run {id}")
         ]
     );
+}
+
+/// The agent completes the task while the launch runs, then the launch ends
+/// badly: the task is done, so that's a completion, not a failure.
+async fn complete_then_end(output: RunOutput) -> (Env, i64, LaunchOutcome) {
+    let env = setup_with(
+        FakeRunner::with_outputs(vec![output]).delayed(std::time::Duration::from_secs(60)),
+    );
+    let id = task(&env, None);
+    let h = start_launch(&env, id).await;
+    let bot = Actor::Agent("bot".into());
+    env.svc.claim_task(&bot, id).unwrap();
+    env.svc.complete_task(&bot, id).unwrap();
+    let o = h.await.unwrap();
+    (env, id, o)
+}
+
+#[tokio::test(start_paused = true)]
+async fn completed_then_nonzero_exit_is_completed() {
+    let (env, id, o) = complete_then_end(out(Some(1), "late warning")).await;
+    assert_eq!(o, LaunchOutcome::Completed);
+    assert_eq!(
+        bodies(&env).last().unwrap(),
+        &format!("✅ #{id} completed by an agent")
+    );
+    assert!(!bodies(&env).iter().any(|b| b.starts_with("⚠️")));
+    assert_eq!(get_task(&env, id).handoff.state, HandoffState::Fired);
+    assert!(!actions(&env, id).contains(&"handoff_failed".to_string()));
+    let r = &runs(&env, id)[0];
+    assert!(r.ended_at.is_some());
+    assert_eq!(r.output.as_ref().unwrap().exit_code, Some(1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn completed_then_timeout_is_completed() {
+    let mut o = out(None, "");
+    o.timed_out = true;
+    let (env, id, outcome) = complete_then_end(o).await;
+    assert_eq!(outcome, LaunchOutcome::Completed);
+    assert_eq!(
+        bodies(&env).last().unwrap(),
+        &format!("✅ #{id} completed by an agent")
+    );
+    assert_eq!(get_task(&env, id).handoff.state, HandoffState::Fired);
+    assert!(runs(&env, id)[0].output.as_ref().unwrap().timed_out);
 }

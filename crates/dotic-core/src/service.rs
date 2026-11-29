@@ -469,9 +469,13 @@ impl Service {
         self.store.tx(|tx| {
             let task = load(tx, task_id)?;
             authorize(actor, Some(&task), &Action::ProposeCheck, now)?;
-            handoff::check_handoff_def(tx, &task, &def)?;
-            let existing = cdb::get_check_for_task(tx, task_id)?;
             let trusted = matches!(actor, Actor::Human);
+            if trusted {
+                handoff::check_handoff_arm(tx, &task, &def)?;
+            } else {
+                handoff::check_handoff_def(tx, &task, &def)?;
+            }
+            let existing = cdb::get_check_for_task(tx, task_id)?;
             let (approval, approved_hash, approved_at) = if trusted {
                 (ApprovalState::Approved, Some(def_hash(&def)), Some(now))
             } else {
@@ -537,10 +541,13 @@ impl Service {
                 return Err(Error::Invalid("check changed since you reviewed it".into()));
             }
             // Approving (e.g. a rejected check) arms its hand-off: same rules
-            // as setting it (launcher usable, no scheduled time hand-off).
-            handoff::check_handoff_def(tx, &task, &before.def)?;
+            // as a human setting it (launcher usable, no scheduled time
+            // hand-off, no launch running).
+            handoff::check_handoff_arm(tx, &task, &before.def)?;
             let mut c = before.clone();
             c.approval = ApprovalState::Approved;
+            // Re-approving re-arms a check stopped by a hand-off or a cancel.
+            c.stopped_reason = None;
             c.approved_hash = Some(def_hash(&c.def));
             c.approved_at = Some(now);
             if c.next_run_at.is_none() {
@@ -612,7 +619,13 @@ impl Service {
             let before = load_check(tx, check_id)?;
             let task = load(tx, before.task_id)?;
             authorize(actor, Some(&task), &Action::ApproveCheck, now)?;
-            if !before.is_runnable() || before.stopped_reason.is_some() {
+            if before.stopped_reason.is_some() {
+                return Err(Error::Invalid(
+                    "check is stopped (it handed off or its hand-off was cancelled); edit or re-approve it to run it again"
+                        .into(),
+                ));
+            }
+            if !before.is_runnable() {
                 return Err(Error::Invalid(
                     "check is not runnable (pending, rejected, changed since approval, or paused)"
                         .into(),
@@ -782,7 +795,8 @@ impl Service {
     }
 
     /// Tasks that just became due (each due date is returned once). The bool
-    /// is true when a check stopped here and never matched.
+    /// is true when a check with a command stopped here and never matched
+    /// (a plain reminder check has nothing to match).
     pub fn take_due_notifications(&self) -> Result<Vec<(Task, bool)>> {
         let now = self.clock.now();
         self.store.tx(|tx| {
@@ -803,7 +817,7 @@ impl Service {
                             None,
                             now,
                         )?;
-                        never_matched = c.last_match != Some(true);
+                        never_matched = c.def.command.is_some() && c.last_match != Some(true);
                     }
                 }
                 out.push((t, never_matched));

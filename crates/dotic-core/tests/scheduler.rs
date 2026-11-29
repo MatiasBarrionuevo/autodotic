@@ -685,3 +685,21 @@ async fn due_notice_plain_when_check_matched() {
     tick(&env).await;
     assert!(notes_of(&env).contains(&("Ship".to_string(), "📅 due".to_string())));
 }
+
+#[tokio::test]
+async fn due_notice_plain_for_reminder_check() {
+    let env = setup(&[]);
+    let mut n = nt("Stretch");
+    n.due_at = Some(env.clock.now() + Duration::minutes(30));
+    let t = env.svc.create_task(&Actor::Human, n).unwrap();
+    let mut d = def(NotifyMode::Always, vec![]);
+    d.command = None;
+    d.schedule = Schedule::Interval { every_secs: 3600 };
+    env.svc.set_check(&Actor::Human, t.id, d).unwrap();
+    env.clock.advance(Duration::minutes(31));
+    tick(&env).await;
+    assert!(notes_of(&env).contains(&("Stretch".to_string(), "📅 due".to_string())));
+    assert!(!notes_of(&env)
+        .iter()
+        .any(|(_, b)| b.contains("never matched")));
+}
