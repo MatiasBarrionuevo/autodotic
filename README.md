@@ -52,14 +52,76 @@ Settings). Every request needs the bearer token, and requests with an unexpected
 - If the app was asleep or closed, a missed check runs once and then continues
   on schedule from now; missed slots are not replayed.
 - Agents see a check's full output only on agent-ok tasks.
+- Every check stops running once the task's due time passes. Moving the due
+  time later (or clearing it) resumes it. "Run now" still works past due, but a
+  run past due never hands off.
+- On a task that has a check, agents may only move the due time earlier, never
+  later and never clear it.
+- Agents can cancel a hand-off on any task, but they never arm one. The only way
+  an agent can propose a hand-off is inside a proposed check, and that waits for
+  your approval like any check.
 - Every change is written to an append-only activity log with who did it.
+
+## Hand-off and launchers
+
+A hand-off sends a task to an agent for you, without you typing anything. Arm
+one on a task with one of three triggers:
+
+- **By hand**: from the task's Hand-off panel, hand it off now.
+- **At a time**: it fires once at the time you pick.
+- **When a check matches**: it fires when the task's check starts matching.
+
+A task has at most one armed hand-off. When one fires, any other on the task is
+disarmed.
+
+A **launcher** is the shell command that starts the agent. You write it and
+approve it in Settings; agents can see launchers but never create or edit them.
+Only `{id}` is replaced, with the task's number. Task titles, notes and
+anything an agent wrote never reach the shell. Any other `{` or `}` is literal,
+and a command without `{id}` can't be saved. What the agent may do is decided by
+the tool grants in the command itself (`--allowedTools`), so read them before you
+enable a launcher. Two starters are included, both disabled until you enable them:
+
+- `read-only`: `Read,Grep,Glob` plus the AuTo-DoTic tools.
+- `git + gh`: also `Edit`, `git` and `gh`.
+
+The launched agent needs the AuTo-DoTic server in its own Claude Code config,
+at user scope so it works from any directory, with its own token (create one in
+Settings, for example `claude-launcher`):
+
+```sh
+claude mcp add --scope user --transport http auto-dotic http://127.0.0.1:47821/mcp \
+  --header "Authorization: Bearer <token>"
+```
+
+The server must be named `auto-dotic`: the starters allow `mcp__auto-dotic`.
+
+Details:
+
+- A launcher that an armed hand-off uses can't be disabled or deleted.
+- A launch has a timeout (default 30 minutes, set per launcher).
+- Each launch runs in its own process group. The whole group is killed when the
+  launch ends, times out, or the app quits, so an agent can't leave background
+  processes running.
+- "Launch again" after the launcher was deleted or disabled is refused. There is
+  no fallback to another launcher; arm a new hand-off and pick one.
+- A hand-off check an agent proposed shows "awaiting your approval" until you
+  approve it.
+- A check stops at the task's due time. If it never matched, the due
+  notification says so.
 
 ## Notifications
 
 You get a notification when:
 - a task's **due time** passes (once per due date) or its **reminder** time arrives;
 - an agent **proposes a check** that needs your approval (or changes one, sending it back to pending);
-- a check runs (every run in "always" mode; when the condition starts and stops matching in "on match" mode).
+- a check runs (every run in "always" mode; when the condition starts and stops matching in "on match" mode);
+- a hand-off fires: `🤖 Handed #12 to an agent (read-only)`;
+- a launch fails or times out: `⚠️ Launch failed for #12: <first line of the error>`;
+- the agent ends without completing the task: `🤖 Agent finished without completing #12`;
+- the agent completes the task: `✅ #12 completed by an agent`;
+- a check stops at the due time without ever matching: the due notification
+  ends with ` · check stopped, never matched`.
 
 If more than 3 of one kind arrive at once you get a single summary. Clicking a
 notification opens the task.
@@ -108,6 +170,17 @@ End-to-end check with a real agent (not automated):
 6. Approve it: you get one notification within about 75 seconds and no repeat on
    the following runs.
 7. Ask the agent to change the command: the check goes back to Pending and runs stop.
+8. Create a token `claude-launcher`, run the user-scope `claude mcp add` from
+   "Hand-off and launchers", then open the launchers in Settings, review `read-only`
+   and enable it.
+9. Create a task "List my open PRs and comment them here", then hand it off by
+   hand. The agent runs, comments, completes the task, and you get a
+   notification.
+10. Arm a time hand-off on another task 2 minutes out. It fires once, at that time.
+11. Ask an agent to propose a hand-off check `test -f /tmp/go` (exit code == 0,
+    every 1 min, launcher `read-only`). It shows as awaiting your approval.
+    Approve it, then run `touch /tmp/go`: the hand-off fires within about 75
+    seconds and the check stops.
 
 ## Layout
 
