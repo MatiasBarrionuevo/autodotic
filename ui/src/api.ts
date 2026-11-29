@@ -14,6 +14,7 @@ import type {
   Task,
   TaskDetailDto,
   TaskFilter,
+  TaskListItem,
   TaskPatch,
   Comment,
 } from "./types";
@@ -25,11 +26,12 @@ export const EVENTS = {
 } as const;
 
 export const listTasks = (filter?: TaskFilter) =>
-  invoke<Task[]>("list_tasks", { filter: filter ?? null });
+  invoke<TaskListItem[]>("list_tasks", { filter: filter ?? null });
 export const getTask = (id: number) => invoke<TaskDetailDto>("get_task", { id });
 export const createTask = (input: NewTask) => invoke<Task>("create_task", { input });
 export const updateTask = (id: number, patch: TaskPatch) =>
   invoke<Task>("update_task", { id, patch });
+export const deleteTask = (id: number) => invoke<void>("delete_task", { id });
 export const addComment = (id: number, text: string) =>
   invoke<Comment>("add_comment", { id, text });
 export const listPendingChecks = () => invoke<PendingCheckDto[]>("list_pending_checks");
@@ -39,6 +41,7 @@ export const setCheck = (taskId: number, def: CheckDef) =>
 export const approveCheck = (id: number, expectedHash: string) =>
   invoke<CheckDto>("approve_check", { id, expectedHash });
 export const rejectCheck = (id: number) => invoke<CheckDto>("reject_check", { id });
+export const deleteCheck = (id: number) => invoke<void>("delete_check", { id });
 export const runNow = (id: number) => invoke<void>("run_now", { id });
 export const getCheckRuns = (id: number, limit: number) =>
   invoke<CheckRun[]>("get_check_runs", { id, limit });

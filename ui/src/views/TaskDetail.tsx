@@ -3,6 +3,7 @@ import * as api from "../api";
 import ActivityList, { actorName } from "../components/ActivityList";
 import CheckEditor, { chipLabel } from "../components/CheckEditor";
 import CheckRuns from "../components/CheckRuns";
+import CommandText from "../components/hiddenChars";
 import OriginBadge from "../components/OriginBadge";
 import PolicyBadge from "../components/PolicyBadge";
 import { formatDateTime, fromLocalInput, toLocalInput } from "../dates";
@@ -12,12 +13,14 @@ interface Props {
   taskId: number;
   /** Bumped by the parent whenever data changed elsewhere; reloads the detail. */
   version: number;
+  /** Called after the task was deleted (the parent clears the selection). */
+  onDeleted?: () => void;
 }
 
 const parseTags = (s: string) =>
   s.split(",").map((t) => t.trim()).filter(Boolean);
 
-export default function TaskDetail({ taskId, version }: Props) {
+export default function TaskDetail({ taskId, version, onDeleted }: Props) {
   const [detail, setDetail] = useState<TaskDetailDto | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editingCheck, setEditingCheck] = useState(false);
@@ -50,6 +53,26 @@ export default function TaskDetail({ taskId, version }: Props) {
     }
   }
 
+  async function deleteTask() {
+    if (!window.confirm("Delete this task? This cannot be undone.")) return;
+    try {
+      await api.deleteTask(taskId);
+      onDeleted?.();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function removeCheck(checkId: number) {
+    if (!window.confirm("Remove this check and its run history?")) return;
+    try {
+      await api.deleteCheck(checkId);
+      await load();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
   if (error && !detail) return <section aria-label="Task detail" className="detail"><p className="error">{error}</p></section>;
   if (!detail) return <section aria-label="Task detail" className="detail" />;
 
@@ -66,6 +89,14 @@ export default function TaskDetail({ taskId, version }: Props) {
         {check && (
           <span className={`badge check ${check.approval}`}>⏱ check: {check.approval}</span>
         )}
+      </div>
+      <div className="actions">
+        {task.status === "cancelled" ? (
+          <button onClick={() => void save({ status: "open" })}>Reopen task</button>
+        ) : (
+          <button onClick={() => void save({ status: "cancelled" })}>Cancel task</button>
+        )}
+        <button className="danger" onClick={() => void deleteTask()}>Delete task</button>
       </div>
       <label>
         Notes
@@ -89,8 +120,9 @@ export default function TaskDetail({ taskId, version }: Props) {
       )}
       <h3>Check</h3>
       {editingCheck ? (
+        // Not keyed by hash: a change underneath must not silently swap the
+        // form's contents; CheckEditor flags it and blocks Save instead.
         <CheckEditor
-          key={check?.current_hash ?? "new"}
           taskId={taskId}
           check={check}
           onSaved={() => { setEditingCheck(false); void load(); }}
@@ -99,12 +131,22 @@ export default function TaskDetail({ taskId, version }: Props) {
       ) : (
         <>
           {check && (
-            <p className="muted">
-              <span className={`chip ${check.paused ? "paused" : check.approval}`}>{chipLabel(check)}</span>{" "}
-              {check.def.command === null ? "Reminder only" : <code className="mono">{check.def.command}</code>}
-            </p>
+            <>
+              <p className="muted">
+                <span className={`chip ${check.paused ? "paused" : check.approval}`}>{chipLabel(check)}</span>{" "}
+                {check.def.command === null && "Reminder only"}
+              </p>
+              {check.def.command !== null && (
+                <CommandText text={check.def.command} testId="check-summary-command" />
+              )}
+            </>
           )}
-          <button onClick={() => setEditingCheck(true)}>{check ? "Edit check" : "Add check"}</button>
+          <div className="actions">
+            <button onClick={() => setEditingCheck(true)}>{check ? "Edit check" : "Add check"}</button>
+            {check && (
+              <button className="danger" onClick={() => void removeCheck(check.id)}>Remove check</button>
+            )}
+          </div>
         </>
       )}
       {check && <CheckRuns checkId={check.id} version={version} />}
@@ -144,8 +186,10 @@ function DateField({ label, iso, onCommit }: { label: string; iso: string | null
         onBlur={(e) => {
           // The input has minute precision; compare against the same
           // rendering of the stored value so a bare focus+blur never rewrites
-          // a timestamp that has seconds. An emptied field (stored value was
-          // non-empty) is an explicit clear.
+          // a timestamp that has seconds. A half-typed date reads as "" with
+          // badInput set: ignore it rather than clearing the stored date. A
+          // fully emptied, valid field is an explicit clear.
+          if (e.target.validity?.badInput) return;
           if (e.target.value === toLocalInput(iso)) return;
           onCommit(fromLocalInput(e.target.value));
         }}

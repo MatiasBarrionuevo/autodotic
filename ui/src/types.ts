@@ -36,6 +36,11 @@ export interface Task {
   updated_at: string;
 }
 
+/** `Task` flattened plus `has_check` (TaskListItemDto): the list's ⏱ marker. */
+export interface TaskListItem extends Task {
+  has_check: boolean;
+}
+
 export interface Comment {
   id: number;
   task_id: number;

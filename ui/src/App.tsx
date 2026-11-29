@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "./api";
 import Approvals from "./views/Approvals";
 import Settings from "./views/Settings";
 import QuickAdd from "./components/QuickAdd";
-import type { Task } from "./types";
+import type { Task, TaskListItem } from "./types";
 import TaskDetail from "./views/TaskDetail";
 import TaskList, { type Tab } from "./views/TaskList";
 import "./styles.css";
@@ -13,7 +13,7 @@ type View = "tasks" | "approvals" | "settings";
 export default function App() {
   const [view, setView] = useState<View>("tasks");
   const [tab, setTab] = useState<Tab>("Inbox");
-  const [tasks, setTasks] = useState<Task[]>([]);
+  const [tasks, setTasks] = useState<TaskListItem[]>([]);
   const [pending, setPending] = useState<Task[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [version, setVersion] = useState(0);
@@ -50,8 +50,6 @@ export default function App() {
     };
   }, [refresh]);
 
-  const checkTaskIds = useMemo(() => new Set(pending.map((t) => t.id)), [pending]);
-
   async function toggleDone(t: Task) {
     try {
       await api.updateTask(t.id, { status: t.status === "done" ? "open" : "done" });
@@ -87,9 +85,18 @@ export default function App() {
               selectedId={selectedId}
               onSelect={setSelectedId}
               onToggleDone={toggleDone}
-              checkTaskIds={checkTaskIds}
             />
-            {selectedId !== null && <TaskDetail key={selectedId} taskId={selectedId} version={version} />}
+            {selectedId !== null && (
+              <TaskDetail
+                key={selectedId}
+                taskId={selectedId}
+                version={version}
+                onDeleted={() => {
+                  setSelectedId(null);
+                  void refresh();
+                }}
+              />
+            )}
           </div>
         </main>
       )}
