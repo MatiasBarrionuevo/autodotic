@@ -3,7 +3,7 @@ import * as api from "../api";
 import { actorName } from "../components/ActivityList";
 import CheckEditor from "../components/CheckEditor";
 import CheckDetails from "../components/CheckDetails";
-import type { PendingCheckDto } from "../types";
+import type { LauncherDto, PendingCheckDto } from "../types";
 
 interface Props {
   /** Bumped by the parent when data changed elsewhere. */
@@ -17,10 +17,12 @@ export default function Approvals({ version, onOpenTask, onChanged }: Props) {
   const [items, setItems] = useState<PendingCheckDto[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<number | null>(null);
+  const [launchers, setLaunchers] = useState<LauncherDto[]>([]);
 
   const load = useCallback(async () => {
     try {
       setItems(await api.listPendingChecks());
+      setLaunchers(await api.listLaunchers());
     } catch (e) {
       setError(String(e));
     }
@@ -65,7 +67,7 @@ export default function Approvals({ version, onOpenTask, onChanged }: Props) {
             />
           ) : (
             <>
-              <CheckDetails check={check} />
+              <CheckDetails check={check} launchers={launchers} />
               {/* The hash is that of the exact check object rendered above. */}
               <button onClick={() => void act(() => api.approveCheck(check.id, check.current_hash))}>
                 Approve

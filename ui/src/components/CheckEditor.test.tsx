@@ -2,13 +2,16 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../api";
-import { mkCheck } from "../fixtures";
+import { mkCheck, mkLauncher } from "../fixtures";
 import CheckEditor from "./CheckEditor";
 
-vi.mock("../api", () => ({ setCheck: vi.fn(), runNow: vi.fn() }));
+vi.mock("../api", () => ({ setCheck: vi.fn(), runNow: vi.fn(), listLaunchers: vi.fn() }));
 const mocked = vi.mocked(api);
 
-beforeEach(() => vi.resetAllMocks());
+beforeEach(() => {
+  vi.resetAllMocks();
+  mocked.listLaunchers.mockResolvedValue([]);
+});
 
 describe("CheckEditor", () => {
   it("rejects_interval_below_60s_without_calling_server", async () => {
@@ -147,5 +150,42 @@ describe("CheckEditor", () => {
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(mocked.setCheck).toHaveBeenCalled());
     expect(mocked.setCheck.mock.calls[0][1].schedule).toEqual({ type: "once", at });
+  });
+});
+
+describe("CheckEditor hand-off", () => {
+  it("on-match hand-off mode requires choosing a launcher", async () => {
+    const user = userEvent.setup();
+    mocked.listLaunchers.mockResolvedValue([
+      mkLauncher({ id: 1, name: "claude" }),
+      mkLauncher({ id: 2, name: "off", enabled: false }),
+    ]);
+    mocked.setCheck.mockResolvedValue(mkCheck());
+    render(<CheckEditor taskId={1} check={mkCheck()} onSaved={() => {}} />);
+    await user.click(await screen.findByRole("radio", { name: /hand off to/ }));
+    const picker = await screen.findByLabelText("Hand-off launcher");
+    expect(screen.queryByRole("option", { name: "off" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("Choose a launcher to hand off to.");
+    expect(mocked.setCheck).not.toHaveBeenCalled();
+    await user.selectOptions(picker, "1");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(mocked.setCheck).toHaveBeenCalled());
+    const def = mocked.setCheck.mock.calls[0][1];
+    expect(def.notify_mode).toBe("on_match_handoff");
+    expect(def.handoff_launcher_id).toBe(1);
+  });
+
+  it("switching away from hand-off drops the launcher id", async () => {
+    const user = userEvent.setup();
+    mocked.listLaunchers.mockResolvedValue([mkLauncher({ id: 1 })]);
+    mocked.setCheck.mockResolvedValue(mkCheck());
+    const c = mkCheck({ def: { ...mkCheck().def, notify_mode: "on_match_handoff", handoff_launcher_id: 1 } });
+    render(<CheckEditor taskId={1} check={c} onSaved={() => {}} />);
+    await user.click(await screen.findByRole("radio", { name: "When conditions match" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(mocked.setCheck).toHaveBeenCalled());
+    expect(mocked.setCheck.mock.calls[0][1].handoff_launcher_id).toBeUndefined();
+    expect(mocked.setCheck.mock.calls[0][1].notify_mode).toBe("on_match");
   });
 });

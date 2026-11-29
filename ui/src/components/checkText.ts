@@ -38,4 +38,8 @@ export function describeCondition(c: Condition): string {
 }
 
 export const describeNotify = (m: CheckDef["notify_mode"]) =>
-  m === "always" ? "Notify on every run" : "Notify when conditions match";
+  m === "always"
+    ? "Notify on every run"
+    : m === "on_match"
+      ? "Notify when conditions match"
+      : "Notify when conditions match, then hand off to an agent";

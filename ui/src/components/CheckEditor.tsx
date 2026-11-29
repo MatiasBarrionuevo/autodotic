@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import * as api from "../api";
 import { fromLocalInput, toLocalInput } from "../dates";
-import type { CheckDef, CheckDto, CmpOp, Combinator, Condition, NotifyMode } from "../types";
+import type { CheckDef, CheckDto, CmpOp, Combinator, Condition, LauncherDto, NotifyMode } from "../types";
 import { OP_LABEL } from "./checkText";
 import CommandText, { hasHiddenChars } from "./hiddenChars";
 
@@ -89,9 +89,28 @@ function CheckForm({
   const [conds, setConds] = useState<Condition[]>(def.conditions);
   const [comb, setComb] = useState<Combinator>(def.combinator);
   const [notify, setNotify] = useState<NotifyMode>(def.notify_mode);
+  const [launcherId, setLauncherId] = useState<string>(
+    def.handoff_launcher_id == null ? "" : String(def.handoff_launcher_id),
+  );
+  const [launchers, setLaunchers] = useState<LauncherDto[]>([]);
   const [timeout, setTimeoutSecs] = useState(String(def.timeout_secs));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    api.listLaunchers()
+      .then((l) => live && setLaunchers(l))
+      .catch(() => live && setLaunchers([]));
+    return () => {
+      live = false;
+    };
+  }, []);
+  // Enabled launchers only; the one already stored stays listed so an edit
+  // never silently swaps it (the backend refuses it if it became unusable).
+  const choices = launchers.filter(
+    (l) => l.enabled || String(l.id) === String(def.handoff_launcher_id ?? ""),
+  );
 
   const setCond = (i: number, c: Condition) => setConds(conds.map((x, j) => (j === i ? c : x)));
 
@@ -120,6 +139,9 @@ function CheckForm({
         if (!Number.isFinite(c.value)) return "Condition values must be numbers.";
       }
     }
+    if (notify === "on_match_handoff" && launcherId === "") {
+      return "Choose a launcher to hand off to.";
+    }
     return {
       command: command.trim() === "" ? null : command,
       working_dir: dir.trim() === "" ? null : dir.trim(),
@@ -128,6 +150,7 @@ function CheckForm({
       combinator: comb,
       notify_mode: notify,
       timeout_secs: t,
+      ...(notify === "on_match_handoff" ? { handoff_launcher_id: Number(launcherId) } : {}),
     };
   }
 
@@ -268,13 +291,33 @@ function CheckForm({
           Add condition
         </button>
       </fieldset>
-      <label>
-        Notify
-        <select value={notify} onChange={(e) => setNotify(e.target.value as NotifyMode)}>
-          <option value="always">Every run</option>
-          <option value="on_match">When conditions match</option>
-        </select>
-      </label>
+      <fieldset>
+        <legend>Notify</legend>
+        <label>
+          <input type="radio" name="notify-mode" checked={notify === "always"}
+            onChange={() => setNotify("always")} />
+          Every run
+        </label>
+        <label>
+          <input type="radio" name="notify-mode" checked={notify === "on_match"}
+            onChange={() => setNotify("on_match")} />
+          When conditions match
+        </label>
+        <label>
+          <input type="radio" name="notify-mode" checked={notify === "on_match_handoff"}
+            onChange={() => setNotify("on_match_handoff")} />
+          On match → hand off to
+        </label>{" "}
+        {notify === "on_match_handoff" && (
+          <select aria-label="Hand-off launcher" value={launcherId}
+            onChange={(e) => setLauncherId(e.target.value)}>
+            <option value="">Choose a launcher…</option>
+            {choices.map((l) => (
+              <option key={l.id} value={l.id}>{l.name}{l.enabled ? "" : " (disabled)"}</option>
+            ))}
+          </select>
+        )}
+      </fieldset>
       <label>
         Timeout (seconds)
         <input value={timeout} inputMode="numeric" onChange={(e) => setTimeoutSecs(e.target.value)} />

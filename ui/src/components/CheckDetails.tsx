@@ -1,16 +1,41 @@
 import CommandText from "./hiddenChars";
 import { describeCondition, describeNotify, describeSchedule } from "./checkText";
-import type { CheckDto } from "../types";
+import type { CheckDto, LauncherDto } from "../types";
 
 /** Everything a check will do: shown wherever a human can approve it. */
-export default function CheckDetails({ check, commandTestId }: { check: CheckDto; commandTestId?: string }) {
+export default function CheckDetails({
+  check,
+  commandTestId,
+  launchers,
+}: {
+  check: CheckDto;
+  commandTestId?: string;
+  /** Needed to show what a hand-off check will launch. */
+  launchers?: LauncherDto[];
+}) {
   const { def } = check;
+  const handoffId = def.notify_mode === "on_match_handoff" ? (def.handoff_launcher_id ?? null) : null;
+  const launcher = handoffId === null ? undefined : launchers?.find((l) => l.id === handoffId);
   return (
     <>
       {def.command === null ? (
         <p className="muted">No command (reminder only)</p>
       ) : (
         <CommandText text={def.command} testId={commandTestId ?? "check-command"} />
+      )}
+      {def.notify_mode === "on_match_handoff" && (
+        <>
+          {launcher ? (
+            <>
+              <p>On match: hand off to {launcher.name}{launcher.enabled ? "" : " (disabled)"}</p>
+              <CommandText text={launcher.command} testId="handoff-launcher-command" />
+            </>
+          ) : (
+            <p className="warning">
+              On match: hand off to launcher #{handoffId ?? "?"} (not found)
+            </p>
+          )}
+        </>
       )}
       <dl>
         <dt>Working directory</dt>
