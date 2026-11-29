@@ -265,3 +265,33 @@ fn agents_cannot_delete_and_list_filters() {
     };
     assert_eq!(svc.list_tasks(&agent("a"), f).unwrap().len(), 1);
 }
+
+#[test]
+fn tightening_policy_while_holding_the_claim_releases_it() {
+    let (svc, _clock) = setup();
+    let id = svc
+        .create_task(
+            &Actor::Human,
+            NewTask {
+                agent_policy: Some(AgentPolicy::AgentOk),
+                ..nt("Fix flaky test")
+            },
+        )
+        .unwrap()
+        .id;
+    let a = Actor::Agent("cc".into());
+    svc.claim_task(&a, id).unwrap();
+    let t = svc
+        .update_task(
+            &a,
+            id,
+            TaskPatch {
+                agent_policy: Some(AgentPolicy::HumanOnly),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(t.agent_policy, AgentPolicy::HumanOnly);
+    assert_eq!(t.claim, None);
+    assert_eq!(t.status, Status::Open);
+}

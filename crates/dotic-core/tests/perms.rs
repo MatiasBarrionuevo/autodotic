@@ -298,3 +298,22 @@ fn no_task_is_valid_only_for_read_and_manage_tokens() {
         );
     }
 }
+
+#[test]
+fn system_actor_is_never_authorized() {
+    let t = human_only();
+    for a in [
+        Action::Read,
+        Action::Comment,
+        Action::Delete,
+        Action::ApproveCheck,
+    ] {
+        assert!(
+            matches!(
+                authorize(&Actor::System, Some(&t), &a, now()),
+                Err(Error::Forbidden(_))
+            ),
+            "{a:?}"
+        );
+    }
+}

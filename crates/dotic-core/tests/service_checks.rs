@@ -689,3 +689,27 @@ fn list_tasks_with_checks_flags_tasks_that_have_a_check() {
     got.sort();
     assert_eq!(got, vec![(plain, false), (approved, true), (pending, true)]);
 }
+
+#[test]
+fn human_edit_keeps_original_proposer() {
+    let env = setup();
+    let t = task(&env, AgentPolicy::HumanOnly);
+    let c = env
+        .svc
+        .set_check(&agent("claude-code"), t, def(Some("echo a")))
+        .unwrap();
+    assert_eq!(c.proposed_by, agent("claude-code"));
+    let edited = env
+        .svc
+        .set_check(&Actor::Human, t, def(Some("echo b")))
+        .unwrap();
+    assert_eq!(edited.proposed_by, agent("claude-code"));
+    assert_eq!(edited.approval, ApprovalState::Approved);
+    // A brand-new check created by a human is proposed by the human.
+    let t2 = task(&env, AgentPolicy::HumanOnly);
+    let own = env
+        .svc
+        .set_check(&Actor::Human, t2, def(Some("echo c")))
+        .unwrap();
+    assert_eq!(own.proposed_by, Actor::Human);
+}

@@ -68,6 +68,12 @@ pub fn revoke_token(store: &Store, id: i64) -> Result<()> {
     store.set_token_revoked(id)
 }
 
+/// Removes a revoked token for good, freeing its name. History entries keep the
+/// agent's name as text, so they are unaffected.
+pub fn delete_token(store: &Store, id: i64) -> Result<()> {
+    store.delete_revoked_token(id)
+}
+
 pub fn list_tokens(store: &Store) -> Result<Vec<AgentToken>> {
     store.all_tokens()
 }

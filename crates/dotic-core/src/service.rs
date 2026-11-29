@@ -175,7 +175,7 @@ impl Service {
         }
         let policy = match actor {
             Actor::Human => input.agent_policy.unwrap_or(AgentPolicy::HumanOnly),
-            Actor::Agent(_) => AgentPolicy::HumanOnly,
+            Actor::Agent(_) | Actor::System => AgentPolicy::HumanOnly,
         };
         let now = self.clock.now();
         self.store.tx(|tx| {
@@ -298,7 +298,14 @@ impl Service {
                     t.claim = None;
                 }
             }
-            if holds {
+            // A human-only task can't stay claimed by an agent: no agent could
+            // release or complete it, so it would be stuck until the lease ran out.
+            if t.agent_policy == AgentPolicy::HumanOnly && t.claim.is_some() {
+                t.claim = None;
+                if t.status == Status::InProgress {
+                    t.status = Status::Open;
+                }
+            } else if holds {
                 renew(&mut t, now);
             }
             t.updated_at = now;
@@ -467,7 +474,11 @@ impl Service {
                 approval,
                 approved_hash,
                 approved_at,
-                proposed_by: actor.clone(),
+                // A human edit approves the check but keeps who proposed it.
+                proposed_by: match (&existing, trusted) {
+                    (Some(e), true) => e.proposed_by.clone(),
+                    _ => actor.clone(),
+                },
                 paused: matches!(task.status, Status::Done | Status::Cancelled),
                 last_match: None,
             };
@@ -741,9 +752,33 @@ impl Service {
         })
     }
 
+    /// Tasks that just became due (each due date is returned once).
+    pub fn take_due_notifications(&self) -> Result<Vec<Task>> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let tasks = db::take_due_unnotified(tx, &now)?;
+            // Like reminders, the alert goes in the task's history, by the app.
+            for t in &tasks {
+                log(tx, &Actor::System, t.id, "due_notified", None, None, now)?;
+            }
+            Ok(tasks)
+        })
+    }
+
+    /// Agent proposals waiting for approval that haven't been announced yet,
+    /// with their task (each pending definition is returned once).
+    pub fn take_approval_notifications(&self) -> Result<Vec<(Task, Check)>> {
+        self.store.tx(|tx| {
+            cdb::take_pending_unnotified(tx)?
+                .into_iter()
+                .map(|c| Ok((load(tx, c.task_id)?, c)))
+                .collect()
+        })
+    }
+
     /// Clears a due reminder and returns the task, or `None` if it is no
-    /// longer due. The activity entry uses `Actor::Human`: the scheduler acts
-    /// as the system on the human's behalf.
+    /// longer due. The activity entry is logged
+    /// as `Actor::System` (the app itself, not the user).
     pub fn fire_reminder(&self, task_id: i64) -> Result<Option<Task>> {
         let now = self.clock.now();
         self.store.tx(|tx| {
@@ -760,7 +795,7 @@ impl Service {
             db::update_task(tx, &t)?;
             log(
                 tx,
-                &Actor::Human,
+                &Actor::System,
                 task_id,
                 "reminder_fired",
                 Some(&before),

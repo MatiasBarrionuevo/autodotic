@@ -58,6 +58,7 @@ pub fn authorize(
     let name = match actor {
         Actor::Human => return Ok(()),
         Actor::Agent(name) => name,
+        Actor::System => return forbidden("the system actor cannot perform actions"),
     };
 
     match action {

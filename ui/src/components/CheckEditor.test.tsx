@@ -137,4 +137,15 @@ describe("CheckEditor", () => {
     expect(screen.getByText(/changed since you opened it/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   });
+
+  it("saving_without_touching_the_one_off_time_keeps_its_seconds", async () => {
+    const user = userEvent.setup();
+    const at = "2026-11-29T19:13:44.000Z";
+    const check = mkCheck({ def: { ...mkCheck().def, schedule: { type: "once", at } } });
+    mocked.setCheck.mockResolvedValue(check);
+    render(<CheckEditor taskId={1} check={check} onSaved={() => {}} />);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(mocked.setCheck).toHaveBeenCalled());
+    expect(mocked.setCheck.mock.calls[0][1].schedule).toEqual({ type: "once", at });
+  });
 });

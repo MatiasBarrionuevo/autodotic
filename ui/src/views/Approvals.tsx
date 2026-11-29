@@ -2,8 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import * as api from "../api";
 import { actorName } from "../components/ActivityList";
 import CheckEditor from "../components/CheckEditor";
-import CommandText from "../components/hiddenChars";
-import { describeCondition, describeNotify, describeSchedule } from "../components/checkText";
+import CheckDetails from "../components/CheckDetails";
 import type { PendingCheckDto } from "../types";
 
 interface Props {
@@ -66,31 +65,7 @@ export default function Approvals({ version, onOpenTask, onChanged }: Props) {
             />
           ) : (
             <>
-              {check.def.command === null ? (
-                <p className="muted">No command (reminder only)</p>
-              ) : (
-                <CommandText text={check.def.command} testId="check-command" />
-              )}
-              <dl>
-                <dt>Working directory</dt>
-                <dd>{check.def.working_dir ?? <em>default</em>}</dd>
-                <dt>Schedule</dt>
-                <dd>{describeSchedule(check.def.schedule)}</dd>
-                <dt>Conditions ({check.def.combinator === "all" ? "all must match" : "any may match"})</dt>
-                <dd>
-                  {check.def.conditions.length === 0 ? (
-                    <em>none</em>
-                  ) : (
-                    <ul>
-                      {check.def.conditions.map((c, i) => <li key={i}>{describeCondition(c)}</li>)}
-                    </ul>
-                  )}
-                </dd>
-                <dt>Notifications</dt>
-                <dd>{describeNotify(check.def.notify_mode)}</dd>
-                <dt>Timeout</dt>
-                <dd>{check.def.timeout_secs} s</dd>
-              </dl>
+              <CheckDetails check={check} />
               {/* The hash is that of the exact check object rendered above. */}
               <button onClick={() => void act(() => api.approveCheck(check.id, check.current_hash))}>
                 Approve

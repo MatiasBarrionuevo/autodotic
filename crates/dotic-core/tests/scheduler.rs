@@ -133,7 +133,9 @@ async fn pending_check_never_runs() {
     assert_eq!(c.approval, ApprovalState::Pending);
     env.clock.advance(Duration::hours(1));
     let r = tick(&env).await;
-    assert_eq!((r.runs, r.notifications), (0, 0));
+    // Only the "approval needed" notice; nothing ran.
+    assert_eq!((r.runs, r.notifications), (0, 1));
+    assert!(env.notes.all()[0].title.starts_with("Approval needed"));
     assert_eq!(env.runner.calls(), 0);
 }
 
@@ -249,11 +251,12 @@ async fn agent_reminder_runs_only_after_approval_and_never_when_rejected() {
         .unwrap();
     assert_eq!(c.approval, ApprovalState::Pending);
     let r = step(&env).await;
-    assert_eq!((r.runs, r.notifications), (0, 0), "pending never runs");
+    // The only notification is the approval notice, never "⏰ reminder".
+    assert_eq!((r.runs, r.notifications), (0, 1), "pending never runs");
     env.svc.reject_check(&Actor::Human, c.id).unwrap();
     let r = step(&env).await;
     assert_eq!((r.runs, r.notifications), (0, 0), "rejected never runs");
-    assert!(env.notes.all().is_empty());
+    assert!(env.notes.all().iter().all(|n| n.body != "⏰ reminder"));
 }
 
 #[tokio::test]
@@ -274,7 +277,12 @@ async fn due_reminder_notifies_once() {
     );
     let task = env.svc.get_task(&Actor::Human, t.id).unwrap();
     assert_eq!(task.task.remind_at, None);
-    assert!(task.activity.iter().any(|a| a.action == "reminder_fired"));
+    let fired = task
+        .activity
+        .iter()
+        .find(|a| a.action == "reminder_fired")
+        .expect("reminder_fired logged");
+    assert_eq!(fired.actor, Actor::System);
     assert_eq!(tick(&env).await.notifications, 0);
 }
 
@@ -485,4 +493,149 @@ async fn running_check_is_not_started_again() {
     assert_eq!(env.sched.run_check(c).await.unwrap(), None);
     assert_eq!(env.runner.calls(), 1);
     first.finish().await;
+}
+
+// ---- due-date and approval notifications ----
+
+fn notes_of(env: &Env) -> Vec<(String, String)> {
+    env.notes
+        .all()
+        .into_iter()
+        .map(|n| (n.title, n.body))
+        .collect()
+}
+
+#[tokio::test]
+async fn due_task_notifies_once_when_due_passes() {
+    let env = setup(&[]);
+    let mut n = nt("Pay rent");
+    n.due_at = Some(env.clock.now() + Duration::minutes(30));
+    let t = env.svc.create_task(&Actor::Human, n).unwrap();
+    assert_eq!(tick(&env).await.notifications, 0);
+    env.clock.advance(Duration::minutes(31));
+    assert_eq!(tick(&env).await.notifications, 1);
+    assert_eq!(
+        notes_of(&env),
+        vec![("Pay rent".to_string(), "📅 due".to_string())]
+    );
+    assert_eq!(env.notes.all()[0].task_id, t.id);
+    // The alert is recorded in the task's history, by the app itself.
+    let hist = env.svc.get_task(&Actor::Human, t.id).unwrap().activity;
+    let entry = hist
+        .iter()
+        .find(|a| a.action == "due_notified")
+        .expect("due_notified logged");
+    assert_eq!(entry.actor, Actor::System);
+    // Not again on later ticks.
+    env.clock.advance(Duration::minutes(5));
+    assert_eq!(tick(&env).await.notifications, 0);
+}
+
+#[tokio::test]
+async fn changing_the_due_date_notifies_again_for_the_new_date() {
+    let env = setup(&[]);
+    let mut n = nt("Report");
+    n.due_at = Some(env.clock.now() - Duration::minutes(1));
+    let t = env.svc.create_task(&Actor::Human, n).unwrap();
+    assert_eq!(tick(&env).await.notifications, 1);
+    let new_due = env.clock.now() + Duration::hours(1);
+    env.svc
+        .update_task(
+            &Actor::Human,
+            t.id,
+            TaskPatch {
+                due_at: Some(Some(new_due)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(tick(&env).await.notifications, 0);
+    env.clock.advance(Duration::hours(1) + Duration::seconds(1));
+    assert_eq!(tick(&env).await.notifications, 1);
+}
+
+#[tokio::test]
+async fn finished_tasks_do_not_notify_when_due() {
+    let env = setup(&[]);
+    let mut n = nt("Old");
+    n.due_at = Some(env.clock.now() - Duration::minutes(1));
+    let t = env.svc.create_task(&Actor::Human, n).unwrap();
+    env.svc
+        .update_task(
+            &Actor::Human,
+            t.id,
+            TaskPatch {
+                status: Some(Status::Done),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(tick(&env).await.notifications, 0);
+}
+
+#[tokio::test]
+async fn many_due_tasks_at_once_send_one_summary() {
+    let env = setup(&[]);
+    for i in 0..5 {
+        let mut n = nt(&format!("Task {i}"));
+        n.due_at = Some(env.clock.now() - Duration::hours(2));
+        env.svc.create_task(&Actor::Human, n).unwrap();
+    }
+    assert_eq!(tick(&env).await.notifications, 1);
+    assert_eq!(
+        notes_of(&env),
+        vec![("AuTo-DoTic".to_string(), "📅 5 tasks are due".to_string())]
+    );
+    assert_eq!(tick(&env).await.notifications, 0);
+}
+
+#[tokio::test]
+async fn agent_proposal_notifies_that_approval_is_needed() {
+    let env = setup(&[]);
+    let t = env.svc.create_task(&Actor::Human, nt("Disk")).unwrap();
+    let agent = Actor::Agent("claude-code".into());
+    let mut d = def(NotifyMode::OnMatch, vec![]);
+    d.command = Some("df -h /".into());
+    env.svc.set_check(&agent, t.id, d.clone()).unwrap();
+    assert_eq!(tick(&env).await.notifications, 1);
+    assert_eq!(
+        notes_of(&env),
+        vec![(
+            "Approval needed: Disk".to_string(),
+            "claude-code proposed: df -h /".to_string()
+        )]
+    );
+    assert_eq!(env.notes.all()[0].task_id, t.id);
+    // Same pending definition: no repeat.
+    assert_eq!(tick(&env).await.notifications, 0);
+    // A changed proposal notifies again.
+    d.command = Some("df -h /home".into());
+    env.svc.set_check(&agent, t.id, d).unwrap();
+    assert_eq!(tick(&env).await.notifications, 1);
+}
+
+#[tokio::test]
+async fn human_checks_and_reminder_proposals_are_described() {
+    let env = setup(&[]);
+    // Human-set checks are approved immediately: no approval notification.
+    mk_check(&env, def(NotifyMode::OnMatch, vec![]));
+    let t = env.svc.create_task(&Actor::Human, nt("Stretch")).unwrap();
+    let mut d = def(NotifyMode::Always, vec![]);
+    d.command = None;
+    d.schedule = Schedule::Interval { every_secs: 3600 };
+    env.svc
+        .set_check(&Actor::Agent("cursor".into()), t.id, d)
+        .unwrap();
+    tick(&env).await;
+    let approvals: Vec<_> = notes_of(&env)
+        .into_iter()
+        .filter(|(title, _)| title.starts_with("Approval needed"))
+        .collect();
+    assert_eq!(
+        approvals,
+        vec![(
+            "Approval needed: Stretch".to_string(),
+            "cursor proposed: a reminder (no command)".to_string()
+        )]
+    );
 }

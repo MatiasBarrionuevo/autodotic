@@ -1,4 +1,11 @@
 packages:
   - ui
-onlyBuiltDependencies:
-  - esbuild
+allowBuilds:
+  esbuild: true
+# TEMPORARY (remove after 2026-11-29 16:40 UTC): these were published <24h before
+# the lockfile was made, which trips pnpm's minimumReleaseAge check.
+minimumReleaseAgeExclude:
+  - '@tauri-apps/*'
+  - caniuse-lite
+  - tldts
+  - tldts-core

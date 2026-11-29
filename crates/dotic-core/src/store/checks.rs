@@ -176,3 +176,26 @@ pub fn max_run_id(tx: &Transaction) -> Result<i64> {
     let max = tx.query_row(sql, [], |r| r.get(0))?;
     Ok(max)
 }
+
+/// Pending checks not yet announced for their current definition. Records the
+/// announced hash in the same transaction so each proposal notifies once.
+pub fn take_pending_unnotified(tx: &Transaction) -> Result<Vec<Check>> {
+    let pending = list_pending(tx)?;
+    let mut out = Vec::new();
+    for c in pending {
+        let hash = c.current_hash();
+        let announced: Option<String> = tx.query_row(
+            "SELECT pending_notified_hash FROM checks WHERE id = ?1",
+            [c.id],
+            |r| r.get(0),
+        )?;
+        if announced.as_deref() != Some(hash.as_str()) {
+            tx.execute(
+                "UPDATE checks SET pending_notified_hash = ?1 WHERE id = ?2",
+                rusqlite::params![hash, c.id],
+            )?;
+            out.push(c);
+        }
+    }
+    Ok(out)
+}

@@ -14,6 +14,7 @@ fn migrations() -> Migrations<'static> {
         M::up(include_str!("../../migrations/001_init.sql")),
         M::up(include_str!("../../migrations/002_tokens.sql")),
         M::up(include_str!("../../migrations/003_checks.sql")),
+        M::up(include_str!("../../migrations/004_notified.sql")),
     ])
 }
 

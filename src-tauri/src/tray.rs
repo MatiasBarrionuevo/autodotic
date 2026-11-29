@@ -47,7 +47,24 @@ struct TrayItems {
     approve: MenuItem<Wry>,
 }
 
+/// macOS: while the window is open the app behaves like a normal app (Dock
+/// icon, Cmd+Tab); when it is hidden it goes back to menu-bar only.
+pub fn set_dock_visible(app: &AppHandle, visible: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        let policy = if visible {
+            tauri::ActivationPolicy::Regular
+        } else {
+            tauri::ActivationPolicy::Accessory
+        };
+        let _ = app.set_activation_policy(policy);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, visible);
+}
+
 pub fn show_main_window(app: &AppHandle) {
+    set_dock_visible(app, true);
     if let Some(w) = app.get_webview_window(MAIN_WINDOW) {
         let _ = w.unminimize();
         let _ = w.show();

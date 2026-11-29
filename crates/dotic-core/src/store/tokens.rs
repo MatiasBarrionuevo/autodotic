@@ -96,6 +96,27 @@ impl Store {
         })
     }
 
+    /// Deletes a token row, but only once it has been revoked.
+    pub(crate) fn delete_revoked_token(&self, id: i64) -> Result<()> {
+        self.tx(|tx| {
+            let revoked: Option<bool> = tx
+                .query_row(
+                    "SELECT revoked FROM agent_tokens WHERE id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match revoked {
+                None => Err(Error::NotFound),
+                Some(false) => Err(Error::Invalid("revoke the token before deleting it".into())),
+                Some(true) => {
+                    tx.execute("DELETE FROM agent_tokens WHERE id = ?1", [id])?;
+                    Ok(())
+                }
+            }
+        })
+    }
+
     pub(crate) fn all_tokens(&self) -> Result<Vec<AgentToken>> {
         let conn = self.lock();
         let mut stmt = conn.prepare(&format!(

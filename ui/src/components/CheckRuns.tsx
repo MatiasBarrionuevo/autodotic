@@ -6,6 +6,7 @@ import type { CheckRun } from "../types";
 export default function CheckRuns({ checkId, version }: { checkId: number; version: number }) {
   const [runs, setRuns] = useState<CheckRun[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [manual, setManual] = useState(0);
 
   useEffect(() => {
     let live = true;
@@ -16,11 +17,14 @@ export default function CheckRuns({ checkId, version }: { checkId: number; versi
     return () => {
       live = false;
     };
-  }, [checkId, version]);
+  }, [checkId, version, manual]);
 
   return (
     <div className="check-runs">
-      <h4>Recent runs</h4>
+      <h4>
+        Recent runs{" "}
+        <button className="link" onClick={() => setManual((n) => n + 1)}>Refresh runs</button>
+      </h4>
       {error && <p className="error">{error}</p>}
       {runs && runs.length === 0 && <p className="muted">No runs yet.</p>}
       <ul>

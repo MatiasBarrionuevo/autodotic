@@ -2,8 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "../api";
 import ActivityList, { actorName } from "../components/ActivityList";
 import CheckEditor, { chipLabel } from "../components/CheckEditor";
+import CheckDetails from "../components/CheckDetails";
+import ConfirmButton from "../components/ConfirmButton";
 import CheckRuns from "../components/CheckRuns";
-import CommandText from "../components/hiddenChars";
 import OriginBadge from "../components/OriginBadge";
 import PolicyBadge from "../components/PolicyBadge";
 import { formatDateTime, fromLocalInput, toLocalInput } from "../dates";
@@ -24,6 +25,8 @@ export default function TaskDetail({ taskId, version, onDeleted }: Props) {
   const [detail, setDetail] = useState<TaskDetailDto | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editingCheck, setEditingCheck] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [runsVersion, setRunsVersion] = useState(0);
 
   // Only the most recent load may touch state, so a slow response for a
   // previously selected task can't render under the current selection.
@@ -54,7 +57,6 @@ export default function TaskDetail({ taskId, version, onDeleted }: Props) {
   }
 
   async function deleteTask() {
-    if (!window.confirm("Delete this task? This cannot be undone.")) return;
     try {
       await api.deleteTask(taskId);
       onDeleted?.();
@@ -63,8 +65,31 @@ export default function TaskDetail({ taskId, version, onDeleted }: Props) {
     }
   }
 
+  async function checkAction(fn: () => Promise<unknown>) {
+    try {
+      await fn();
+      setError(null);
+      await load();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function runNow(checkId: number) {
+    setRunning(true);
+    try {
+      await api.runNow(checkId);
+      setError(null);
+      setRunsVersion((v) => v + 1);
+      await load();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setRunning(false);
+    }
+  }
+
   async function removeCheck(checkId: number) {
-    if (!window.confirm("Remove this check and its run history?")) return;
     try {
       await api.deleteCheck(checkId);
       await load();
@@ -96,7 +121,13 @@ export default function TaskDetail({ taskId, version, onDeleted }: Props) {
         ) : (
           <button onClick={() => void save({ status: "cancelled" })}>Cancel task</button>
         )}
-        <button className="danger" onClick={() => void deleteTask()}>Delete task</button>
+        <ConfirmButton
+          className="danger"
+          label="Delete task"
+          question="Delete this task? This cannot be undone."
+          confirmLabel="Yes, delete"
+          onConfirm={deleteTask}
+        />
       </div>
       <label>
         Notes
@@ -136,20 +167,40 @@ export default function TaskDetail({ taskId, version, onDeleted }: Props) {
                 <span className={`chip ${check.paused ? "paused" : check.approval}`}>{chipLabel(check)}</span>{" "}
                 {check.def.command === null && "Reminder only"}
               </p>
-              {check.def.command !== null && (
-                <CommandText text={check.def.command} testId="check-summary-command" />
-              )}
+              <CheckDetails check={check} commandTestId="check-summary-command" />
+              <div className="actions">
+                {check.approval !== "approved" && (
+                  // The hash is that of the exact check rendered above.
+                  <button onClick={() => void checkAction(() => api.approveCheck(check.id, check.current_hash))}>
+                    Approve
+                  </button>
+                )}
+                {check.approval === "pending" && (
+                  <button onClick={() => void checkAction(() => api.rejectCheck(check.id))}>Reject</button>
+                )}
+                {check.approval === "approved" && !check.paused && (
+                  <button disabled={running} onClick={() => void runNow(check.id)}>
+                    {running ? "Running…" : "Run now"}
+                  </button>
+                )}
+              </div>
             </>
           )}
           <div className="actions">
             <button onClick={() => setEditingCheck(true)}>{check ? "Edit check" : "Add check"}</button>
             {check && (
-              <button className="danger" onClick={() => void removeCheck(check.id)}>Remove check</button>
+              <ConfirmButton
+                className="danger"
+                label="Remove check"
+                question="Remove this check and its run history?"
+                confirmLabel="Yes, remove"
+                onConfirm={() => removeCheck(check.id)}
+              />
             )}
           </div>
         </>
       )}
-      {check && <CheckRuns checkId={check.id} version={version} />}
+      {check && <CheckRuns checkId={check.id} version={version + runsVersion} />}
       <h3>Comments</h3>
       <ul className="comments">
         {comments.map((c) => (
@@ -176,25 +227,49 @@ function TextField({ label, value, onCommit }: { label: string; value: string; o
   );
 }
 
+/**
+ * Date fields save explicitly (Save button or Enter) and read the input itself
+ * at that moment. WebKit, which the macOS app runs on, doesn't reliably report
+ * edits to date fields as input/change/blur events, so nothing here depends on
+ * them: the input is uncontrolled and Save is always visible.
+ */
 function DateField({ label, iso, onCommit }: { label: string; iso: string | null; onCommit: (v: string | null) => void }) {
+  const ref = useRef<HTMLInputElement>(null);
+  const [hint, setHint] = useState<string | null>(null);
+  const save = () => {
+    const el = ref.current;
+    if (!el) return;
+    if (el.validity?.badInput) {
+      setHint("Enter both a date and a time.");
+      return;
+    }
+    setHint(null);
+    // Same minute-precision rendering as the stored value: unchanged → no write.
+    if (el.value === toLocalInput(iso)) return;
+    onCommit(fromLocalInput(el.value));
+  };
   return (
-    <label>
-      {label}
-      <input
-        type="datetime-local"
-        defaultValue={toLocalInput(iso)}
-        onBlur={(e) => {
-          // The input has minute precision; compare against the same
-          // rendering of the stored value so a bare focus+blur never rewrites
-          // a timestamp that has seconds. A half-typed date reads as "" with
-          // badInput set: ignore it rather than clearing the stored date. A
-          // fully emptied, valid field is an explicit clear.
-          if (e.target.validity?.badInput) return;
-          if (e.target.value === toLocalInput(iso)) return;
-          onCommit(fromLocalInput(e.target.value));
-        }}
-      />
-    </label>
+    <div className="date-field">
+      <label>
+        {label}
+        <input
+          ref={ref}
+          type="datetime-local"
+          defaultValue={toLocalInput(iso)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              save();
+            }
+          }}
+        />
+      </label>
+      <button aria-label={`Save ${label}`} onClick={save}>Save</button>
+      {iso && (
+        <button aria-label={`Clear ${label}`} onClick={() => onCommit(null)}>Clear</button>
+      )}
+      {hint && <span className="error">{hint}</span>}
+    </div>
   );
 }
 

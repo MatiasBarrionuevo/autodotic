@@ -54,6 +54,26 @@ Settings). Every request needs the bearer token, and requests with an unexpected
 - Agents see a check's full output only on agent-ok tasks.
 - Every change is written to an append-only activity log with who did it.
 
+## Notifications
+
+You get a notification when:
+- a task's **due time** passes (once per due date) or its **reminder** time arrives;
+- an agent **proposes a check** that needs your approval (or changes one, sending it back to pending);
+- a check runs (every run in "always" mode; when the condition starts and stops matching in "on match" mode).
+
+If more than 3 of one kind arrive at once you get a single summary. Clicking a
+notification opens the task.
+
+- **In `pnpm tauri dev`, notifications are sent as Terminal** (`com.apple.Terminal`); the
+  notification plugin does this on purpose because a dev build isn't an installed app. If
+  nothing appears, open System Settings → Notifications → Terminal and allow notifications.
+  This applies even if you run the command from iTerm, VS Code or Warp. Also check that a
+  Focus mode isn't on.
+- **The built app notifies as itself.** Run `pnpm tauri build`, then open
+  `target/release/bundle/macos/AuTo-DoTic.app`. macOS asks for permission the first time
+  it notifies.
+- Settings → **Send test notification** sends one right away.
+
 ## Where data lives
 
 The app data directory (macOS: `~/Library/Application Support/com.matias.autodotic/`):

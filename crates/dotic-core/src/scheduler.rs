@@ -4,7 +4,7 @@
 //! expiry or other checks.
 
 use crate::checks::runner::run_command;
-use crate::checks::{evaluate, RunOutput};
+use crate::checks::{evaluate, Check, RunOutput};
 use crate::notify::{Notification, Notifier};
 use crate::service::Service;
 use crate::Result;
@@ -14,6 +14,25 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::task::JoinHandle;
+
+/// Above this many notifications of one kind in a tick, send one summary.
+pub const MAX_INDIVIDUAL_NOTIFICATIONS: usize = 3;
+
+/// Short, single-line description of what a check runs, for notifications.
+fn describe_command(check: &Check) -> String {
+    match &check.def.command {
+        None => "a reminder (no command)".into(),
+        Some(cmd) => {
+            let line = cmd.lines().next().unwrap_or("").trim();
+            let short: String = line.chars().take(80).collect();
+            if short.len() < cmd.trim().len() {
+                format!("{short}…")
+            } else {
+                short
+            }
+        }
+    }
+}
 
 pub use crate::checks::{alert_decision, AlertDecision};
 
@@ -234,6 +253,40 @@ impl Scheduler {
                 Err(e) => eprintln!("scheduler: reminder {id} failed: {e}"),
             }
         }
+        match self.service.take_due_notifications() {
+            Ok(tasks) => {
+                let notes = tasks
+                    .into_iter()
+                    .map(|t| Notification {
+                        title: t.title,
+                        body: "📅 due".into(),
+                        task_id: t.id,
+                    })
+                    .collect();
+                report.notifications +=
+                    self.notify_batch(notes, |n| format!("📅 {n} tasks are due"));
+            }
+            Err(e) => eprintln!("scheduler: due notifications failed: {e}"),
+        }
+        match self.service.take_approval_notifications() {
+            Ok(items) => {
+                let notes = items
+                    .into_iter()
+                    .map(|(task, check)| Notification {
+                        title: format!("Approval needed: {}", task.title),
+                        body: format!(
+                            "{} proposed: {}",
+                            check.proposed_by,
+                            describe_command(&check)
+                        ),
+                        task_id: task.id,
+                    })
+                    .collect();
+                report.notifications +=
+                    self.notify_batch(notes, |n| format!("🔔 {n} checks need your approval"));
+            }
+            Err(e) => eprintln!("scheduler: approval notifications failed: {e}"),
+        }
         let checks = self
             .service
             .due_checks()?
@@ -251,6 +304,24 @@ impl Scheduler {
             })
             .collect();
         Ok(Tick { report, checks })
+    }
+
+    /// Sends each notification, or one summary when more than
+    /// [`MAX_INDIVIDUAL_NOTIFICATIONS`] arrive at once. Returns how many were sent.
+    fn notify_batch(&self, notes: Vec<Notification>, summary: impl Fn(usize) -> String) -> usize {
+        if notes.len() > MAX_INDIVIDUAL_NOTIFICATIONS {
+            self.notifier.notify(Notification {
+                title: "AuTo-DoTic".into(),
+                body: summary(notes.len()),
+                task_id: notes[0].task_id,
+            });
+            return 1;
+        }
+        let sent = notes.len();
+        for n in notes {
+            self.notifier.notify(n);
+        }
+        sent
     }
 
     /// Runs one check if it is still due and runnable right now, re-read from

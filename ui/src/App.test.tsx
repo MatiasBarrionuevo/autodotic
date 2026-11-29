@@ -16,6 +16,8 @@ vi.mock("./api", () => ({
   deleteCheck: vi.fn(),
   setCheck: vi.fn(),
   runNow: vi.fn(),
+  approveCheck: vi.fn(),
+  rejectCheck: vi.fn(),
   addComment: vi.fn(),
   listPendingChecks: vi.fn(),
   getSettings: vi.fn(),
@@ -60,6 +62,8 @@ const listeners: { dataChanged?: () => void } = {};
 beforeEach(() => {
   vi.resetAllMocks();
   vi.restoreAllMocks();
+  // Like Tauri's macOS webview: confirm() never shows and answers "Cancel".
+  vi.spyOn(window, "confirm").mockReturnValue(false);
   vi.useFakeTimers({ toFake: ["Date"], now: NOW });
   listeners.dataChanged = undefined;
   mocked.listTasks.mockResolvedValue([]);
@@ -151,7 +155,7 @@ describe("tasks UI", () => {
 });
 
 describe("TaskDetail", () => {
-  it("date_field_blur_without_change_does_not_update", async () => {
+  it("date_field_without_change_offers_no_save_and_never_updates", async () => {
     const user = userEvent.setup();
     const t = task({ id: 9, title: "Precise", due_at: "2026-12-01T10:15:42.123Z" });
     mocked.getTask.mockResolvedValue(detail(t));
@@ -183,13 +187,14 @@ describe("TaskDetail actions", () => {
     mocked.listTasks.mockResolvedValue([t]);
     mocked.getTask.mockResolvedValue(detail(t));
     mocked.deleteTask.mockResolvedValue();
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     render(<App />);
     await user.click(await screen.findByText("Old idea"));
     const pane = await screen.findByRole("region", { name: "Task detail" });
     mocked.listTasks.mockResolvedValue([]);
     await user.click(within(pane).getByRole("button", { name: "Delete task" }));
-    expect(confirm).toHaveBeenCalled();
+    expect(mocked.deleteTask).not.toHaveBeenCalled();
+    expect(within(pane).getByText("Delete this task? This cannot be undone.")).toBeInTheDocument();
+    await user.click(within(pane).getByRole("button", { name: "Yes, delete" }));
     await waitFor(() => expect(mocked.deleteTask).toHaveBeenCalledWith(3));
     await waitFor(() =>
       expect(screen.queryByRole("region", { name: "Task detail" })).not.toBeInTheDocument(),
@@ -199,10 +204,11 @@ describe("TaskDetail actions", () => {
   it("delete_is_skipped_when_not_confirmed", async () => {
     const user = userEvent.setup();
     mocked.getTask.mockResolvedValue(detail(task({ id: 3, title: "x" })));
-    vi.spyOn(window, "confirm").mockReturnValue(false);
     render(<TaskDetail taskId={3} version={0} />);
     await user.click(await screen.findByRole("button", { name: "Delete task" }));
+    await user.click(screen.getByRole("button", { name: "Keep" }));
     expect(mocked.deleteTask).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Delete task" })).toBeInTheDocument();
   });
 
   it("cancel_button_sets_status_cancelled", async () => {
@@ -250,18 +256,18 @@ describe("TaskDetail actions", () => {
     const t = task({ id: 5, title: "Watch disk" });
     mocked.getTask.mockResolvedValue(detail(t, mkCheck({ id: 70, task_id: 5 })));
     mocked.deleteCheck.mockResolvedValue();
-    vi.spyOn(window, "confirm").mockReturnValue(true);
     render(<TaskDetail taskId={5} version={0} />);
     await user.click(await screen.findByRole("button", { name: "Remove check" }));
+    await user.click(screen.getByRole("button", { name: "Yes, remove" }));
     await waitFor(() => expect(mocked.deleteCheck).toHaveBeenCalledWith(70));
   });
 
   it("remove_check_is_skipped_when_not_confirmed", async () => {
     const user = userEvent.setup();
     mocked.getTask.mockResolvedValue(detail(task({ id: 5, title: "x" }), mkCheck()));
-    vi.spyOn(window, "confirm").mockReturnValue(false);
     render(<TaskDetail taskId={5} version={0} />);
     await user.click(await screen.findByRole("button", { name: "Remove check" }));
+    await user.click(screen.getByRole("button", { name: "Keep" }));
     expect(mocked.deleteCheck).not.toHaveBeenCalled();
   });
 
@@ -315,27 +321,74 @@ describe("TaskDetail actions", () => {
 });
 
 describe("DateField", () => {
-  it("partial_date_entry_does_not_clear_due_date", async () => {
-    const t = task({ id: 9, title: "x", due_at: "2026-12-01T10:15:00.000Z" });
+  // These tests set the input's value directly, without firing input/change
+  // events: WebKit (the macOS app) doesn't reliably report date edits as
+  // events, so Save must read the field itself when clicked.
+  const setRaw = (el: HTMLElement, value: string, badInput = false) => {
+    (el as HTMLInputElement).value = value;
+    Object.defineProperty(el, "validity", { value: { badInput }, configurable: true });
+  };
+
+  it("save_is_always_visible_and_reads_the_field_when_clicked", async () => {
+    const user = userEvent.setup();
+    const t = task({ id: 9, title: "x" });
     mocked.getTask.mockResolvedValue(detail(t));
+    mocked.updateTask.mockResolvedValue(t);
     render(<TaskDetail taskId={9} version={0} />);
     const due = await screen.findByLabelText("Due");
-    // A half-typed date: the browser reports value "" with badInput set.
-    Object.defineProperty(due, "validity", { value: { badInput: true } });
-    fireEvent.change(due, { target: { value: "" } });
-    fireEvent.blur(due);
+    setRaw(due, "2026-12-01T10:15");
+    await user.click(screen.getByRole("button", { name: "Save Due" }));
+    await waitFor(() =>
+      expect(mocked.updateTask).toHaveBeenCalledWith(9, {
+        due_at: new Date("2026-12-01T10:15").toISOString(),
+      }),
+    );
+  });
+
+  it("enter_saves_the_reminder", async () => {
+    const t = task({ id: 9, title: "x" });
+    mocked.getTask.mockResolvedValue(detail(t));
+    mocked.updateTask.mockResolvedValue(t);
+    render(<TaskDetail taskId={9} version={0} />);
+    const remind = await screen.findByLabelText("Remind");
+    setRaw(remind, "2026-12-01T09:00");
+    fireEvent.keyDown(remind, { key: "Enter" });
+    await waitFor(() =>
+      expect(mocked.updateTask).toHaveBeenCalledWith(9, {
+        remind_at: new Date("2026-12-01T09:00").toISOString(),
+      }),
+    );
+  });
+
+  it("save_without_a_change_does_nothing", async () => {
+    const user = userEvent.setup();
+    const t = task({ id: 9, title: "x", due_at: "2026-12-01T10:15:42.123Z" });
+    mocked.getTask.mockResolvedValue(detail(t));
+    render(<TaskDetail taskId={9} version={0} />);
+    await screen.findByLabelText("Due");
+    await user.click(screen.getByRole("button", { name: "Save Due" }));
     expect(mocked.updateTask).not.toHaveBeenCalled();
   });
 
-  it("fully_emptied_valid_date_clears_due_date", async () => {
+  it("incomplete_date_explains_instead_of_saving", async () => {
+    const user = userEvent.setup();
+    const t = task({ id: 9, title: "x" });
+    mocked.getTask.mockResolvedValue(detail(t));
+    render(<TaskDetail taskId={9} version={0} />);
+    const due = await screen.findByLabelText("Due");
+    setRaw(due, "", true);
+    await user.click(screen.getByRole("button", { name: "Save Due" }));
+    expect(mocked.updateTask).not.toHaveBeenCalled();
+    expect(screen.getByText("Enter both a date and a time.")).toBeInTheDocument();
+  });
+
+  it("clear_removes_the_due_date", async () => {
+    const user = userEvent.setup();
     const t = task({ id: 9, title: "x", due_at: "2026-12-01T10:15:00.000Z" });
     mocked.getTask.mockResolvedValue(detail(t));
     mocked.updateTask.mockResolvedValue({ ...t, due_at: null });
     render(<TaskDetail taskId={9} version={0} />);
-    const due = await screen.findByLabelText("Due");
-    Object.defineProperty(due, "validity", { value: { badInput: false } });
-    fireEvent.change(due, { target: { value: "" } });
-    fireEvent.blur(due);
+    await user.click(await screen.findByRole("button", { name: "Clear Due" }));
     await waitFor(() => expect(mocked.updateTask).toHaveBeenCalledWith(9, { due_at: null }));
   });
 });
@@ -368,5 +421,58 @@ describe("App wiring", () => {
     render(<App />);
     await user.click(screen.getByRole("button", { name: "Settings" }));
     expect(await screen.findByTestId("snippet")).toBeInTheDocument();
+  });
+});
+
+describe("TaskDetail check approval", () => {
+  it("pending_check_can_be_approved_without_editing", async () => {
+    const user = userEvent.setup();
+    const t = task({ id: 1, title: "Disk" });
+    mocked.getTask.mockResolvedValue(detail(t, mkCheck({ id: 7, current_hash: "hash-shown" })));
+    mocked.getCheckRuns.mockResolvedValue([]);
+    mocked.approveCheck.mockResolvedValue(mkCheck({ approval: "approved" }));
+    render(<TaskDetail taskId={1} version={0} />);
+    // The full definition is visible next to the button, not just the command.
+    expect(await screen.findByText("Every 5 min")).toBeInTheDocument();
+    expect(screen.getByText("/tmp/work")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(mocked.approveCheck).toHaveBeenCalledWith(7, "hash-shown"));
+    expect(screen.queryByRole("textbox", { name: /command/i })).not.toBeInTheDocument();
+  });
+
+  it("pending_check_can_be_rejected", async () => {
+    const user = userEvent.setup();
+    mocked.getTask.mockResolvedValue(detail(task({ id: 1, title: "x" }), mkCheck({ id: 7 })));
+    mocked.getCheckRuns.mockResolvedValue([]);
+    mocked.rejectCheck.mockResolvedValue(mkCheck({ approval: "rejected" }));
+    render(<TaskDetail taskId={1} version={0} />);
+    await user.click(await screen.findByRole("button", { name: "Reject" }));
+    await waitFor(() => expect(mocked.rejectCheck).toHaveBeenCalledWith(7));
+  });
+
+  it("approved_check_offers_run_now_instead_of_approve", async () => {
+    const user = userEvent.setup();
+    mocked.getTask.mockResolvedValue(
+      detail(task({ id: 1, title: "x" }), mkCheck({ id: 7, approval: "approved", approved_hash: "h" })),
+    );
+    mocked.getCheckRuns.mockResolvedValue([]);
+    mocked.runNow.mockResolvedValue();
+    render(<TaskDetail taskId={1} version={0} />);
+    await user.click(await screen.findByRole("button", { name: "Run now" }));
+    await waitFor(() => expect(mocked.runNow).toHaveBeenCalledWith(7));
+    expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+    // After the run the runs list is fetched again.
+    await waitFor(() => expect(mocked.getCheckRuns.mock.calls.length).toBeGreaterThanOrEqual(2));
+  });
+
+  it("runs_list_has_a_refresh_button", async () => {
+    const user = userEvent.setup();
+    mocked.getTask.mockResolvedValue(detail(task({ id: 1, title: "x" }), mkCheck({ id: 7 })));
+    mocked.getCheckRuns.mockResolvedValue([]);
+    render(<TaskDetail taskId={1} version={0} />);
+    await screen.findByText("No runs yet.");
+    const calls = mocked.getCheckRuns.mock.calls.length;
+    await user.click(screen.getByRole("button", { name: "Refresh runs" }));
+    await waitFor(() => expect(mocked.getCheckRuns.mock.calls.length).toBe(calls + 1));
   });
 });

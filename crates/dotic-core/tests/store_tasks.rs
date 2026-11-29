@@ -210,3 +210,29 @@ fn update_task_never_rewrites_provenance() {
     assert_eq!(t.created_by, Actor::Human);
     assert_eq!(t.created_at, base("t").created_at);
 }
+
+#[test]
+fn system_actor_roundtrips_through_activity() {
+    let store = Store::open_in_memory().unwrap();
+    let at = chrono::Utc::now();
+    store
+        .tx(|tx| {
+            dotic_core::store::tasks::insert_activity(
+                tx,
+                &ActivityEntry {
+                    id: 0,
+                    task_id: Some(99),
+                    actor: Actor::System,
+                    action: "reminder_fired".into(),
+                    before: None,
+                    after: None,
+                    at,
+                },
+            )?;
+            let got = dotic_core::store::tasks::list_activity(tx, 99)?;
+            assert_eq!(got.last().unwrap().actor, Actor::System);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(Actor::System.to_string(), "system");
+}

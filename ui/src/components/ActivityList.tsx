@@ -1,7 +1,9 @@
 import { formatDateTime } from "../dates";
 import type { ActivityEntry, Actor } from "../types";
 
-export const actorName = (a: Actor) => (a === "human" ? "human" : a.agent);
+/** "system" is the app itself (its scheduler), never a person or an agent. */
+export const actorName = (a: Actor) =>
+  a === "human" ? "human" : a === "system" ? "scheduler" : a.agent;
 
 export default function ActivityList({ entries }: { entries: ActivityEntry[] }) {
   if (entries.length === 0) return <p className="muted">No history yet.</p>;

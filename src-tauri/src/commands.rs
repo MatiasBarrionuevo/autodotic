@@ -23,6 +23,7 @@ pub struct AppState {
     pub service: Service,
     pub store: Arc<Store>,
     pub mcp: Arc<McpServer>,
+    pub scheduler: Arc<dotic_core::scheduler::Scheduler>,
     pub settings: Mutex<Settings>,
     pub settings_path: PathBuf,
     /// Last published data fingerprint; the poller emits when it moves.
@@ -379,9 +380,9 @@ pub async fn delete_check(app: AppHandle, state: State<'_, AppState>, id: i64) -
 
 #[tauri::command]
 pub async fn run_now(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
-    state.service.run_now(&HUMAN, id).map_err(err)?;
+    let result = crate::startup::run_check_now(&state.service, &state.scheduler, id).await;
     publish_change(&app);
-    Ok(())
+    result.map_err(err)
 }
 
 #[tauri::command]
@@ -430,6 +431,19 @@ pub async fn create_token(
 pub async fn revoke_token(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
     tokens::revoke_token(&state.store, id).map_err(err)?;
     publish_change(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn delete_token(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
+    tokens::delete_token(&state.store, id).map_err(err)?;
+    publish_change(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn test_notification(app: AppHandle) -> CmdResult<()> {
+    notifier::notify_system(&app, "Test notification: notifications are working.");
     Ok(())
 }
 

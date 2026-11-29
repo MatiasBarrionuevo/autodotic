@@ -4,7 +4,7 @@
 export type Status = "open" | "in_progress" | "done" | "cancelled";
 export type AgentPolicy = "human_only" | "agent_ok";
 /** serde external tagging: `"human"` or `{ "agent": "<name>" }`. */
-export type Actor = "human" | { agent: string };
+export type Actor = "human" | "system" | { agent: string };
 
 export interface SourceContext {
   repo_path: string | null;

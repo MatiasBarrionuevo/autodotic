@@ -56,12 +56,15 @@ pub(super) fn actor_str(a: &Actor) -> String {
     match a {
         Actor::Human => "human".into(),
         Actor::Agent(n) => format!("agent:{n}"),
+        Actor::System => "system".into(),
     }
 }
 
 pub(super) fn parse_actor(s: &str) -> Result<Actor> {
     if s == "human" {
         Ok(Actor::Human)
+    } else if s == "system" {
+        Ok(Actor::System)
     } else if let Some(n) = s.strip_prefix("agent:") {
         Ok(Actor::Agent(n.to_string()))
     } else {
@@ -297,4 +300,32 @@ pub fn max_activity_id(tx: &Transaction) -> Result<i64> {
     let sql = "SELECT COALESCE(MAX(id), 0) FROM activity";
     let max = tx.query_row(sql, [], |r| r.get(0))?;
     Ok(max)
+}
+
+/// Open/in-progress tasks whose due time has passed and that haven't been
+/// notified for their current due date. Marks them notified in the same
+/// transaction, so each due date notifies exactly once.
+pub fn take_due_unnotified(tx: &Transaction, now: &DateTime<Utc>) -> Result<Vec<Task>> {
+    let ids: Vec<i64> = {
+        let mut stmt = tx.prepare(
+            "SELECT id FROM tasks
+             WHERE status IN ('open', 'in_progress')
+               AND due_at IS NOT NULL AND due_at <= ?1
+               AND (due_notified_for IS NULL OR due_notified_for <> due_at)
+             ORDER BY due_at, id",
+        )?;
+        let rows = stmt.query_map([ts(now)], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        tx.execute(
+            "UPDATE tasks SET due_notified_for = due_at WHERE id = ?1",
+            [id],
+        )?;
+        if let Some(t) = get_task(tx, id)? {
+            out.push(t);
+        }
+    }
+    Ok(out)
 }

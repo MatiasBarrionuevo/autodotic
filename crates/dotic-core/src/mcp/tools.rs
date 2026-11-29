@@ -28,6 +28,8 @@ fn double_option<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+// Unknown arguments are an error, not silently ignored.
+#[serde(deny_unknown_fields)]
 pub struct ListTasksArgs {
     /// Only tasks in one of these statuses.
     #[serde(default)]
@@ -46,11 +48,15 @@ pub struct ListTasksArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+// Unknown arguments are an error, not silently ignored.
+#[serde(deny_unknown_fields)]
 pub struct TaskIdArgs {
     pub task_id: i64,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+// Unknown arguments are an error, not silently ignored.
+#[serde(deny_unknown_fields)]
 pub struct CreateTaskArgs {
     pub title: String,
     #[serde(default)]
@@ -72,6 +78,8 @@ pub struct CreateTaskArgs {
 
 /// Omitted fields are left unchanged; `null` clears a clearable field.
 #[derive(Debug, Deserialize, JsonSchema)]
+// Unknown arguments are an error, not silently ignored.
+#[serde(deny_unknown_fields)]
 pub struct UpdateTaskArgs {
     pub task_id: i64,
     #[serde(default)]
@@ -97,18 +105,24 @@ pub struct UpdateTaskArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+// Unknown arguments are an error, not silently ignored.
+#[serde(deny_unknown_fields)]
 pub struct AddCommentArgs {
     pub task_id: i64,
     pub text: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+// Unknown arguments are an error, not silently ignored.
+#[serde(deny_unknown_fields)]
 pub struct ProposeCheckArgs {
     pub task_id: i64,
     pub check: CheckDef,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+// Unknown arguments are an error, not silently ignored.
+#[serde(deny_unknown_fields)]
 pub struct GetCheckRunsArgs {
     pub check_id: i64,
     /// Maximum runs to return (default 20).
@@ -143,29 +157,79 @@ impl From<Check> for AgentCheckView {
     }
 }
 
+/// A history entry as agents see it: who did what and which fields changed,
+/// instead of two full copies of the task (or check) per entry.
+#[derive(Debug, Serialize)]
+struct AgentActivityEntry {
+    id: i64,
+    actor: Actor,
+    action: String,
+    at: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    changes: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+/// Fields never shown to agents in a diff: bookkeeping that changes on every
+/// write, and the approval proof agents must never see.
+const HIDDEN_FIELDS: [&str; 2] = ["updated_at", "approved_hash"];
+
+/// `{field: {from, to}}` for each top-level field that differs. `None` when
+/// the entry has no before/after pair (creation, deletion) or nothing changed.
+fn changed_fields(
+    before: Option<&serde_json::Value>,
+    after: Option<&serde_json::Value>,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let (b, a) = (before?.as_object()?, after?.as_object()?);
+    let mut out = serde_json::Map::new();
+    let keys: std::collections::BTreeSet<&String> = b.keys().chain(a.keys()).collect();
+    for k in keys {
+        if HIDDEN_FIELDS.contains(&k.as_str()) {
+            continue;
+        }
+        let (from, to) = (b.get(k), a.get(k));
+        if from != to {
+            out.insert(
+                k.clone(),
+                serde_json::json!({
+                    "from": from.cloned().unwrap_or(serde_json::Value::Null),
+                    "to": to.cloned().unwrap_or(serde_json::Value::Null),
+                }),
+            );
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+impl From<ActivityEntry> for AgentActivityEntry {
+    fn from(e: ActivityEntry) -> Self {
+        AgentActivityEntry {
+            changes: changed_fields(e.before.as_ref(), e.after.as_ref()),
+            id: e.id,
+            actor: e.actor,
+            action: e.action,
+            at: e.at,
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 struct AgentTaskView {
     task: Task,
     comments: Vec<Comment>,
-    activity: Vec<ActivityEntry>,
+    activity: Vec<AgentActivityEntry>,
     check: Option<AgentCheckView>,
 }
 
 impl From<TaskDetail> for AgentTaskView {
     fn from(d: TaskDetail) -> Self {
-        let mut activity = d.activity;
-        // Check activity entries embed whole `Check`s; keep the hash out there too.
-        for e in &mut activity {
-            for snapshot in [e.before.as_mut(), e.after.as_mut()].into_iter().flatten() {
-                if let Some(obj) = snapshot.as_object_mut() {
-                    obj.remove("approved_hash");
-                }
-            }
-        }
         AgentTaskView {
             task: d.task,
             comments: d.comments,
-            activity,
+            activity: d
+                .activity
+                .into_iter()
+                .map(AgentActivityEntry::from)
+                .collect(),
             check: d.check.map(AgentCheckView::from),
         }
     }

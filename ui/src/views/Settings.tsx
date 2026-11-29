@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import * as api from "../api";
+import ConfirmButton from "../components/ConfirmButton";
 import { formatDateTime } from "../dates";
 import type { Settings as SettingsT, TokenDto } from "../types";
 
@@ -78,6 +79,13 @@ export default function Settings({ version, onChanged }: Props) {
         Launch at login
       </label>
 
+      <p>
+        <button onClick={async () => {
+          try { await api.testNotification(); } catch (e) { setError(String(e)); }
+        }}>Send test notification</button>{" "}
+        <span className="muted">Nothing shows up? See "Notifications" in the README.</span>
+      </p>
+
       <h3>Agent tokens</h3>
       {created && (
         <div className="token-created" role="status">
@@ -105,6 +113,17 @@ export default function Settings({ version, onChanged }: Props) {
                 try { await api.revokeToken(t.id); await load(); onChanged(); }
                 catch (e) { setError(String(e)); }
               }}>Revoke</button>
+            )}
+            {t.revoked && (
+              <ConfirmButton
+                label="Delete"
+                question={`Delete token "${t.name}"? Its name becomes available again; history keeps it.`}
+                confirmLabel="Yes, delete"
+                onConfirm={async () => {
+                  try { await api.deleteToken(t.id); await load(); onChanged(); }
+                  catch (e) { setError(String(e)); }
+                }}
+              />
             )}
           </li>
         ))}

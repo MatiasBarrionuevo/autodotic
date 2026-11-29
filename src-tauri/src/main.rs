@@ -44,6 +44,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         service: core.service,
         store: core.store,
         mcp: core.mcp,
+        scheduler: core.scheduler_ref,
         settings: Mutex::new(settings),
         settings_path,
         fingerprint: Mutex::new(None),
@@ -74,6 +75,7 @@ fn main() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
+                tray::set_dock_visible(window.app_handle(), false);
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -93,6 +95,8 @@ fn main() {
             commands::list_tokens,
             commands::create_token,
             commands::revoke_token,
+            commands::delete_token,
+            commands::test_notification,
             commands::get_settings,
             commands::set_settings,
         ])

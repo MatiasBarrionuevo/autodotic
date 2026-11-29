@@ -81,3 +81,32 @@ fn token_name_human_is_reserved() {
     assert!(list_tokens(&s).unwrap().is_empty());
     assert!(create_token(&s, "human-helper", t0()).is_ok());
 }
+
+#[test]
+fn revoked_token_can_be_deleted_and_name_reused() {
+    let s = Store::open_in_memory().unwrap();
+    let (tok, _) = create_token(&s, "claude-code", t0()).unwrap();
+    revoke_token(&s, tok.id).unwrap();
+    delete_token(&s, tok.id).unwrap();
+    assert!(list_tokens(&s).unwrap().is_empty());
+    let (_, plain) = create_token(&s, "claude-code", t0()).unwrap();
+    assert_eq!(
+        verify_token(&s, &plain, t0()).unwrap().as_deref(),
+        Some("claude-code")
+    );
+}
+
+#[test]
+fn active_token_cannot_be_deleted() {
+    let s = Store::open_in_memory().unwrap();
+    let (tok, plain) = create_token(&s, "cursor", t0()).unwrap();
+    let r = delete_token(&s, tok.id);
+    assert!(matches!(r, Err(Error::Invalid(m)) if m.contains("revoke")));
+    assert!(verify_token(&s, &plain, t0()).unwrap().is_some());
+}
+
+#[test]
+fn deleting_missing_token_is_not_found() {
+    let s = Store::open_in_memory().unwrap();
+    assert!(matches!(delete_token(&s, 42), Err(Error::NotFound)));
+}

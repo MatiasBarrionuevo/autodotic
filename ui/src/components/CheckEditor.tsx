@@ -102,7 +102,11 @@ function CheckForm({
       if (!Number.isFinite(secs) || secs < 60) return "Interval must be at least 60 seconds.";
       schedule = { type: "interval", every_secs: secs };
     } else if (kind === "once") {
-      const at = fromLocalInput(onceAt);
+      // The input only holds minutes: if it still shows the original time,
+      // keep the original instant (seconds included) rather than truncating it.
+      const original = def.schedule.type === "once" ? def.schedule.at : null;
+      const at =
+        original && onceAt === toLocalInput(original) ? original : fromLocalInput(onceAt);
       if (!at) return "Pick a date and time for the one-off run.";
       schedule = { type: "once", at };
     } else {

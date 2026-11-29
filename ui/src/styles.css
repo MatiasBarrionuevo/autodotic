@@ -49,3 +49,8 @@ button.link { background: none; border: none; text-decoration: underline; cursor
 button.danger { color: #d70015; }
 .warning { color: #b36b00; font-weight: 600; }
 mark.hidden-char { background: #ffd60a; color: #000; border-radius: 3px; padding: 0 2px; }
+
+/* Date fields save explicitly; keep Save/Undo/Clear beside the input. */
+.date-field { display: flex; gap: 0.4rem; align-items: flex-end; flex-wrap: wrap; }
+/* Inline "are you sure?" (window.confirm doesn't work in the macOS webview). */
+.confirm-inline { display: inline-flex; gap: 0.4rem; align-items: center; flex-wrap: wrap; }

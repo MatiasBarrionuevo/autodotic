@@ -10,6 +10,8 @@ vi.mock("../api", () => ({
   listTokens: vi.fn(),
   createToken: vi.fn(),
   revokeToken: vi.fn(),
+  deleteToken: vi.fn(),
+  testNotification: vi.fn(),
 }));
 const mocked = vi.mocked(api);
 
@@ -17,6 +19,9 @@ const tok = { id: 1, name: "claude", created_at: "2026-11-28T10:00:00Z", last_us
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.restoreAllMocks();
+  // Like Tauri's macOS webview: confirm() never shows and answers "Cancel".
+  vi.spyOn(window, "confirm").mockReturnValue(false);
   mocked.getSettings.mockResolvedValue({ mcp_port: 47821, launch_at_login: true });
   mocked.listTokens.mockResolvedValue([]);
 });
@@ -82,5 +87,37 @@ describe("Settings", () => {
     expect(screen.getByText(/never used/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Revoke" }));
     await waitFor(() => expect(mocked.revokeToken).toHaveBeenCalledWith(1));
+  });
+
+  it("revoked_token_can_be_deleted_after_confirm", async () => {
+    const user = userEvent.setup();
+    mocked.listTokens.mockResolvedValue([{ ...tok, revoked: true }]);
+    mocked.deleteToken.mockResolvedValue();
+    render(<Settings version={0} onChanged={() => {}} />);
+    expect(await screen.findByText("claude")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Revoke" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    expect(mocked.deleteToken).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Yes, delete" }));
+    await waitFor(() => expect(mocked.deleteToken).toHaveBeenCalledWith(1));
+  });
+
+  it("delete_not_offered_for_active_token_and_cancel_keeps_it", async () => {
+    const user = userEvent.setup();
+    mocked.listTokens.mockResolvedValue([tok, { ...tok, id: 2, name: "old", revoked: true }]);
+    render(<Settings version={0} onChanged={() => {}} />);
+    expect(await screen.findByText("old")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Delete" })).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    await user.click(screen.getByRole("button", { name: "Keep" }));
+    expect(mocked.deleteToken).not.toHaveBeenCalled();
+  });
+
+  it("test_notification_button_calls_api", async () => {
+    const user = userEvent.setup();
+    mocked.testNotification.mockResolvedValue();
+    render(<Settings version={0} onChanged={() => {}} />);
+    await user.click(await screen.findByRole("button", { name: "Send test notification" }));
+    await waitFor(() => expect(mocked.testNotification).toHaveBeenCalled());
   });
 });

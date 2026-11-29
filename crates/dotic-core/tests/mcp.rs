@@ -79,6 +79,13 @@ impl Client {
 
     /// Sends a JSON-RPC request and returns its `result` (panics on transport errors).
     async fn rpc(&mut self, method: &str, params: Value) -> Value {
+        let msg = self.rpc_msg(method, params).await;
+        assert!(msg.get("error").is_none(), "{method}: {msg}");
+        msg["result"].clone()
+    }
+
+    /// The whole JSON-RPC response message, error or result.
+    async fn rpc_msg(&mut self, method: &str, params: Value) -> Value {
         let id = self.next_id;
         self.next_id += 1;
         let body = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
@@ -101,8 +108,7 @@ impl Client {
         } else {
             serde_json::from_str(&text).unwrap()
         };
-        assert!(msg.get("error").is_none(), "{method}: {msg}");
-        msg["result"].clone()
+        msg
     }
 
     async fn initialize(&mut self) {
@@ -424,4 +430,88 @@ async fn agent_ok_claim_update_complete_flow() {
     assert!(!err, "{text}");
     let t = env.svc.get_task(&Actor::Human, id).unwrap().task;
     assert_eq!(t.status, Status::Done);
+}
+
+#[tokio::test]
+async fn unknown_arguments_are_rejected_not_ignored() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let (err, text) = c.call("create_task", json!({"title": "probe"})).await;
+    assert!(!err, "{text}");
+    let id = serde_json::from_str::<Value>(&text).unwrap()["id"].clone();
+
+    for (tool, args, field) in [
+        (
+            "update_task",
+            json!({"task_id": id, "status": "done"}),
+            "status",
+        ),
+        (
+            "create_task",
+            json!({"title": "x", "agent_policy": "agent_ok"}),
+            "agent_policy",
+        ),
+        ("claim_task", json!({"task_id": id, "force": true}), "force"),
+    ] {
+        let msg = c
+            .rpc_msg("tools/call", json!({"name": tool, "arguments": args}))
+            .await;
+        let rendered = msg.to_string();
+        let rejected =
+            msg.get("error").is_some() || msg["result"]["isError"].as_bool() == Some(true);
+        assert!(rejected, "{tool} accepted unknown `{field}`: {rendered}");
+        assert!(
+            rendered.contains(&format!("unknown field `{field}`")),
+            "{tool}: error should name the field: {rendered}"
+        );
+    }
+    // Nothing was created by the rejected create_task.
+    let titles: Vec<String> = env
+        .svc
+        .list_tasks(&Actor::Human, Default::default())
+        .unwrap()
+        .into_iter()
+        .map(|t| t.title)
+        .collect();
+    assert_eq!(titles, vec!["probe".to_string()]);
+}
+
+#[tokio::test]
+async fn get_task_history_lists_only_changed_fields() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let (err, text) = c
+        .call(
+            "create_task",
+            json!({"title": "probe", "notes": "long notes here"}),
+        )
+        .await;
+    assert!(!err, "{text}");
+    let id = serde_json::from_str::<Value>(&text).unwrap()["id"].clone();
+    let (err, text) = c
+        .call(
+            "update_task",
+            json!({"task_id": id, "source": {"repo_path": "~/x", "branch": null, "session_url": null, "note": null}}),
+        )
+        .await;
+    assert!(!err, "{text}");
+
+    let (err, text) = c.call("get_task", json!({"task_id": id})).await;
+    assert!(!err, "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    let activity = v["activity"].as_array().unwrap();
+    for e in activity {
+        assert!(e.get("before").is_none() && e.get("after").is_none(), "{e}");
+    }
+    let updated = activity.iter().find(|e| e["action"] == "updated").unwrap();
+    let changes = updated["changes"].as_object().unwrap();
+    // Only what this update touched (plus the timestamp/lease bookkeeping).
+    assert!(changes.contains_key("source"), "{updated}");
+    assert!(!changes.contains_key("notes"), "{updated}");
+    assert!(!changes.contains_key("title"), "{updated}");
+    assert_eq!(changes["source"]["from"], Value::Null);
+    assert_eq!(changes["source"]["to"]["repo_path"], "~/x");
+    // Creation shows no field-by-field diff.
+    let created = activity.iter().find(|e| e["action"] == "created").unwrap();
+    assert!(created.get("changes").is_none(), "{created}");
 }

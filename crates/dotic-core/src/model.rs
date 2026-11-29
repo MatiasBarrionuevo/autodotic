@@ -8,6 +8,9 @@ use std::fmt;
 pub enum Actor {
     Human,
     Agent(String),
+    /// The app itself (e.g. the scheduler firing a reminder). Never authorized
+    /// to perform actions; it only appears in history.
+    System,
 }
 
 impl fmt::Display for Actor {
@@ -15,6 +18,7 @@ impl fmt::Display for Actor {
         match self {
             Actor::Human => f.write_str("human"),
             Actor::Agent(name) => f.write_str(name),
+            Actor::System => f.write_str("system"),
         }
     }
 }

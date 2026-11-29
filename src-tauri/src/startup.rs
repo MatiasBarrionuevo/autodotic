@@ -82,6 +82,20 @@ pub struct CoreHandles {
     pub mcp_status: Result<SocketAddr, String>,
     #[allow(dead_code)] // Owned for the app's lifetime; never joined.
     pub scheduler: JoinHandle<()>,
+    /// Shared with the tick loop; used to run a check on demand ("Run now").
+    pub scheduler_ref: Arc<Scheduler>,
+}
+
+/// "Run now": marks the check due (human-only, must be runnable), then runs it
+/// right away through the scheduler, which re-checks approval before executing.
+pub async fn run_check_now(
+    service: &Service,
+    scheduler: &Arc<Scheduler>,
+    check_id: i64,
+) -> dotic_core::Result<()> {
+    service.run_now(&dotic_core::Actor::Human, check_id)?;
+    scheduler.run_check(check_id).await?;
+    Ok(())
 }
 
 /// Must run inside a tokio runtime (the scheduler and server are spawned on it).
@@ -93,12 +107,12 @@ pub async fn start_core(
     std::fs::create_dir_all(data_dir)?;
     let store = Arc::new(Store::open(&data_dir.join(DB_FILE))?);
     let service = Service::new(store.clone(), Arc::new(SystemClock));
-    let scheduler = Arc::new(Scheduler::new(
+    let scheduler_ref = Arc::new(Scheduler::new(
         service.clone(),
         Arc::new(ShellRunner),
         notifier,
-    ))
-    .spawn(TICK_INTERVAL);
+    ));
+    let scheduler = scheduler_ref.clone().spawn(TICK_INTERVAL);
     let mcp = Arc::new(McpServer::new(service.clone(), store.clone()));
     let mcp_status = mcp.start(settings.mcp_port).await;
     Ok(CoreHandles {
@@ -107,6 +121,7 @@ pub async fn start_core(
         mcp,
         mcp_status,
         scheduler,
+        scheduler_ref,
     })
 }
 
@@ -143,6 +158,99 @@ mod tests {
             .unwrap()
             .status();
         assert_eq!(status.as_u16(), 401);
+        core.mcp.stop();
+    }
+
+    #[tokio::test]
+    async fn run_check_now_runs_immediately_and_records_a_run() {
+        use dotic_core::checks::{CheckDef, Combinator, NotifyMode, Schedule};
+        use dotic_core::service::NewTask;
+        use dotic_core::Actor;
+        let dir = tempfile::tempdir().unwrap();
+        let core = start_core(dir.path(), &settings(0), Arc::new(NoNotifier))
+            .await
+            .unwrap();
+        let task = core
+            .service
+            .create_task(
+                &Actor::Human,
+                NewTask {
+                    title: "probe".into(),
+                    notes: String::new(),
+                    due_at: None,
+                    remind_at: None,
+                    project: None,
+                    tags: vec![],
+                    source: None,
+                    agent_policy: None,
+                },
+            )
+            .unwrap();
+        let def = CheckDef {
+            command: Some("echo hi".into()),
+            working_dir: None,
+            schedule: Schedule::Interval { every_secs: 3600 },
+            conditions: vec![],
+            combinator: Combinator::All,
+            notify_mode: NotifyMode::Always,
+            timeout_secs: 10,
+        };
+        let check = core.service.set_check(&Actor::Human, task.id, def).unwrap();
+        let before = core.service.data_fingerprint().unwrap();
+
+        run_check_now(&core.service, &core.scheduler_ref, check.id)
+            .await
+            .unwrap();
+
+        let runs = core
+            .service
+            .get_check_runs(&Actor::Human, check.id, 10)
+            .unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].output.stdout.trim_end(), "hi");
+        assert_ne!(core.service.data_fingerprint().unwrap(), before);
+        core.mcp.stop();
+    }
+
+    #[tokio::test]
+    async fn run_check_now_refuses_pending_check() {
+        use dotic_core::checks::{CheckDef, Combinator, NotifyMode, Schedule};
+        use dotic_core::service::NewTask;
+        use dotic_core::Actor;
+        let dir = tempfile::tempdir().unwrap();
+        let core = start_core(dir.path(), &settings(0), Arc::new(NoNotifier))
+            .await
+            .unwrap();
+        let new = NewTask {
+            title: "t".into(),
+            notes: String::new(),
+            due_at: None,
+            remind_at: None,
+            project: None,
+            tags: vec![],
+            source: None,
+            agent_policy: None,
+        };
+        let task = core.service.create_task(&Actor::Human, new).unwrap();
+        let def = CheckDef {
+            command: Some("echo hi".into()),
+            working_dir: None,
+            schedule: Schedule::Interval { every_secs: 3600 },
+            conditions: vec![],
+            combinator: Combinator::All,
+            notify_mode: NotifyMode::Always,
+            timeout_secs: 10,
+        };
+        let agent = Actor::Agent("cc".into());
+        let check = core.service.set_check(&agent, task.id, def).unwrap();
+        assert!(run_check_now(&core.service, &core.scheduler_ref, check.id)
+            .await
+            .is_err());
+        let runs = core
+            .service
+            .get_check_runs(&Actor::Human, check.id, 10)
+            .unwrap();
+        assert!(runs.is_empty());
         core.mcp.stop();
     }
 

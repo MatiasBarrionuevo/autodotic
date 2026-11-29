@@ -4,3 +4,10 @@ dist/
 *.db
 .superpowers/
 *.tsbuildinfo
+
+# macOS
+.DS_Store
+
+# Local, not part of the repo
+Claude outputs/
+*.tar.gz
