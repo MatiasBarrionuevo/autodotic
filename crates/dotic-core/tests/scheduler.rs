@@ -17,11 +17,15 @@ struct Env {
 }
 
 fn setup(exit_codes: &[i32]) -> Env {
+    setup_with(FakeRunner::with_exit_codes(exit_codes))
+}
+
+fn setup_with(runner: FakeRunner) -> Env {
     let t0 = Utc.with_ymd_and_hms(2026, 11, 28, 9, 0, 0).unwrap();
     let clock = Arc::new(FakeClock::new(t0));
     let store = Arc::new(Store::open_in_memory().unwrap());
     let svc = Service::new(store.clone(), clock.clone());
-    let runner = Arc::new(FakeRunner::with_exit_codes(exit_codes));
+    let runner = Arc::new(runner);
     let notes = Arc::new(RecordingNotifier::default());
     let sched = Scheduler::new(svc.clone(), runner.clone(), notes.clone());
     Env {
@@ -386,4 +390,47 @@ async fn data_fingerprint_changes_on_mutation_and_check_run_only() {
     let r = step(&env).await;
     assert_eq!(r.runs, 1);
     assert_ne!(env.svc.data_fingerprint().unwrap(), fp1);
+}
+
+fn failed_output(timed_out: bool, stderr: &str) -> RunOutput {
+    RunOutput {
+        exit_code: None,
+        stdout: String::new(),
+        stderr: stderr.into(),
+        timed_out,
+        truncated: false,
+    }
+}
+
+#[tokio::test]
+async fn timed_out_run_matches_exit_code_ne_and_says_so() {
+    let env = setup_with(FakeRunner::with_outputs(vec![failed_output(true, "")]));
+    let (_t, c) = mk_check(&env, def(NotifyMode::OnMatch, exit_nonzero()));
+    let r = step(&env).await;
+    assert_eq!((r.runs, r.notifications), (1, 1));
+    assert_eq!(env.notes.all()[0].body, "⚠ check timed out");
+    assert_eq!(get(&env, c).last_match, Some(true));
+}
+
+#[tokio::test]
+async fn spawn_failure_notifies_with_stderr_head() {
+    let long = format!("spawn failed: {}", "x".repeat(300));
+    let env = setup_with(FakeRunner::with_outputs(vec![failed_output(false, &long)]));
+    mk_check(&env, def(NotifyMode::OnMatch, exit_nonzero()));
+    let r = step(&env).await;
+    assert_eq!(r.notifications, 1);
+    let head: String = long.chars().take(120).collect();
+    assert_eq!(
+        env.notes.all()[0].body,
+        format!("⚠ check failed to run: {head}")
+    );
+}
+
+#[tokio::test]
+async fn failed_run_in_always_mode_reports_failure_not_pass() {
+    // No conditions: matched is true, but the body must say it failed.
+    let env = setup_with(FakeRunner::with_outputs(vec![failed_output(true, "")]));
+    mk_check(&env, def(NotifyMode::Always, vec![]));
+    step(&env).await;
+    assert_eq!(env.notes.all()[0].body, "⚠ check timed out");
 }

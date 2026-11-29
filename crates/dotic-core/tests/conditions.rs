@@ -102,24 +102,42 @@ fn all_vs_any_combinator() {
     assert!(evaluate(&[], Combinator::Any, &o));
 }
 
+/// A run that timed out or failed to start counts as "not equal" to any
+/// exit code: only `Ne` matches, every other `ExitCode` op is false.
 #[test]
 fn timed_out_run_fails_exit_code_conditions() {
+    let mut timed_out_no_code = out(None, "", "");
+    timed_out_no_code.timed_out = true;
+    let mut timed_out_with_code = out(Some(0), "", "");
+    timed_out_with_code.timed_out = true;
+    let spawn_failed = out(None, "", "No such file or directory");
+    for o in [timed_out_no_code, timed_out_with_code, spawn_failed] {
+        for (op, want) in [
+            (CmpOp::Eq, false),
+            (CmpOp::Ne, true),
+            (CmpOp::Gt, false),
+            (CmpOp::Ge, false),
+            (CmpOp::Lt, false),
+            (CmpOp::Le, false),
+        ] {
+            assert_eq!(
+                evaluate(&[Condition::ExitCode { op, value: 0 }], Combinator::All, &o),
+                want,
+                "{op:?} on {o:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn failed_run_matches_exit_code_ne_for_any_value() {
     let mut o = out(None, "", "");
     o.timed_out = true;
-    for op in [
-        CmpOp::Eq,
-        CmpOp::Ne,
-        CmpOp::Gt,
-        CmpOp::Ge,
-        CmpOp::Lt,
-        CmpOp::Le,
-    ] {
-        assert!(!evaluate(
-            &[Condition::ExitCode { op, value: 0 }],
-            Combinator::All,
-            &o
-        ));
-    }
+    let c = [Condition::ExitCode {
+        op: CmpOp::Ne,
+        value: 1,
+    }];
+    assert!(evaluate(&c, Combinator::All, &o));
 }
 
 fn base() -> CheckDef {

@@ -32,12 +32,16 @@ impl CommandRunner for ShellRunner {
     }
 }
 
-/// Scripted runner for tests: returns the given exit codes in order, then
-/// repeats the last one (exit 0 when none were given).
+/// Scripted runner for tests: returns the given exit codes (or full outputs)
+/// in order, then repeats the last one (exit 0 when none were given).
+/// Optionally sleeps (tokio time) before answering.
 #[cfg(feature = "testing")]
 pub struct FakeRunner {
     codes: Vec<i32>,
+    outputs: Vec<RunOutput>,
+    delay: Option<Duration>,
     calls: std::sync::atomic::AtomicUsize,
+    finished: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(feature = "testing")]
@@ -45,12 +49,35 @@ impl FakeRunner {
     pub fn with_exit_codes(codes: &[i32]) -> Self {
         Self {
             codes: codes.to_vec(),
+            outputs: Vec::new(),
+            delay: None,
             calls: Default::default(),
+            finished: Default::default(),
         }
     }
 
+    /// Returns these outputs verbatim, in order, then repeats the last.
+    pub fn with_outputs(outputs: Vec<RunOutput>) -> Self {
+        Self {
+            outputs,
+            ..Self::with_exit_codes(&[])
+        }
+    }
+
+    /// Each run sleeps this long (tokio time) before returning.
+    pub fn delayed(mut self, delay: Duration) -> Self {
+        self.delay = Some(delay);
+        self
+    }
+
+    /// Runs started so far.
     pub fn calls(&self) -> usize {
         self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Runs that returned so far.
+    pub fn finished(&self) -> usize {
+        self.finished.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -59,19 +86,29 @@ impl FakeRunner {
 impl CommandRunner for FakeRunner {
     async fn run(&self, _cmd: &str, _dir: Option<&Path>, _timeout: Duration) -> RunOutput {
         let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let code = self
-            .codes
-            .get(n)
-            .or(self.codes.last())
-            .copied()
-            .unwrap_or(0);
-        RunOutput {
-            exit_code: Some(code),
-            stdout: format!("run {n} exit {code}"),
-            stderr: String::new(),
-            timed_out: false,
-            truncated: false,
+        if let Some(d) = self.delay {
+            tokio::time::sleep(d).await;
         }
+        let out = if let Some(o) = self.outputs.get(n).or(self.outputs.last()) {
+            o.clone()
+        } else {
+            let code = self
+                .codes
+                .get(n)
+                .or(self.codes.last())
+                .copied()
+                .unwrap_or(0);
+            RunOutput {
+                exit_code: Some(code),
+                stdout: format!("run {n} exit {code}"),
+                stderr: String::new(),
+                timed_out: false,
+                truncated: false,
+            }
+        };
+        self.finished
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        out
     }
 }
 
@@ -107,9 +144,24 @@ impl Drop for RunningGuard<'_> {
     }
 }
 
-fn matched_body(stdout: &str) -> String {
-    let head: String = stdout.chars().take(120).collect();
-    format!("⚠ condition matched: {head}")
+fn head(s: &str) -> String {
+    s.chars().take(120).collect()
+}
+
+/// Notification text for a run. A run that timed out or failed to start
+/// says so, whatever the alert decision was.
+fn run_body(out: &RunOutput, matched: bool, decision: AlertDecision) -> String {
+    if out.timed_out {
+        "⚠ check timed out".to_string()
+    } else if out.exit_code.is_none() {
+        format!("⚠ check failed to run: {}", head(&out.stderr))
+    } else if decision == AlertDecision::Recovered {
+        "✓ recovered".to_string()
+    } else if matched {
+        format!("⚠ condition matched: {}", head(&out.stdout))
+    } else {
+        "✓ check passed".to_string()
+    }
 }
 
 impl Scheduler {
@@ -198,11 +250,7 @@ impl Scheduler {
                     .await;
                 let matched = evaluate(&def.conditions, def.combinator, &out);
                 let decision = alert_decision(def.notify_mode, check.last_match, matched);
-                let body = match decision {
-                    AlertDecision::Recovered => "✓ recovered".to_string(),
-                    _ if matched => matched_body(&out.stdout),
-                    _ => "✓ check passed".to_string(),
-                };
+                let body = run_body(&out, matched, decision);
                 (out, matched, Some(matched), decision, body)
             }
         };
