@@ -23,7 +23,7 @@ function outcome(r: LaunchRun): string {
 /** A hand-off is armed for a check when it names a launcher, hasn't stopped
  * and hasn't been rejected. */
 function armedCheckLauncher(check: CheckDto | null): number | null {
-  if (!check) return null;
+  if (!check || check.def.notify_mode !== "on_match_handoff") return null;
   const id = check.def.handoff_launcher_id;
   if (id == null || check.stopped_reason || check.approval === "rejected") return null;
   return id;
@@ -154,7 +154,11 @@ export default function HandoffPanel({ task, check, launchers, onChanged }: Prop
 
       {armedCheckId !== null && (
         <p>
-          ⏳ hands off when check matches ({nameOf(armedCheckId)}){" "}
+          {check?.approval === "pending"
+            ? `⏳ hand-off proposed — awaiting your approval (${nameOf(armedCheckId)})`
+            : check?.paused
+              ? `⏸ hand-off paused (${nameOf(armedCheckId)})`
+              : `⏳ hands off when check matches (${nameOf(armedCheckId)})`}{" "}
           <button onClick={() => void act(() => api.cancelHandoff(task.id))}>Cancel hand-off</button>
         </p>
       )}

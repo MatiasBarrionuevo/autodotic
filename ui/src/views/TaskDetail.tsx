@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "../api";
 import ActivityList, { actorName } from "../components/ActivityList";
 import CheckEditor, { chipLabel } from "../components/CheckEditor";
-import CheckDetails from "../components/CheckDetails";
+import CheckDetails, { handoffResolved } from "../components/CheckDetails";
 import ConfirmButton from "../components/ConfirmButton";
 import CheckRuns from "../components/CheckRuns";
 import HandoffPanel from "../components/HandoffPanel";
@@ -28,7 +28,7 @@ export default function TaskDetail({ taskId, version, onDeleted }: Props) {
   const [editingCheck, setEditingCheck] = useState(false);
   const [running, setRunning] = useState(false);
   const [runsVersion, setRunsVersion] = useState(0);
-  const [launchers, setLaunchers] = useState<LauncherDto[]>([]);
+  const [launchers, setLaunchers] = useState<LauncherDto[] | null>(null);
 
   // Only the most recent load may touch state, so a slow response for a
   // previously selected task can't render under the current selection.
@@ -53,7 +53,7 @@ export default function TaskDetail({ taskId, version, onDeleted }: Props) {
     let live = true;
     api.listLaunchers()
       .then((l) => live && setLaunchers(l))
-      .catch(() => live && setLaunchers([]));
+      .catch(() => live && setLaunchers(null));
     return () => {
       live = false;
     };
@@ -161,7 +161,7 @@ export default function TaskDetail({ taskId, version, onDeleted }: Props) {
           {formatDateTime(task.claim.lease_expires_at)}
         </p>
       )}
-      <HandoffPanel task={task} check={check} launchers={launchers} onChanged={() => void load()} />
+      <HandoffPanel task={task} check={check} launchers={launchers ?? []} onChanged={() => void load()} />
       <h3>Check</h3>
       {editingCheck ? (
         // Not keyed by hash: a change underneath must not silently swap the
@@ -184,7 +184,10 @@ export default function TaskDetail({ taskId, version, onDeleted }: Props) {
               <div className="actions">
                 {check.approval !== "approved" && (
                   // The hash is that of the exact check rendered above.
-                  <button onClick={() => void checkAction(() => api.approveCheck(check.id, check.current_hash))}>
+                  <button
+                    disabled={!handoffResolved(check, launchers)}
+                    onClick={() => void checkAction(() => api.approveCheck(check.id, check.current_hash))}
+                  >
                     Approve
                   </button>
                 )}

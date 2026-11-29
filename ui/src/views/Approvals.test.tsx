@@ -123,4 +123,22 @@ describe("Approvals", () => {
     render(<Approvals version={0} onOpenTask={() => {}} onChanged={() => {}} />);
     expect(await screen.findByText(/launcher #9 \(not found\)/)).toBeInTheDocument();
   });
+
+  it("disables Approve for a hand-off check while launcher details are unavailable", async () => {
+    const hc = mkCheck({
+      def: { ...check.def, notify_mode: "on_match_handoff", handoff_launcher_id: 4 },
+    });
+    mocked.listPendingChecks.mockResolvedValue([{ task: t, check: hc }]);
+    mocked.listLaunchers.mockRejectedValue("db locked");
+    render(<Approvals version={0} onOpenTask={() => {}} onChanged={() => {}} />);
+    expect(await screen.findByText(/launcher details unavailable/)).toBeInTheDocument();
+    expect(screen.queryByText(/not found/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+  });
+
+  it("still lets a plain check be approved when launchers fail to load", async () => {
+    mocked.listLaunchers.mockRejectedValue("db locked");
+    render(<Approvals version={0} onOpenTask={() => {}} onChanged={() => {}} />);
+    expect(await screen.findByRole("button", { name: "Approve" })).toBeEnabled();
+  });
 });

@@ -102,6 +102,26 @@ describe("HandoffPanel", () => {
     await waitFor(() => expect(mocked.cancelHandoff).toHaveBeenCalledWith(5));
   });
 
+  it("labels a pending hand-off check as awaiting approval, still cancellable", () => {
+    const check = mkCheck({
+      approval: "pending",
+      def: { ...mkCheck().def, notify_mode: "on_match_handoff", handoff_launcher_id: 2 },
+    });
+    render(<HandoffPanel task={humanTask} check={check} launchers={launchers} />);
+    expect(screen.getByText("⏳ hand-off proposed — awaiting your approval (codex)")).toBeInTheDocument();
+    expect(screen.queryByText(/hands off when check matches/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cancel hand-off" })).toBeInTheDocument();
+  });
+
+  it("does not treat a launcher id on a non-hand-off check as armed", () => {
+    const check = mkCheck({
+      approval: "approved",
+      def: { ...mkCheck().def, notify_mode: "on_match", handoff_launcher_id: 2 },
+    });
+    render(<HandoffPanel task={humanTask} check={check} launchers={launchers} />);
+    expect(screen.queryByRole("button", { name: "Cancel hand-off" })).not.toBeInTheDocument();
+  });
+
   it("does not show a check hand-off as armed once stopped or rejected", () => {
     const def = { ...mkCheck().def, notify_mode: "on_match_handoff" as const, handoff_launcher_id: 2 };
     const { unmount } = render(
