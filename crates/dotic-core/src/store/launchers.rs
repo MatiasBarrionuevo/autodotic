@@ -192,6 +192,15 @@ pub fn list_launch_runs(tx: &Transaction, task_id: i64, limit: usize) -> Result<
     rows.map(|r| r?).collect()
 }
 
+/// True when the task has a launch run that hasn't ended.
+pub fn has_unfinished_launch(tx: &Transaction, task_id: i64) -> Result<bool> {
+    Ok(tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM launch_runs WHERE task_id = ?1 AND ended_at IS NULL)",
+        [task_id],
+        |r| r.get(0),
+    )?)
+}
+
 /// Marks every run that never finished as interrupted (ended at `now`) and
 /// returns them in their updated state; a second call returns nothing.
 pub fn mark_unfinished_interrupted(tx: &Transaction, now: DateTime<Utc>) -> Result<Vec<LaunchRun>> {

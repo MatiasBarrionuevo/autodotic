@@ -22,7 +22,7 @@ pub const CLAIM_LEASE: Duration = Duration::hours(2);
 pub const MAX_CHECK_RUNS: usize = 200;
 
 mod handoff;
-pub use handoff::LauncherInput;
+pub use handoff::{HandoffTicket, LauncherInput};
 
 #[derive(Debug, Clone)]
 pub struct NewTask {
@@ -321,6 +321,7 @@ impl Service {
             log(tx, actor, id, "updated", Some(&before), Some(&t), now)?;
             if patch_status_set {
                 sync_check_pause(tx, actor, &t, now)?;
+                return handoff::disarm_time_on_finish(tx, actor, t, now);
             }
             Ok(t)
         })
@@ -406,7 +407,7 @@ impl Service {
             db::update_task(tx, &t)?;
             log(tx, actor, id, label, Some(&before), Some(&t), now)?;
             sync_check_pause(tx, actor, &t, now)?;
-            Ok(t)
+            handoff::disarm_time_on_finish(tx, actor, t, now)
         })
     }
 
@@ -467,6 +468,7 @@ impl Service {
         self.store.tx(|tx| {
             let task = load(tx, task_id)?;
             authorize(actor, Some(&task), &Action::ProposeCheck, now)?;
+            handoff::check_handoff_def(tx, &task, &def)?;
             let existing = cdb::get_check_for_task(tx, task_id)?;
             let trusted = matches!(actor, Actor::Human);
             let (approval, approved_hash, approved_at) = if trusted {
@@ -489,7 +491,12 @@ impl Service {
                 },
                 paused: matches!(task.status, Status::Done | Status::Cancelled),
                 last_match: None,
-                stopped_reason: None,
+                // A human edit re-arms a stopped check; an agent's proposal
+                // (pending anyway) leaves the stop in place.
+                stopped_reason: match (&existing, trusted) {
+                    (Some(e), false) => e.stopped_reason,
+                    _ => None,
+                },
                 run_requested: false,
             };
             if existing.is_some() {

@@ -1,13 +1,18 @@
 //! Launcher management and hand-off bookkeeping.
 
-use super::Service;
-use crate::checks::ApprovalState;
-use crate::launchers::{validate_command, Launcher, DEFAULT_LAUNCH_TIMEOUT_SECS};
+use super::{load, log, Service};
+use crate::checks::{ApprovalState, Check, CheckDef, StopReason};
+use crate::launchers::{
+    expand_command, validate_command, LaunchRun, LaunchTrigger, Launcher,
+    DEFAULT_LAUNCH_TIMEOUT_SECS,
+};
 use crate::perms::{authorize, Action};
 use crate::store::checks as cdb;
 use crate::store::launchers as ldb;
 use crate::store::tasks as db;
-use crate::{ActivityEntry, Actor, Error, HandoffState, Result, Status, TaskFilter};
+use crate::{
+    ActivityEntry, Actor, AgentPolicy, Error, HandoffState, Result, Status, Task, TaskFilter,
+};
 use chrono::{DateTime, Utc};
 use rusqlite::Transaction;
 
@@ -114,6 +119,97 @@ fn ensure_default_replaceable(tx: &Transaction, l: &Launcher) -> Result<()> {
     Ok(())
 }
 
+fn is_live(t: &Task) -> bool {
+    matches!(t.status, Status::Open | Status::InProgress)
+}
+
+/// The task's check if it is an armed check hand-off: the task is live and
+/// the check hands off, hasn't stopped and isn't rejected (pending counts).
+fn armed_check(tx: &Transaction, t: &Task) -> Result<Option<Check>> {
+    if !is_live(t) {
+        return Ok(None);
+    }
+    Ok(cdb::get_check_for_task(tx, t.id)?.filter(|c| {
+        c.def.handoff_launcher_id.is_some()
+            && c.stopped_reason.is_none()
+            && c.approval != ApprovalState::Rejected
+    }))
+}
+
+/// The launcher, which must exist and be enabled. Never substituted.
+fn usable_launcher(tx: &Transaction, id: i64) -> Result<Launcher> {
+    match ldb::get_launcher(tx, id)? {
+        Some(l) if l.enabled => Ok(l),
+        Some(l) => Err(Error::Invalid(format!(
+            "launcher \"{}\" is disabled",
+            l.name
+        ))),
+        None => Err(Error::Invalid(format!("launcher {id} does not exist"))),
+    }
+}
+
+fn default_launcher(tx: &Transaction) -> Result<Launcher> {
+    ldb::list_launchers(tx)?
+        .into_iter()
+        .find(|l| l.is_default && l.enabled)
+        .ok_or_else(|| Error::Invalid("no default launcher is set".into()))
+}
+
+/// `set_check` rules for a hand-off definition: its launcher must be usable,
+/// and the task must not already have a scheduled time hand-off.
+pub(super) fn check_handoff_def(tx: &Transaction, task: &Task, def: &CheckDef) -> Result<()> {
+    let Some(id) = def.handoff_launcher_id else {
+        return Ok(());
+    };
+    usable_launcher(tx, id)?;
+    if task.handoff.state == HandoffState::Scheduled {
+        return Err(Error::Invalid(format!(
+            "#{} already has a scheduled hand-off; cancel it first",
+            task.id
+        )));
+    }
+    Ok(())
+}
+
+/// A finished task can't hand off: a scheduled time hand-off is dropped.
+/// Returns the task as stored.
+pub(super) fn disarm_time_on_finish(
+    tx: &Transaction,
+    actor: &Actor,
+    task: Task,
+    now: DateTime<Utc>,
+) -> Result<Task> {
+    if is_live(&task) || task.handoff.state != HandoffState::Scheduled {
+        return Ok(task);
+    }
+    let mut t = task.clone();
+    t.handoff.at = None;
+    t.handoff.launcher_id = None;
+    t.handoff.state = HandoffState::None;
+    t.updated_at = now;
+    db::update_task(tx, &t)?;
+    log(
+        tx,
+        actor,
+        t.id,
+        "handoff_cancelled",
+        Some(&task),
+        Some(&t),
+        now,
+    )?;
+    Ok(t)
+}
+
+/// What the caller needs to start a launch that `hand_off` recorded.
+#[derive(Debug, Clone)]
+pub struct HandoffTicket {
+    pub task: Task,
+    pub launcher: Launcher,
+    pub trigger: LaunchTrigger,
+    pub run_id: i64,
+    pub command: String,
+}
+
 /// Tasks with an armed hand-off on this launcher: a scheduled time hand-off,
 /// or a live task whose still-running, non-rejected check hands off to it.
 pub(crate) fn armed_launcher_users(tx: &Transaction, launcher_id: i64) -> Result<Vec<i64>> {
@@ -121,12 +217,8 @@ pub(crate) fn armed_launcher_users(tx: &Transaction, launcher_id: i64) -> Result
     for t in db::list_tasks(tx, &TaskFilter::default())? {
         let time_armed = t.handoff.state == HandoffState::Scheduled
             && t.handoff.launcher_id == Some(launcher_id);
-        let check_armed = matches!(t.status, Status::Open | Status::InProgress)
-            && cdb::get_check_for_task(tx, t.id)?.is_some_and(|c| {
-                c.def.handoff_launcher_id == Some(launcher_id)
-                    && c.stopped_reason.is_none()
-                    && c.approval != ApprovalState::Rejected
-            });
+        let check_armed =
+            armed_check(tx, &t)?.is_some_and(|c| c.def.handoff_launcher_id == Some(launcher_id));
         if time_armed || check_armed {
             out.push(t.id);
         }
@@ -254,6 +346,237 @@ impl Service {
         self.store.tx(|tx| {
             authorize(actor, None, &Action::Read, now)?;
             armed_launcher_users(tx, id)
+        })
+    }
+
+    /// Human only: arms a time hand-off. `None` resolves to the current
+    /// default launcher now, and that id is stored.
+    pub fn set_handoff(
+        &self,
+        actor: &Actor,
+        task_id: i64,
+        at: DateTime<Utc>,
+        launcher_id: Option<i64>,
+    ) -> Result<Task> {
+        match actor {
+            Actor::Human => {}
+            Actor::Agent(_) => {
+                return Err(Error::Forbidden("agents cannot schedule hand-offs".into()))
+            }
+            Actor::System => {
+                return Err(Error::Forbidden(
+                    "the system actor cannot schedule hand-offs".into(),
+                ))
+            }
+        }
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let before = load(tx, task_id)?;
+            if !is_live(&before) {
+                return Err(Error::Invalid(format!(
+                    "#{task_id} is finished; only open tasks can be handed off"
+                )));
+            }
+            if armed_check(tx, &before)?.is_some() {
+                return Err(Error::Invalid(format!(
+                    "#{task_id} already hands off from its check; cancel that first"
+                )));
+            }
+            let launcher = match launcher_id {
+                Some(id) => usable_launcher(tx, id)?,
+                None => default_launcher(tx)?,
+            };
+            let mut t = before.clone();
+            t.handoff.at = Some(at);
+            t.handoff.launcher_id = Some(launcher.id);
+            t.handoff.state = HandoffState::Scheduled;
+            t.updated_at = now;
+            db::update_task(tx, &t)?;
+            log(
+                tx,
+                actor,
+                task_id,
+                "handoff_armed",
+                Some(&before),
+                Some(&t),
+                now,
+            )?;
+            Ok(t)
+        })
+    }
+
+    /// Any actor (agents included): disarms the task's armed hand-off,
+    /// whether a scheduled time hand-off or a hand-off check.
+    pub fn cancel_handoff(&self, actor: &Actor, task_id: i64) -> Result<Task> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let before = load(tx, task_id)?;
+            authorize(actor, Some(&before), &Action::CancelHandoff, now)?;
+            let time_armed = before.handoff.state == HandoffState::Scheduled;
+            let check = armed_check(tx, &before)?;
+            if !time_armed && check.is_none() {
+                return Err(Error::Invalid(format!("#{task_id} has no armed hand-off")));
+            }
+            let mut t = before.clone();
+            if time_armed {
+                t.handoff.at = None;
+                t.handoff.launcher_id = None;
+                t.handoff.state = HandoffState::None;
+                t.updated_at = now;
+                db::update_task(tx, &t)?;
+            }
+            if let Some(mut c) = check {
+                c.stopped_reason = Some(StopReason::Cancelled);
+                cdb::update_check(tx, &c)?;
+            }
+            log(
+                tx,
+                actor,
+                task_id,
+                "handoff_cancelled",
+                Some(&before),
+                Some(&t),
+                now,
+            )?;
+            Ok(t)
+        })
+    }
+
+    /// Fires a hand-off in one transaction: flips the task to agent-ok,
+    /// disarms every trigger on it and records an unfinished `LaunchRun`.
+    /// The caller starts the launch from the returned ticket. Humans and the
+    /// app (time and check triggers) may fire; agents never.
+    pub fn hand_off(
+        &self,
+        actor: &Actor,
+        task_id: i64,
+        launcher_id: Option<i64>,
+        trigger: LaunchTrigger,
+    ) -> Result<HandoffTicket> {
+        if let Actor::Agent(_) = actor {
+            return Err(Error::Forbidden("agents cannot hand off tasks".into()));
+        }
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let before = load(tx, task_id)?;
+            if !is_live(&before) {
+                return Err(Error::Invalid(format!(
+                    "#{task_id} is finished; only open tasks can be handed off"
+                )));
+            }
+            if ldb::has_unfinished_launch(tx, task_id)? {
+                return Err(Error::Invalid(format!(
+                    "a launch is already running for #{task_id}"
+                )));
+            }
+            let check = cdb::get_check_for_task(tx, task_id)?;
+            // The trigger must still hold (it may have been disarmed since it
+            // was selected) and fires only with the launcher it was armed with.
+            let armed_with = match trigger {
+                LaunchTrigger::Time => {
+                    let due = before.handoff.state == HandoffState::Scheduled
+                        && before.handoff.at.is_some_and(|at| at <= now);
+                    if !due {
+                        return Err(Error::Invalid(format!(
+                            "#{task_id} has no due time hand-off"
+                        )));
+                    }
+                    before.handoff.launcher_id
+                }
+                LaunchTrigger::CheckMatch => {
+                    let c = check.as_ref().filter(|c| {
+                        c.is_runnable()
+                            && c.stopped_reason.is_none()
+                            && before.due_at.is_none_or(|d| now < d)
+                    });
+                    match c.and_then(|c| c.def.handoff_launcher_id) {
+                        Some(id) => Some(id),
+                        None => {
+                            return Err(Error::Invalid(format!(
+                                "#{task_id} has no approved, running hand-off check"
+                            )))
+                        }
+                    }
+                }
+                LaunchTrigger::Manual => None,
+            };
+            if let (Some(armed), Some(asked)) = (armed_with, launcher_id) {
+                if armed != asked {
+                    return Err(Error::Invalid(format!(
+                        "#{task_id} is armed with launcher {armed}, not {asked}"
+                    )));
+                }
+            }
+            let launcher = match armed_with.or(launcher_id).or(before.handoff.launcher_id) {
+                Some(id) => usable_launcher(tx, id)?,
+                None if trigger == LaunchTrigger::Manual => default_launcher(tx)?,
+                None => return Err(Error::Invalid(format!("#{task_id} has no launcher"))),
+            };
+            let mut t = before.clone();
+            t.agent_policy = AgentPolicy::AgentOk;
+            t.handoff.state = HandoffState::Fired;
+            t.handoff.handed_off_at = Some(now);
+            t.handoff.at = None;
+            t.handoff.launcher_id = Some(launcher.id);
+            t.updated_at = now;
+            db::update_task(tx, &t)?;
+            if let Some(mut c) = check {
+                if c.def.handoff_launcher_id.is_some() && c.stopped_reason.is_none() {
+                    c.stopped_reason = Some(StopReason::HandedOff);
+                    cdb::update_check(tx, &c)?;
+                }
+            }
+            let command = expand_command(&launcher.command, task_id);
+            let run_id = ldb::insert_launch_run(
+                tx,
+                &LaunchRun {
+                    id: 0,
+                    task_id,
+                    launcher_id: Some(launcher.id),
+                    launcher_name: launcher.name.clone(),
+                    command: command.clone(),
+                    trigger,
+                    started_at: now,
+                    ended_at: None,
+                    output: None,
+                    interrupted: false,
+                },
+            )?;
+            log(
+                tx,
+                actor,
+                task_id,
+                "handoff_fired",
+                Some(&before),
+                Some(&t),
+                now,
+            )?;
+            Ok(HandoffTicket {
+                task: t,
+                launcher,
+                trigger,
+                run_id,
+                command,
+            })
+        })
+    }
+
+    /// Ids of live tasks whose scheduled time hand-off is due.
+    pub fn due_handoffs(&self) -> Result<Vec<i64>> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let filter = TaskFilter {
+                status: Some(vec![Status::Open, Status::InProgress]),
+                ..Default::default()
+            };
+            Ok(db::list_tasks(tx, &filter)?
+                .into_iter()
+                .filter(|t| {
+                    t.handoff.state == HandoffState::Scheduled
+                        && t.handoff.at.is_some_and(|at| at <= now)
+                })
+                .map(|t| t.id)
+                .collect())
         })
     }
 }
