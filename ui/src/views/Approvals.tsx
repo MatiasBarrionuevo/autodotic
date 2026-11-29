@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import * as api from "../api";
 import { actorName } from "../components/ActivityList";
 import CheckEditor from "../components/CheckEditor";
+import CommandText from "../components/hiddenChars";
 import { describeCondition, describeNotify, describeSchedule } from "../components/checkText";
 import type { PendingCheckDto } from "../types";
 
@@ -68,7 +69,7 @@ export default function Approvals({ version, onOpenTask, onChanged }: Props) {
               {check.def.command === null ? (
                 <p className="muted">No command (reminder only)</p>
               ) : (
-                <pre className="mono command" data-testid="check-command">{check.def.command}</pre>
+                <CommandText text={check.def.command} testId="check-command" />
               )}
               <dl>
                 <dt>Working directory</dt>

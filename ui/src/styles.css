@@ -45,3 +45,7 @@ button.link { background: none; border: none; text-decoration: underline; cursor
 .check-editor label { display: block; }
 .hint { color: #b36b00; }
 .settings-view pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.actions { display: flex; gap: 6px; flex-wrap: wrap; }
+button.danger { color: #d70015; }
+.warning { color: #b36b00; font-weight: 600; }
+mark.hidden-char { background: #ffd60a; color: #000; border-radius: 3px; padding: 0 2px; }

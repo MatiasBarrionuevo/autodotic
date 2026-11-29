@@ -3,6 +3,7 @@ import * as api from "../api";
 import { fromLocalInput, toLocalInput } from "../dates";
 import type { CheckDef, CheckDto, CmpOp, Combinator, Condition, NotifyMode } from "../types";
 import { OP_LABEL } from "./checkText";
+import CommandText, { hasHiddenChars } from "./hiddenChars";
 
 interface Props {
   taskId: number;
@@ -41,7 +42,39 @@ function regexHint(pattern: string): string | null {
   }
 }
 
-export default function CheckEditor({ taskId, check, onSaved, onCancel }: Props) {
+/**
+ * Edits the check as it was when opened. If the check changes underneath
+ * (e.g. an agent re-proposes), the form is not reset: a banner asks the
+ * human to reload, and Save stays disabled until they do, so a save can never
+ * approve a definition the human has not seen.
+ */
+export default function CheckEditor(props: Props) {
+  const { check } = props;
+  const [opened, setOpened] = useState<CheckDto | null>(check);
+  const [generation, setGeneration] = useState(0);
+  const stale = (check?.current_hash ?? null) !== (opened?.current_hash ?? null);
+  return (
+    <CheckForm
+      key={generation}
+      {...props}
+      check={opened}
+      stale={stale}
+      onReload={() => {
+        setOpened(check);
+        setGeneration((g) => g + 1);
+      }}
+    />
+  );
+}
+
+function CheckForm({
+  taskId,
+  check,
+  onSaved,
+  onCancel,
+  stale,
+  onReload,
+}: Props & { stale: boolean; onReload: () => void }) {
   const def = check?.def ?? DEFAULT_DEF;
   const [command, setCommand] = useState(def.command ?? "");
   const [dir, setDir] = useState(def.working_dir ?? "");
@@ -95,6 +128,7 @@ export default function CheckEditor({ taskId, check, onSaved, onCancel }: Props)
   }
 
   async function save() {
+    if (stale) return;
     const built = build();
     if (typeof built === "string") {
       setError(built);
@@ -131,6 +165,12 @@ export default function CheckEditor({ taskId, check, onSaved, onCancel }: Props)
         void save();
       }}
     >
+      {stale && (
+        <p className="warning" role="status">
+          This check changed since you opened it — reload to review{" "}
+          <button type="button" onClick={onReload}>Reload</button>
+        </p>
+      )}
       {check && (
         <p>
           <span className={`chip ${check.paused ? "paused" : check.approval}`}>{chipLabel(check)}</span>{" "}
@@ -139,9 +179,10 @@ export default function CheckEditor({ taskId, check, onSaved, onCancel }: Props)
       )}
       <label>
         Command (optional; leave empty for a plain recurring reminder)
-        <textarea aria-label="Command" className="mono" rows={3} value={command}
-          onChange={(e) => setCommand(e.target.value)} spellCheck={false} />
+        <textarea aria-label="Command" className="mono" rows={Math.max(3, command.split("\n").length)}
+          value={command} onChange={(e) => setCommand(e.target.value)} spellCheck={false} />
       </label>
+      {hasHiddenChars(command) && <CommandText text={command} />}
       <label>
         Working directory
         <input value={dir} onChange={(e) => setDir(e.target.value)} />
@@ -235,7 +276,7 @@ export default function CheckEditor({ taskId, check, onSaved, onCancel }: Props)
         <input value={timeout} inputMode="numeric" onChange={(e) => setTimeoutSecs(e.target.value)} />
       </label>
       {error && <p className="error" role="alert">{error}</p>}
-      <button type="submit" disabled={busy}>Save</button>
+      <button type="submit" disabled={busy || stale}>Save</button>
       {onCancel && <button type="button" onClick={onCancel}>Cancel</button>}
     </form>
   );

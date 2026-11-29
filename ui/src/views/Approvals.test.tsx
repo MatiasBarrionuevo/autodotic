@@ -88,4 +88,13 @@ describe("Approvals", () => {
     await user.click(await screen.findByRole("button", { name: "Watch the deploy" }));
     expect(onOpenTask).toHaveBeenCalledWith(1);
   });
+
+  it("hidden_characters_in_command_are_shown_and_flagged", async () => {
+    const sneaky = mkCheck({ def: { ...check.def, command: "echo safe\u202E; rm -rf ~" } });
+    mocked.listPendingChecks.mockResolvedValue([{ task: t, check: sneaky }]);
+    render(<Approvals version={0} onOpenTask={() => {}} onChanged={() => {}} />);
+    const cmd = await screen.findByTestId("check-command");
+    expect(cmd.textContent).toBe("echo safe⟦U+202E⟧; rm -rf ~");
+    expect(screen.getByRole("alert")).toHaveTextContent("Command contains hidden characters");
+  });
 });
