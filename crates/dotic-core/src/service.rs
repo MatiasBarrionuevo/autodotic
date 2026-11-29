@@ -424,6 +424,25 @@ impl Service {
         self.store.tx(|tx| db::list_tasks(tx, &filter))
     }
 
+    /// Like `list_tasks`, with whether each task has a check (any state).
+    pub fn list_tasks_with_checks(
+        &self,
+        actor: &Actor,
+        filter: TaskFilter,
+    ) -> Result<Vec<(Task, bool)>> {
+        authorize(actor, None, &Action::Read, self.clock.now())?;
+        self.store.tx(|tx| {
+            let with = cdb::task_ids_with_checks(tx)?;
+            Ok(db::list_tasks(tx, &filter)?
+                .into_iter()
+                .map(|t| {
+                    let has = with.contains(&t.id);
+                    (t, has)
+                })
+                .collect())
+        })
+    }
+
     /// Creates or replaces the task's single check. Agents may propose on any
     /// task but every proposal (with or without a command) stays `Pending`
     /// until a human approves; human edits are approved as set.

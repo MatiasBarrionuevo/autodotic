@@ -106,6 +106,13 @@ pub fn delete_check(tx: &Transaction, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Ids of tasks that have a check, whatever its state.
+pub fn task_ids_with_checks(tx: &Transaction) -> Result<std::collections::HashSet<i64>> {
+    let mut stmt = tx.prepare("SELECT task_id FROM checks")?;
+    let rows = stmt.query_map([], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 pub fn list_pending(tx: &Transaction) -> Result<Vec<Check>> {
     let sql = format!("SELECT {CHECK_COLS} FROM checks WHERE approval = 'pending' ORDER BY id");
     let mut stmt = tx.prepare(&sql)?;

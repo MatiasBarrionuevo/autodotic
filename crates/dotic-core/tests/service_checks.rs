@@ -667,3 +667,25 @@ fn get_check_runs_limit_is_clamped_to_200() {
         .unwrap();
     assert_eq!(runs.len(), 200);
 }
+
+#[test]
+fn list_tasks_with_checks_flags_tasks_that_have_a_check() {
+    let env = setup();
+    let plain = task(&env, AgentPolicy::HumanOnly);
+    let approved = task(&env, AgentPolicy::HumanOnly);
+    let pending = task(&env, AgentPolicy::HumanOnly);
+    env.svc
+        .set_check(&Actor::Human, approved, def(Some("echo")))
+        .unwrap();
+    env.svc.set_check(&agent("a"), pending, def(None)).unwrap();
+    let got: Vec<(i64, bool)> = env
+        .svc
+        .list_tasks_with_checks(&Actor::Human, TaskFilter::default())
+        .unwrap()
+        .into_iter()
+        .map(|(t, has)| (t.id, has))
+        .collect();
+    let mut got = got;
+    got.sort();
+    assert_eq!(got, vec![(plain, false), (approved, true), (pending, true)]);
+}
