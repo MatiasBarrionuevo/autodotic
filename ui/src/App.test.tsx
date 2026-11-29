@@ -21,6 +21,8 @@ vi.mock("./api", () => ({
   addComment: vi.fn(),
   listPendingChecks: vi.fn(),
   getSettings: vi.fn(),
+  listLaunchers: vi.fn(),
+  listLaunchRuns: vi.fn(),
   listTokens: vi.fn(),
   getCheckRuns: vi.fn(),
   onDataChanged: vi.fn(),
@@ -46,6 +48,7 @@ function task(over: Partial<TaskListItem> & { id: number; title: string }): Task
     created_by: "human",
     source: null,
     claim: null,
+    handoff: { at: null, launcher_id: null, state: "none", handed_off_at: null },
     created_at: iso(NOW),
     updated_at: iso(NOW),
     has_check: false,
@@ -62,6 +65,8 @@ const listeners: { dataChanged?: () => void } = {};
 beforeEach(() => {
   vi.resetAllMocks();
   vi.restoreAllMocks();
+  mocked.listLaunchers.mockResolvedValue([]);
+  mocked.listLaunchRuns.mockResolvedValue([]);
   // Like Tauri's macOS webview: confirm() never shows and answers "Cancel".
   vi.spyOn(window, "confirm").mockReturnValue(false);
   vi.useFakeTimers({ toFake: ["Date"], now: NOW });

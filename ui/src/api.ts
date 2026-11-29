@@ -7,6 +7,9 @@ import type {
   CheckDto,
   CheckRun,
   CreatedTokenDto,
+  LaunchRun,
+  LauncherDto,
+  LauncherInput,
   NewTask,
   Settings,
   TokenDto,
@@ -45,6 +48,26 @@ export const deleteCheck = (id: number) => invoke<void>("delete_check", { id });
 export const runNow = (id: number) => invoke<void>("run_now", { id });
 export const getCheckRuns = (id: number, limit: number) =>
   invoke<CheckRun[]>("get_check_runs", { id, limit });
+export const listLaunchers = () => invoke<LauncherDto[]>("list_launchers");
+export const createLauncher = (input: LauncherInput) =>
+  invoke<LauncherDto>("create_launcher", { input });
+export const updateLauncher = (id: number, input: LauncherInput) =>
+  invoke<LauncherDto>("update_launcher", { id, input });
+export const deleteLauncher = (id: number) => invoke<void>("delete_launcher", { id });
+export const setDefaultLauncher = (id: number) =>
+  invoke<LauncherDto>("set_default_launcher", { id });
+export const setHandoff = (taskId: number, at: string, launcherId?: number | null) =>
+  invoke<Task>("set_handoff", { taskId, at, launcherId: launcherId ?? null });
+export const cancelHandoff = (taskId: number) => invoke<Task>("cancel_handoff", { taskId });
+export const handOffNow = (taskId: number, launcherId?: number | null) =>
+  invoke<Task>("hand_off_now", { taskId, launcherId: launcherId ?? null });
+/** Exactly one of `taskId` / `launcherId`. */
+export const listLaunchRuns = (args: { taskId?: number; launcherId?: number; limit: number }) =>
+  invoke<LaunchRun[]>("list_launch_runs", {
+    taskId: args.taskId ?? null,
+    launcherId: args.launcherId ?? null,
+    limit: args.limit,
+  });
 export const listTokens = () => invoke<TokenDto[]>("list_tokens");
 export const createToken = (name: string) => invoke<CreatedTokenDto>("create_token", { name });
 export const revokeToken = (id: number) => invoke<void>("revoke_token", { id });
