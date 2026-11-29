@@ -192,6 +192,21 @@ impl From<Check> for CheckDto {
     }
 }
 
+/// A task in the list, flattened, plus whether it has a check (any state),
+/// for the ⏱ marker.
+#[derive(Debug, Serialize)]
+pub struct TaskListItemDto {
+    #[serde(flatten)]
+    pub task: Task,
+    pub has_check: bool,
+}
+
+impl From<(Task, bool)> for TaskListItemDto {
+    fn from((task, has_check): (Task, bool)) -> Self {
+        TaskListItemDto { task, has_check }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct TaskDetailDto {
     pub task: Task,
@@ -251,9 +266,13 @@ pub struct CreatedTokenDto {
 pub async fn list_tasks(
     state: State<'_, AppState>,
     filter: Option<TaskFilterDto>,
-) -> CmdResult<Vec<Task>> {
+) -> CmdResult<Vec<TaskListItemDto>> {
     let filter = filter.unwrap_or_default().into();
-    state.service.list_tasks(&HUMAN, filter).map_err(err)
+    let tasks = state
+        .service
+        .list_tasks_with_checks(&HUMAN, filter)
+        .map_err(err)?;
+    Ok(tasks.into_iter().map(Into::into).collect())
 }
 
 #[tauri::command]
@@ -349,6 +368,13 @@ pub async fn reject_check(
     let c = state.service.reject_check(&HUMAN, id).map_err(err)?;
     publish_change(&app);
     Ok(c.into())
+}
+
+#[tauri::command]
+pub async fn delete_check(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
+    state.service.delete_check(&HUMAN, id).map_err(err)?;
+    publish_change(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -541,6 +567,33 @@ mod tests {
         assert_eq!(v["id"], json!(7));
         assert_eq!(v["approval"], json!("pending"));
         assert_eq!(v["def"]["command"], json!("df -h"));
+    }
+
+    #[test]
+    fn task_list_item_dto_flattens_task_and_adds_has_check() {
+        let now = chrono::Utc::now();
+        let t = Task {
+            id: 4,
+            title: "Check disk".into(),
+            notes: String::new(),
+            status: Status::Open,
+            agent_policy: AgentPolicy::HumanOnly,
+            due_at: None,
+            remind_at: None,
+            project: None,
+            tags: vec![],
+            created_by: dotic_core::Actor::Human,
+            source: None,
+            claim: None,
+            created_at: now,
+            updated_at: now,
+        };
+        let v = serde_json::to_value(TaskListItemDto::from((t, true))).unwrap();
+        assert_eq!(v["id"], json!(4));
+        assert_eq!(v["title"], json!("Check disk"));
+        assert_eq!(v["status"], json!("open"));
+        assert_eq!(v["has_check"], json!(true));
+        assert!(v.get("task").is_none(), "task fields are flattened");
     }
 
     #[test]

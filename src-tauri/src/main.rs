@@ -86,6 +86,7 @@ fn main() {
             commands::set_check,
             commands::approve_check,
             commands::reject_check,
+            commands::delete_check,
             commands::run_now,
             commands::list_pending_checks,
             commands::get_check_runs,
