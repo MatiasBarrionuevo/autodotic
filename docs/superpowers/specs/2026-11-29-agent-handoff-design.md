@@ -117,6 +117,7 @@ Then, outside the transaction, start the launch (6.4) and notify "Handed #N to a
 
 ### 6.6 MCP changes
 - `propose_check` accepts `notify_mode: "on_match_handoff"` and `handoff_launcher` (launcher **name**). Unknown/disabled launcher → clear error. Lands pending as today.
+- The same applies to `create_task`'s inline `check` (same `CheckDef` type, see `2026-11-29-agent-check-nudge-design.md`); it lands pending too.
 - New `cancel_handoff(task_id)`: disarms an armed hand-off; allowed for any agent on any task.
 - New `list_launchers`: name, whether default, and the full command text (so the proposing agent can see what tools a launcher grants). Read-only.
 - `get_task` / `list_tasks` include `handoff_state`, `handoff_at`, launcher name.
