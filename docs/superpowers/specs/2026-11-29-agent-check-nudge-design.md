@@ -74,7 +74,7 @@ Chosen: **1**, agreed with Matias ("go ahead"); 2/3 deferred.
     "conditions": [{"type": "exit_code", "op": "eq", "value": 0}],
     "combinator": "all", "notify_mode": "on_match", "timeout_secs": 60}}
   ```
-- **Doc comments** (become JSON-schema descriptions via schemars) on every `CheckDef` field and on the `Schedule`, `Condition`, `CmpOp`, `Combinator`, `NotifyMode` variants: units (`every_secs` ≥ 60), cron is local time, conditions search stdout+stderr, `on_match` notifies on the not-matching→matching edge, `command: null` = plain recurring reminder.
+- **Doc comments** (become JSON-schema descriptions via schemars) on every `CheckDef` field and on the `Schedule`, `Condition`, `CmpOp`, `Combinator`, `NotifyMode` variants: units (`every_secs` ≥ 60), cron is local time, conditions search stdout+stderr, `on_match` notifies on the not-matching→matching edge and once when it stops matching, `command: null` = plain recurring reminder.
 
 ### 5.4 Hand-off interplay
 - Do this change **before** the hand-off plan; it's small and independent. When hand-off lands, its §6.6 should note that `create_task.check` accepts `on_match_handoff` too (same type, same pending approval). Add that line to the hand-off spec as part of this change.

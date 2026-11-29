@@ -630,3 +630,21 @@ async fn check_guidance_is_visible_to_agents() {
         "notify_mode doc missing"
     );
 }
+
+#[tokio::test]
+async fn check_docs_match_alert_and_exit_code_behavior() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let r = c.rpc("tools/list", json!({})).await;
+    let schema = r.to_string();
+    // on_match also notifies once on matching -> not-matching (checks/alert.rs).
+    assert!(
+        schema.contains("once when it stops matching"),
+        "on_match recovery doc missing"
+    );
+    // exit_code None (timeout or failed start) counts as "not equal" (checks/condition.rs).
+    assert!(
+        schema.contains("timed out or failed to start"),
+        "exit_code doc incomplete"
+    );
+}

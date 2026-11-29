@@ -36,8 +36,9 @@ impl CmpOp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Condition {
-    /// Compares the command's exit status; a timed-out run counts as "not
-    /// equal" to every value.
+    /// Compares the command's exit status; a run that
+    /// timed out or failed to start (e.g. missing working_dir)
+    /// counts as "not equal" to every value.
     ExitCode { op: CmpOp, value: i32 },
     /// Output contains this exact substring.
     Contains { text: String },
@@ -67,7 +68,8 @@ pub enum NotifyMode {
     /// Notify the human after every run.
     Always,
     /// Notify only when the result goes from not-matching to matching
-    /// (e.g. CI turns green), not on every matching run.
+    /// (e.g. CI turns green), and once when it stops matching; not on every
+    /// matching run.
     OnMatch,
 }
 
@@ -101,7 +103,8 @@ pub struct CheckDef {
     /// `all`: every condition must hold; `any`: at least one.
     pub combinator: Combinator,
     /// `always`: notify after every run; `on_match`: notify only when the
-    /// result goes from not-matching to matching.
+    /// result goes from not-matching to matching,
+    /// and once when it stops matching.
     pub notify_mode: NotifyMode,
     /// Kill the command after this many seconds (1 to 3600).
     pub timeout_secs: u64,
