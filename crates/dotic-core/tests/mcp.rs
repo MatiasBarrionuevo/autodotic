@@ -241,10 +241,13 @@ async fn lists_all_ten_tools() {
         .iter()
         .find(|t| t["name"] == "propose_check")
         .unwrap();
-    assert!(propose["description"]
-        .as_str()
-        .unwrap()
-        .contains("never run until a human approves"));
+    let desc = propose["description"].as_str().unwrap();
+    assert!(
+        desc.contains("Every proposal, with or without a command")
+            && desc.contains("waits for human approval in the app")
+            && desc.contains("commands never run until approved"),
+        "{desc}"
+    );
 }
 
 #[tokio::test]

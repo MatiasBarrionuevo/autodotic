@@ -356,7 +356,7 @@ impl DoticTools {
     }
 
     #[tool(
-        description = "Propose (or replace) the task's scheduled check; commands never run until a human approves them in the app, and every proposal you make resets approval to pending."
+        description = "Propose (or replace) the task's scheduled check. Every proposal, with or without a command (a command-less check is a plain recurring reminder), waits for human approval in the app; nothing runs and commands never run until approved, and every proposal you make resets approval to pending."
     )]
     async fn propose_check(
         &self,
