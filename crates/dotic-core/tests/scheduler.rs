@@ -90,7 +90,7 @@ async fn tick(env: &Env) -> TickReport {
 
 async fn step(env: &Env) -> TickReport {
     env.clock.advance(Duration::seconds(300));
-    tick(&env).await
+    tick(env).await
 }
 
 #[test]

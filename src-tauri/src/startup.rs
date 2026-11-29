@@ -60,6 +60,8 @@ impl McpServer {
         Ok(addr)
     }
 
+    /// Stops the running server (tests shut servers down with it).
+    #[cfg(test)]
     pub fn stop(&self) {
         if let Some(t) = self
             .shutdown
