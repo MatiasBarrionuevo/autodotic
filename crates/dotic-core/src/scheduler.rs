@@ -3,7 +3,7 @@
 //! due hand-offs. Each check and launch runs in its own task, so a slow
 //! command never delays reminders, claim expiry or other checks.
 
-use crate::checks::runner::{run_command, run_command_cancellable};
+use crate::checks::runner::{run_command, run_command_tracked, ProcessGroups};
 use crate::checks::{evaluate, Check, NotifyMode, RunOutput};
 use crate::launchers::LaunchTrigger;
 use crate::notify::{Notification, Notifier};
@@ -53,6 +53,7 @@ pub trait CommandRunner: Send + Sync {
         dir: Option<&Path>,
         timeout: Duration,
         cancel: CancellationToken,
+        _groups: &ProcessGroups,
     ) -> (RunOutput, bool) {
         tokio::select! {
             biased;
@@ -77,8 +78,9 @@ impl CommandRunner for ShellRunner {
         dir: Option<&Path>,
         timeout: Duration,
         cancel: CancellationToken,
+        groups: &ProcessGroups,
     ) -> (RunOutput, bool) {
-        run_command_cancellable(cmd, dir, timeout, cancel).await
+        run_command_tracked(cmd, dir, timeout, cancel, groups).await
     }
 }
 
@@ -232,6 +234,8 @@ pub struct Scheduler {
     running: Mutex<HashSet<i64>>,
     /// Cancelled by `shutdown`: running launches are killed.
     cancel: CancellationToken,
+    /// Process groups of in-flight launches, killed synchronously on shutdown.
+    groups: ProcessGroups,
 }
 
 /// Releases a check's "running" slot even if the run future is dropped.
@@ -278,13 +282,17 @@ impl Scheduler {
             notifier,
             running: Mutex::new(HashSet::new()),
             cancel: CancellationToken::new(),
+            groups: ProcessGroups::default(),
         }
     }
 
     /// Kills running launches (their runs end interrupted) and stops the
     /// tick loop from firing new hand-offs.
+    /// The process groups are SIGKILLed before returning: the app may exit
+    /// before the cancelled launch tasks get to do it themselves.
     pub fn shutdown(&self) {
         self.cancel.cancel();
+        self.groups.kill_all();
     }
 
     fn notify_task(&self, task: &crate::Task, body: String) {
@@ -336,6 +344,7 @@ impl Scheduler {
                 dir,
                 Duration::from_secs(launcher.timeout_secs),
                 self.cancel.child_token(),
+                &self.groups,
             )
             .await;
         let reason = failure_reason(&output, interrupted);

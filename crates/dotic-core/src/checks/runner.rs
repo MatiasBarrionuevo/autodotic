@@ -69,6 +69,38 @@ fn error_output(msg: String) -> RunOutput {
     }
 }
 
+/// Process-group ids of commands currently running, so a shutdown can kill
+/// them synchronously (the app may exit before a cancelled run's task gets to).
+#[derive(Clone, Default)]
+pub struct ProcessGroups(Arc<Mutex<std::collections::HashSet<u32>>>);
+
+impl ProcessGroups {
+    fn add(&self, pid: u32) {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).insert(pid);
+    }
+
+    fn remove(&self, pid: u32) {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&pid);
+    }
+
+    /// SIGKILLs every registered group right now (no-op off unix).
+    pub fn kill_all(&self) {
+        let pids: Vec<u32> = self
+            .0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .copied()
+            .collect();
+        for pid in pids {
+            kill_group_signal(Some(pid));
+        }
+    }
+}
+
 /// Runs `command` via `$SHELL -lc` in its own process group. On timeout the
 /// whole group is SIGKILLed (non-unix: only the child is killed) and the
 /// output captured so far is returned with `timed_out = true`.
@@ -90,6 +122,25 @@ pub async fn run_command_cancellable(
     working_dir: Option<&Path>,
     timeout: Duration,
     cancel: CancellationToken,
+) -> (RunOutput, bool) {
+    run_command_tracked(
+        command,
+        working_dir,
+        timeout,
+        cancel,
+        &ProcessGroups::default(),
+    )
+    .await
+}
+
+/// Like [`run_command_cancellable`], registering the child's process group in
+/// `groups` while it runs.
+pub async fn run_command_tracked(
+    command: &str,
+    working_dir: Option<&Path>,
+    timeout: Duration,
+    cancel: CancellationToken,
+    groups: &ProcessGroups,
 ) -> (RunOutput, bool) {
     if let Some(dir) = working_dir {
         if !dir.is_dir() {
@@ -121,6 +172,9 @@ pub async fn run_command_cancellable(
         Err(e) => return (error_output(format!("failed to spawn command: {e}")), false),
     };
     let pid = child.id();
+    if let Some(p) = pid {
+        groups.add(p);
+    }
     let out_pipe = child.stdout.take().expect("stdout piped");
     let err_pipe = child.stderr.take().expect("stderr piped");
 
@@ -141,6 +195,7 @@ pub async fn run_command_cancellable(
         _ = tokio::time::sleep(timeout) => End::TimedOut,
         _ = cancel.cancelled() => End::Cancelled,
     };
+    // `shutdown` may already have killed the group; the child is reaped below.
     let (exit_code, timed_out, interrupted) = match end {
         End::Exited(code) => {
             // Checks are probes and launches must not outlive their run:
@@ -157,6 +212,10 @@ pub async fn run_command_cancellable(
             (None, false, true)
         }
     };
+
+    if let Some(p) = pid {
+        groups.remove(p);
+    }
 
     // Let the readers hit EOF briefly, then stop reading.
     let _ = tokio::time::timeout(READ_GRACE, async {
