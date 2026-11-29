@@ -535,6 +535,9 @@ impl Service {
             if before.current_hash() != expected_hash {
                 return Err(Error::Invalid("check changed since you reviewed it".into()));
             }
+            // Approving (e.g. a rejected check) arms its hand-off: same rules
+            // as setting it (launcher usable, no scheduled time hand-off).
+            handoff::check_handoff_def(tx, &task, &before.def)?;
             let mut c = before.clone();
             c.approval = ApprovalState::Approved;
             c.approved_hash = Some(def_hash(&c.def));

@@ -755,3 +755,50 @@ fn check_trigger_requires_an_approved_running_handoff_check() {
         assert_eq!(detail(&env, id).task.agent_policy, AgentPolicy::HumanOnly);
     }
 }
+
+#[test]
+fn approving_rejected_handoff_check_respects_time_handoff() {
+    let env = setup();
+    let id = task(&env, AgentPolicy::HumanOnly);
+    let c = env.svc.set_check(&agent(), id, handoff_def(env.l)).unwrap();
+    env.svc.reject_check(&Actor::Human, c.id).unwrap();
+    env.svc
+        .set_handoff(&Actor::Human, id, later(), None)
+        .unwrap();
+    assert!(matches!(
+        env.svc
+            .approve_check(&Actor::Human, c.id, &c.current_hash()),
+        Err(Error::Invalid(_))
+    ));
+    let ch = env
+        .store
+        .tx(|tx| cdb::get_check(tx, c.id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(ch.approval, ApprovalState::Rejected);
+}
+
+#[test]
+fn approving_rejected_handoff_check_with_disabled_launcher_is_invalid() {
+    let env = setup();
+    let m = other_launcher(&env);
+    let id = task(&env, AgentPolicy::HumanOnly);
+    let c = env.svc.set_check(&agent(), id, handoff_def(m)).unwrap();
+    env.svc.reject_check(&Actor::Human, c.id).unwrap();
+    // A rejected check doesn't hold its launcher in use.
+    env.svc
+        .update_launcher(
+            &Actor::Human,
+            m,
+            LauncherInput {
+                enabled: false,
+                ..launcher_input("M", "other {id}")
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        env.svc
+            .approve_check(&Actor::Human, c.id, &c.current_hash()),
+        Err(Error::Invalid(_))
+    ));
+}
