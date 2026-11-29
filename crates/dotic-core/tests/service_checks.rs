@@ -636,3 +636,34 @@ fn record_run_skips_last_match_when_definition_changed_mid_run() {
     let got = env.svc.get_task(&Actor::Human, id).unwrap().check.unwrap();
     assert_eq!(got.last_match, Some(true));
 }
+
+#[test]
+fn get_check_runs_limit_is_clamped_to_200() {
+    let env = setup();
+    let id = task(&env, AgentPolicy::HumanOnly);
+    let c = env
+        .svc
+        .set_check(&Actor::Human, id, def(Some("echo")))
+        .unwrap();
+    env.store
+        .tx(|tx| {
+            for _ in 0..205 {
+                cdb::insert_run(
+                    tx,
+                    &CheckRun {
+                        check_id: c.id,
+                        ..run("x")
+                    },
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let runs = env.svc.get_check_runs(&Actor::Human, c.id, 10_000).unwrap();
+    assert_eq!(runs.len(), 200);
+    let runs = env
+        .svc
+        .get_check_runs(&agent("a"), c.id, usize::MAX)
+        .unwrap();
+    assert_eq!(runs.len(), 200);
+}

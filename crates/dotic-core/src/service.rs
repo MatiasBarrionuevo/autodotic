@@ -18,6 +18,9 @@ use std::sync::Arc;
 /// How long a claim lasts without activity from the claiming agent.
 pub const CLAIM_LEASE: Duration = Duration::hours(2);
 
+/// Upper bound on runs returned by one `get_check_runs` call.
+pub const MAX_CHECK_RUNS: usize = 200;
+
 #[derive(Debug, Clone)]
 pub struct NewTask {
     pub title: String,
@@ -592,7 +595,8 @@ impl Service {
         })
     }
 
-    /// Newest runs first. Agents get empty stdout/stderr unless the task is `AgentOk`.
+    /// Newest runs first, at most `MAX_CHECK_RUNS`. Agents get empty
+    /// stdout/stderr unless the task is `AgentOk`.
     pub fn get_check_runs(
         &self,
         actor: &Actor,
@@ -604,7 +608,7 @@ impl Service {
             let check = load_check(tx, check_id)?;
             let task = load(tx, check.task_id)?;
             authorize(actor, Some(&task), &Action::Read, now)?;
-            let mut runs = cdb::list_runs(tx, check_id, limit)?;
+            let mut runs = cdb::list_runs(tx, check_id, limit.min(MAX_CHECK_RUNS))?;
             if matches!(actor, Actor::Agent(_)) && task.agent_policy == AgentPolicy::HumanOnly {
                 for r in &mut runs {
                     r.output.stdout.clear();
