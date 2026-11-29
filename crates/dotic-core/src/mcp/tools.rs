@@ -3,10 +3,11 @@
 //! The actor always comes from the verified token (`auth::layer`), never
 //! from tool arguments.
 
-use crate::checks::{ApprovalState, Check, CheckDef};
+use crate::checks::{ApprovalState, Check, CheckDef, StopReason};
 use crate::service::{NewTask, Service, TaskDetail, TaskPatch};
 use crate::{
-    ActivityEntry, Actor, AgentPolicy, Comment, Error, SourceContext, Status, Task, TaskFilter,
+    ActivityEntry, Actor, AgentPolicy, Comment, Error, HandoffState, SourceContext, Status, Task,
+    TaskFilter,
 };
 use chrono::{DateTime, Utc};
 use http::request::Parts;
@@ -17,6 +18,7 @@ use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::{tool, tool_handler, tool_router, ErrorData, ServerHandler};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::HashMap;
 
 type ToolResult = std::result::Result<CallToolResult, ErrorData>;
 
@@ -117,7 +119,12 @@ pub struct AddCommentArgs {
 #[serde(deny_unknown_fields)]
 pub struct ProposeCheckArgs {
     pub task_id: i64,
+    /// Leave `handoff_launcher_id` unset; name the launcher in `handoff_launcher`.
     pub check: CheckDef,
+    /// Name of an enabled launcher (see list_launchers) to hand the task to
+    /// when the check condition starts matching.
+    #[serde(default)]
+    pub handoff_launcher: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -141,11 +148,19 @@ struct AgentCheckView {
     paused: bool,
     last_match: Option<bool>,
     next_run_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    handoff_launcher: Option<String>,
+    stopped_reason: Option<StopReason>,
 }
 
-impl From<Check> for AgentCheckView {
-    fn from(c: Check) -> Self {
+impl AgentCheckView {
+    fn new(c: Check, names: &HashMap<i64, String>) -> Self {
         AgentCheckView {
+            handoff_launcher: c
+                .def
+                .handoff_launcher_id
+                .and_then(|id| names.get(&id).cloned()),
+            stopped_reason: c.stopped_reason,
             id: c.id,
             def: c.def,
             approval: c.approval,
@@ -155,6 +170,23 @@ impl From<Check> for AgentCheckView {
             next_run_at: c.next_run_at,
         }
     }
+}
+
+/// Launcher id -> name, for showing agents names instead of ids.
+fn launcher_names(svc: &Service, actor: &Actor) -> crate::Result<HashMap<i64, String>> {
+    Ok(svc
+        .list_launchers(actor)?
+        .into_iter()
+        .map(|l| (l.id, l.name))
+        .collect())
+}
+
+/// A task's hand-off as agents see it.
+#[derive(Debug, Serialize)]
+struct AgentHandoffView {
+    state: HandoffState,
+    at: Option<DateTime<Utc>>,
+    launcher: Option<String>,
 }
 
 /// A history entry as agents see it: who did what and which fields changed,
@@ -217,12 +249,22 @@ struct AgentTaskView {
     task: Task,
     comments: Vec<Comment>,
     activity: Vec<AgentActivityEntry>,
+    handoff: AgentHandoffView,
     check: Option<AgentCheckView>,
 }
 
-impl From<TaskDetail> for AgentTaskView {
-    fn from(d: TaskDetail) -> Self {
+impl AgentTaskView {
+    fn new(d: TaskDetail, names: &HashMap<i64, String>) -> Self {
         AgentTaskView {
+            handoff: AgentHandoffView {
+                state: d.task.handoff.state,
+                at: d.task.handoff.at,
+                launcher: d
+                    .task
+                    .handoff
+                    .launcher_id
+                    .and_then(|id| names.get(&id).cloned()),
+            },
             task: d.task,
             comments: d.comments,
             activity: d
@@ -230,7 +272,7 @@ impl From<TaskDetail> for AgentTaskView {
                 .into_iter()
                 .map(AgentActivityEntry::from)
                 .collect(),
-            check: d.check.map(AgentCheckView::from),
+            check: d.check.map(|c| AgentCheckView::new(c, names)),
         }
     }
 }
@@ -317,7 +359,8 @@ impl DoticTools {
     ) -> ToolResult {
         let svc = self.service.clone();
         run(&parts, move |actor| {
-            svc.get_task(actor, a.task_id).map(AgentTaskView::from)
+            let d = svc.get_task(actor, a.task_id)?;
+            Ok(AgentTaskView::new(d, &launcher_names(&svc, actor)?))
         })
         .await
     }
@@ -420,7 +463,7 @@ impl DoticTools {
     }
 
     #[tool(
-        description = "Propose (or replace) the task's scheduled check. Every proposal, with or without a command (a command-less check is a plain recurring reminder), waits for human approval in the app; nothing runs and commands never run until approved, and every proposal you make resets approval to pending."
+        description = "Propose (or replace) the task's scheduled check. Every proposal, with or without a command (a command-less check is a plain recurring reminder), waits for human approval in the app; nothing runs and commands never run until approved, and every proposal you make resets approval to pending. Set handoff_launcher (a name from list_launchers) to make it a hand-off check: once a human approves it, when the condition starts matching the task flips to agent-ok and the named launcher runs."
     )]
     async fn propose_check(
         &self,
@@ -429,10 +472,58 @@ impl DoticTools {
     ) -> ToolResult {
         let svc = self.service.clone();
         run(&parts, move |actor| {
-            svc.set_check(actor, a.task_id, a.check)
-                .map(AgentCheckView::from)
+            let mut check = a.check;
+            if check.handoff_launcher_id.is_some() {
+                return Err(Error::Invalid(
+                    "use handoff_launcher (a launcher name) instead of handoff_launcher_id".into(),
+                ));
+            }
+            if let Some(name) = a.handoff_launcher {
+                let launcher = svc
+                    .list_launchers(actor)?
+                    .into_iter()
+                    .find(|l| l.enabled && l.name == name)
+                    .ok_or_else(|| {
+                        Error::Invalid(format!("unknown or disabled launcher: {name}"))
+                    })?;
+                check.handoff_launcher_id = Some(launcher.id);
+            }
+            let c = svc.set_check(actor, a.task_id, check)?;
+            Ok(AgentCheckView::new(c, &launcher_names(&svc, actor)?))
         })
         .await
+    }
+
+    #[tool(
+        description = "List the enabled launchers (name, is_default, command) that a hand-off check can name in propose_check."
+    )]
+    async fn list_launchers(&self, Extension(parts): Extension<Parts>) -> ToolResult {
+        let svc = self.service.clone();
+        run(&parts, move |actor| {
+            Ok(svc
+                .list_launchers(actor)?
+                .into_iter()
+                .filter(|l| l.enabled)
+                .map(|l| {
+                    serde_json::json!({
+                        "name": l.name, "is_default": l.is_default, "command": l.command
+                    })
+                })
+                .collect::<Vec<_>>())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Disarm a task's armed hand-off (scheduled or check-based); allowed on any task."
+    )]
+    async fn cancel_handoff(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(a): Parameters<TaskIdArgs>,
+    ) -> ToolResult {
+        let svc = self.service.clone();
+        run(&parts, move |actor| svc.cancel_handoff(actor, a.task_id)).await
     }
 
     #[tool(
