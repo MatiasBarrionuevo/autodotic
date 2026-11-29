@@ -16,12 +16,14 @@ use crate::{
 use chrono::{DateTime, Utc};
 use rusqlite::Transaction;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Deserialize)]
 pub struct LauncherInput {
     pub name: String,
     pub command: String,
+    #[serde(default)]
     pub working_dir: Option<String>,
     /// `None` means the default of 1800 s.
+    #[serde(default)]
     pub timeout_secs: Option<u64>,
     pub enabled: bool,
 }
@@ -575,6 +577,27 @@ impl Service {
                 log_launcher(tx, actor, "launcher_updated", Some(&target), Some(&l), now)?;
             }
             Ok(l)
+        })
+    }
+
+    /// Most recent launch runs first, for exactly one of a task or a launcher.
+    pub fn list_launch_runs(
+        &self,
+        actor: &Actor,
+        task_id: Option<i64>,
+        launcher_id: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<LaunchRun>> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            authorize(actor, None, &Action::Read, now)?;
+            match (task_id, launcher_id) {
+                (Some(t), None) => ldb::list_launch_runs(tx, t, limit),
+                (None, Some(l)) => ldb::list_launch_runs_for_launcher(tx, l, limit),
+                _ => Err(Error::Invalid(
+                    "give exactly one of task_id or launcher_id".into(),
+                )),
+            }
         })
     }
 

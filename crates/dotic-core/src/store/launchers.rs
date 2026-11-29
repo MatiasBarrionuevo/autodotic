@@ -201,6 +201,21 @@ pub fn list_launch_runs(tx: &Transaction, task_id: i64, limit: usize) -> Result<
     rows.map(|r| r?).collect()
 }
 
+/// Most recent runs of one launcher first.
+pub fn list_launch_runs_for_launcher(
+    tx: &Transaction,
+    launcher_id: i64,
+    limit: usize,
+) -> Result<Vec<LaunchRun>> {
+    let sql = format!(
+        "SELECT {RUN_COLS} FROM launch_runs WHERE launcher_id = ?1 ORDER BY id DESC LIMIT ?2"
+    );
+    let mut stmt = tx.prepare(&sql)?;
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let rows = stmt.query_map(params![launcher_id, limit], |r| Ok(row_to_run(r)))?;
+    rows.map(|r| r?).collect()
+}
+
 /// True when the task has a launch run that hasn't ended.
 pub fn has_unfinished_launch(tx: &Transaction, task_id: i64) -> Result<bool> {
     Ok(tx.query_row(

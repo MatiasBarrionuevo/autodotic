@@ -6,7 +6,8 @@ use crate::startup::McpServer;
 use crate::{notifier, tray};
 use chrono::{DateTime, Utc};
 use dotic_core::checks::{Check, CheckDef, CheckRun};
-use dotic_core::service::{NewTask, Service, TaskDetail, TaskPatch};
+use dotic_core::launchers::{LaunchRun, LaunchTrigger, Launcher};
+use dotic_core::service::{LauncherInput, NewTask, Service, TaskDetail, TaskPatch};
 use dotic_core::tokens::{self, AgentToken};
 use dotic_core::{
     ActivityEntry, Actor, AgentPolicy, Comment, SourceContext, Status, Store, Task, TaskFilter,
@@ -227,6 +228,22 @@ impl From<TaskDetail> for TaskDetailDto {
     }
 }
 
+/// A launcher plus the ids of tasks whose armed hand-off uses it.
+#[derive(Debug, Serialize)]
+pub struct LauncherDto {
+    #[serde(flatten)]
+    pub launcher: Launcher,
+    pub used_by: Vec<i64>,
+}
+
+fn launcher_dto(state: &AppState, launcher: Launcher) -> CmdResult<LauncherDto> {
+    let used_by = state
+        .service
+        .launcher_users(&HUMAN, launcher.id)
+        .map_err(err)?;
+    Ok(LauncherDto { launcher, used_by })
+}
+
 #[derive(Debug, Serialize)]
 pub struct PendingCheckDto {
     pub task: Task,
@@ -380,9 +397,135 @@ pub async fn delete_check(app: AppHandle, state: State<'_, AppState>, id: i64) -
 
 #[tauri::command]
 pub async fn run_now(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
-    let result = crate::startup::run_check_now(&state.service, &state.scheduler, id).await;
+    // Errors surface here; the run itself (which may hand off and wait on a
+    // launcher) continues in the background.
+    let run = crate::startup::run_check_now(&state.service, &state.scheduler, id).map_err(err);
     publish_change(&app);
-    result.map_err(err)
+    let run = run?;
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = run.await {
+            eprintln!("run now failed: {e}");
+        }
+        publish_change(&app);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn list_launchers(state: State<'_, AppState>) -> CmdResult<Vec<LauncherDto>> {
+    let all = state.service.list_launchers(&HUMAN).map_err(err)?;
+    all.into_iter().map(|l| launcher_dto(&state, l)).collect()
+}
+
+#[tauri::command]
+pub async fn create_launcher(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: LauncherInput,
+) -> CmdResult<LauncherDto> {
+    let l = state.service.create_launcher(&HUMAN, input).map_err(err)?;
+    publish_change(&app);
+    launcher_dto(&state, l)
+}
+
+#[tauri::command]
+pub async fn update_launcher(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+    input: LauncherInput,
+) -> CmdResult<LauncherDto> {
+    let l = state
+        .service
+        .update_launcher(&HUMAN, id, input)
+        .map_err(err)?;
+    publish_change(&app);
+    launcher_dto(&state, l)
+}
+
+#[tauri::command]
+pub async fn delete_launcher(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
+    state.service.delete_launcher(&HUMAN, id).map_err(err)?;
+    publish_change(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_default_launcher(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+) -> CmdResult<LauncherDto> {
+    let l = state
+        .service
+        .set_default_launcher(&HUMAN, id)
+        .map_err(err)?;
+    publish_change(&app);
+    launcher_dto(&state, l)
+}
+
+#[tauri::command]
+pub async fn set_handoff(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: i64,
+    at: DateTime<Utc>,
+    launcher_id: Option<i64>,
+) -> CmdResult<Task> {
+    let t = state
+        .service
+        .set_handoff(&HUMAN, task_id, at, launcher_id)
+        .map_err(err)?;
+    publish_change(&app);
+    Ok(t)
+}
+
+#[tauri::command]
+pub async fn cancel_handoff(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: i64,
+) -> CmdResult<Task> {
+    let t = state.service.cancel_handoff(&HUMAN, task_id).map_err(err)?;
+    publish_change(&app);
+    Ok(t)
+}
+
+/// Hands the task off now (also "Launch again"): the hand-off is recorded
+/// before returning, the launch runs in the background.
+#[tauri::command]
+pub async fn hand_off_now(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: i64,
+    launcher_id: Option<i64>,
+) -> CmdResult<Task> {
+    let ticket = state
+        .service
+        .hand_off(&HUMAN, task_id, launcher_id, LaunchTrigger::Manual)
+        .map_err(err)?;
+    let task = ticket.task.clone();
+    publish_change(&app);
+    let scheduler = state.scheduler.clone();
+    tauri::async_runtime::spawn(async move {
+        scheduler.launch(ticket).await;
+        publish_change(&app);
+    });
+    Ok(task)
+}
+
+/// Runs of exactly one of a task (hand-off panel) or a launcher (Settings).
+#[tauri::command]
+pub async fn list_launch_runs(
+    state: State<'_, AppState>,
+    task_id: Option<i64>,
+    launcher_id: Option<i64>,
+    limit: usize,
+) -> CmdResult<Vec<LaunchRun>> {
+    state
+        .service
+        .list_launch_runs(&HUMAN, task_id, launcher_id, limit)
+        .map_err(err)
 }
 
 #[tauri::command]
