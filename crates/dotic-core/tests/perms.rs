@@ -24,6 +24,7 @@ fn task(policy: AgentPolicy, status: Status, claim: Option<Claim>) -> Task {
         created_by: Actor::Human,
         source: None,
         claim,
+        handoff: Default::default(),
         created_at: now(),
         updated_at: now(),
     }

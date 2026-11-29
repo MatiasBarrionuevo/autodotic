@@ -570,6 +570,7 @@ mod tests {
                 combinator: Combinator::All,
                 notify_mode: NotifyMode::OnMatch,
                 timeout_secs: 60,
+                handoff_launcher_id: None,
             },
             approval: dotic_core::checks::ApprovalState::Pending,
             approved_hash: None,
@@ -578,6 +579,8 @@ mod tests {
             paused: false,
             last_match: None,
             next_run_at: None,
+            stopped_reason: None,
+            run_requested: false,
         }
     }
 
@@ -608,6 +611,7 @@ mod tests {
             source: None,
             claim: None,
             created_at: now,
+            handoff: Default::default(),
             updated_at: now,
         };
         let v = serde_json::to_value(TaskListItemDto::from((t, true))).unwrap();

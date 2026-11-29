@@ -192,6 +192,7 @@ impl Service {
                 created_by: actor.clone(),
                 source: input.source,
                 claim: None,
+                handoff: crate::model::HandoffInfo::default(),
                 created_at: now,
                 updated_at: now,
             };
@@ -481,6 +482,8 @@ impl Service {
                 },
                 paused: matches!(task.status, Status::Done | Status::Cancelled),
                 last_match: None,
+                stopped_reason: None,
+                run_requested: false,
             };
             if existing.is_some() {
                 cdb::update_check(tx, &c)?;

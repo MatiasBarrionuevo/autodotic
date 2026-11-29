@@ -59,6 +59,8 @@ pub enum Combinator {
 pub enum NotifyMode {
     Always,
     OnMatch,
+    /// Like `OnMatch`, and the first match also hands the task to an agent.
+    OnMatchHandoff,
 }
 
 /// Cron expressions are evaluated in the system local timezone.
@@ -81,6 +83,8 @@ pub struct CheckDef {
     pub combinator: Combinator,
     pub notify_mode: NotifyMode,
     pub timeout_secs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_launcher_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -100,6 +104,13 @@ pub enum ApprovalState {
     Rejected,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    HandedOff,
+    Cancelled,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Check {
     pub id: i64,
@@ -112,6 +123,8 @@ pub struct Check {
     pub paused: bool,
     pub last_match: Option<bool>,
     pub next_run_at: Option<DateTime<Utc>>,
+    pub stopped_reason: Option<StopReason>,
+    pub run_requested: bool,
 }
 
 impl Check {

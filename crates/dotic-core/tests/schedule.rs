@@ -11,6 +11,7 @@ fn def(schedule: Schedule) -> CheckDef {
         combinator: Combinator::All,
         notify_mode: NotifyMode::Always,
         timeout_secs: 60,
+        handoff_launcher_id: None,
     }
 }
 

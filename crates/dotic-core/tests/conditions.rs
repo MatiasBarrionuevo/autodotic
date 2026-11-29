@@ -152,6 +152,7 @@ fn base() -> CheckDef {
         combinator: Combinator::All,
         notify_mode: NotifyMode::OnMatch,
         timeout_secs: 60,
+        handoff_launcher_id: None,
     }
 }
 

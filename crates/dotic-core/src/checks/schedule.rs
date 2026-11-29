@@ -2,7 +2,7 @@ use chrono::{DateTime, Duration, Local, Utc};
 use croner::{parser::CronParser, Cron};
 use regex::Regex;
 
-use super::model::{CheckDef, Condition, Schedule};
+use super::model::{CheckDef, Condition, NotifyMode, Schedule};
 use crate::error::Error;
 
 fn parse_cron(expr: &str) -> Result<Cron, Error> {
@@ -42,6 +42,20 @@ pub fn validate(def: &CheckDef) -> Result<(), Error> {
     if !(1..=3600).contains(&def.timeout_secs) {
         return Err(Error::Invalid(
             "timeout_secs must be between 1 and 3600".into(),
+        ));
+    }
+    if def.notify_mode == NotifyMode::OnMatchHandoff {
+        if def.command.is_none() {
+            return Err(Error::Invalid("on_match_handoff requires a command".into()));
+        }
+        if def.handoff_launcher_id.is_none() {
+            return Err(Error::Invalid(
+                "on_match_handoff requires handoff_launcher_id".into(),
+            ));
+        }
+    } else if def.handoff_launcher_id.is_some() {
+        return Err(Error::Invalid(
+            "handoff_launcher_id requires notify_mode on_match_handoff".into(),
         ));
     }
     Ok(())

@@ -194,6 +194,7 @@ mod tests {
             combinator: Combinator::All,
             notify_mode: NotifyMode::Always,
             timeout_secs: 10,
+            handoff_launcher_id: None,
         };
         let check = core.service.set_check(&Actor::Human, task.id, def).unwrap();
         let before = core.service.data_fingerprint().unwrap();
@@ -240,6 +241,7 @@ mod tests {
             combinator: Combinator::All,
             notify_mode: NotifyMode::Always,
             timeout_secs: 10,
+            handoff_launcher_id: None,
         };
         let agent = Actor::Agent("cc".into());
         let check = core.service.set_check(&agent, task.id, def).unwrap();

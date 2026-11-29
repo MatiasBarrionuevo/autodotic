@@ -60,6 +60,7 @@ fn def(mode: NotifyMode, conds: Vec<Condition>) -> CheckDef {
         combinator: Combinator::All,
         notify_mode: mode,
         timeout_secs: 60,
+        handoff_launcher_id: None,
     }
 }
 
