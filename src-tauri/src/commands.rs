@@ -438,9 +438,11 @@ pub async fn get_settings(state: State<'_, AppState>) -> CmdResult<Settings> {
     Ok(lock(&state.settings).clone())
 }
 
-/// Saves and applies the settings. A port change restarts the MCP server;
-/// if the new port cannot be bound the settings stay saved, a notification
-/// is shown and the error is returned.
+/// Applies and saves the settings. A port change first binds the new port;
+/// only then is the old server stopped and the new port saved. If the new
+/// port cannot be bound the old server and saved port stay, the other
+/// settings are still applied, a notification is shown and the error is
+/// returned.
 #[tauri::command]
 pub async fn set_settings(
     app: AppHandle,
@@ -452,15 +454,21 @@ pub async fn set_settings(
     if settings.launch_at_login != old.launch_at_login {
         apply_autostart(&app, settings.launch_at_login)?;
     }
-    settings
-        .save(&state.settings_path)
-        .map_err(|e| format!("couldn't save settings: {e}"))?;
-    *lock(&state.settings) = settings.clone();
+    let mut applied = settings.clone();
+    let mut port_error = None;
     if settings.mcp_port != old.mcp_port {
         if let Err(msg) = state.mcp.start(settings.mcp_port).await {
-            notifier::notify_system(&app, &msg);
-            return Err(msg);
+            applied.mcp_port = old.mcp_port;
+            port_error = Some(msg);
         }
+    }
+    applied
+        .save(&state.settings_path)
+        .map_err(|e| format!("couldn't save settings: {e}"))?;
+    *lock(&state.settings) = applied;
+    if let Some(msg) = port_error {
+        notifier::notify_system(&app, &msg);
+        return Err(msg);
     }
     Ok(())
 }

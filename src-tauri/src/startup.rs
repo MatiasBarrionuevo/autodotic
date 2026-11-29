@@ -31,10 +31,10 @@ impl McpServer {
         }
     }
 
-    /// Stops any running server, then serves on `port`. The error is the
-    /// user-facing message to show in a notification.
+    /// Serves on `port`; only once the new listener is bound is the
+    /// previous server (if any) stopped. On failure the previous server keeps
+    /// running. The error is the user-facing message to show in a notification.
     pub async fn start(&self, port: u16) -> Result<SocketAddr, String> {
-        self.stop();
         let token = CancellationToken::new();
         let addr = serve_mcp(
             self.service.clone(),
@@ -49,7 +49,14 @@ impl McpServer {
             }
             e => format!("MCP server couldn't start: {e}"),
         })?;
-        *self.shutdown.lock().unwrap_or_else(|p| p.into_inner()) = Some(token);
+        let previous = self
+            .shutdown
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .replace(token);
+        if let Some(t) = previous {
+            t.cancel();
+        }
         Ok(addr)
     }
 
@@ -175,6 +182,30 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         assert!(closed, "old MCP server still answering");
+        core.mcp.stop();
+    }
+
+    #[tokio::test]
+    async fn failed_port_change_keeps_the_old_server_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = start_core(dir.path(), &settings(0), Arc::new(NoNotifier))
+            .await
+            .unwrap();
+        let old = core.mcp_status.clone().unwrap();
+        let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = busy.local_addr().unwrap().port();
+        assert_eq!(
+            core.mcp.start(port).await.unwrap_err(),
+            format!("MCP server couldn't start: port {port} is in use")
+        );
+        // Give a wrongly cancelled server time to shut down.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let st = reqwest::Client::new()
+            .post(format!("http://{old}/mcp"))
+            .send()
+            .await
+            .expect("old MCP server must keep answering");
+        assert_eq!(st.status().as_u16(), 401);
         core.mcp.stop();
     }
 }
