@@ -28,6 +28,7 @@ pub enum Action {
     Delete,
     ProposeCheck,
     ApproveCheck,
+    DeleteCheck,
     ManageTokens,
 }
 
@@ -68,6 +69,7 @@ pub fn authorize(
         Action::Delete => forbidden("agents cannot delete tasks"),
         Action::Cancel => forbidden("agents cannot cancel tasks"),
         Action::ApproveCheck => forbidden("agents cannot approve checks"),
+        Action::DeleteCheck => forbidden("agents cannot delete checks"),
         Action::ManageTokens => forbidden("agents cannot manage tokens"),
         Action::Claim => {
             let t = task.expect("task presence checked above");

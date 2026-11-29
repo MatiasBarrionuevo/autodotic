@@ -81,6 +81,7 @@ fn all_actions() -> Vec<Action> {
         Action::Delete,
         Action::ProposeCheck,
         Action::ApproveCheck,
+        Action::DeleteCheck,
         Action::ManageTokens,
     ]
 }
@@ -241,6 +242,7 @@ fn agent_never_deletes_approves_cancels_or_manages_tokens() {
     for a in [
         Action::Delete,
         Action::ApproveCheck,
+        Action::DeleteCheck,
         Action::Cancel,
         Action::ManageTokens,
     ] {

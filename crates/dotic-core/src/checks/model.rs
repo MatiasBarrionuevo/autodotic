@@ -70,7 +70,8 @@ pub enum Schedule {
     Cron { expr: String },
 }
 
-/// `command: None` is a plain recurring reminder and needs no approval.
+/// `command: None` is a plain recurring reminder; like any check it runs only
+/// once a human approved it (human-set checks are approved as set).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CheckDef {
     pub command: Option<String>,
@@ -119,12 +120,12 @@ impl Check {
         super::def_hash(&self.def)
     }
 
-    /// A command only runs when a human approved exactly this definition.
+    /// A check (with or without a command) only runs when a human approved
+    /// exactly this definition.
     pub fn is_runnable(&self) -> bool {
         !self.paused
-            && (self.def.command.is_none()
-                || (self.approval == ApprovalState::Approved
-                    && self.approved_hash.as_deref() == Some(super::def_hash(&self.def).as_str())))
+            && self.approval == ApprovalState::Approved
+            && self.approved_hash.as_deref() == Some(super::def_hash(&self.def).as_str())
     }
 }
 

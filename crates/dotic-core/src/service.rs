@@ -422,8 +422,8 @@ impl Service {
     }
 
     /// Creates or replaces the task's single check. Agents may propose on any
-    /// task but their command definitions stay `Pending` until a human
-    /// approves; human edits and command-less reminders are approved as set.
+    /// task but every proposal (with or without a command) stays `Pending`
+    /// until a human approves; human edits are approved as set.
     pub fn set_check(&self, actor: &Actor, task_id: i64, def: CheckDef) -> Result<Check> {
         validate(&def)?;
         let now = self.clock.now();
@@ -431,7 +431,7 @@ impl Service {
             let task = load(tx, task_id)?;
             authorize(actor, Some(&task), &Action::ProposeCheck, now)?;
             let existing = cdb::get_check_for_task(tx, task_id)?;
-            let trusted = matches!(actor, Actor::Human) || def.command.is_none();
+            let trusted = matches!(actor, Actor::Human);
             let (approval, approved_hash, approved_at) = if trusted {
                 (ApprovalState::Approved, Some(def_hash(&def)), Some(now))
             } else {
@@ -528,6 +528,26 @@ impl Service {
                 now,
             )?;
             Ok(c)
+        })
+    }
+
+    /// Human only: removes the check and its run history.
+    pub fn delete_check(&self, actor: &Actor, check_id: i64) -> Result<()> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let before = load_check(tx, check_id)?;
+            let task = load(tx, before.task_id)?;
+            authorize(actor, Some(&task), &Action::DeleteCheck, now)?;
+            cdb::delete_check(tx, check_id)?;
+            log_check(
+                tx,
+                actor,
+                task.id,
+                "check_deleted",
+                Some(&before),
+                None,
+                now,
+            )
         })
     }
 

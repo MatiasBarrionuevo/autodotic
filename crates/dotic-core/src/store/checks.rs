@@ -98,6 +98,14 @@ pub fn get_check_for_task(tx: &Transaction, task_id: i64) -> Result<Option<Check
         .transpose()
 }
 
+/// Deletes the check; its runs go with it (`ON DELETE CASCADE`).
+pub fn delete_check(tx: &Transaction, id: i64) -> Result<()> {
+    if tx.execute("DELETE FROM checks WHERE id = ?1", [id])? == 0 {
+        return Err(Error::NotFound);
+    }
+    Ok(())
+}
+
 pub fn list_pending(tx: &Transaction) -> Result<Vec<Check>> {
     let sql = format!("SELECT {CHECK_COLS} FROM checks WHERE approval = 'pending' ORDER BY id");
     let mut stmt = tx.prepare(&sql)?;

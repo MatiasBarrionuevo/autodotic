@@ -414,18 +414,88 @@ fn get_check_runs_is_newest_first_and_limited() {
 }
 
 #[test]
-fn command_less_reminder_needs_no_approval() {
+fn agent_reminder_proposal_is_pending_and_not_runnable() {
     let env = setup();
     let id = task(&env, AgentPolicy::HumanOnly);
     let c = env.svc.set_check(&agent("a"), id, def(None)).unwrap();
+    assert_eq!(c.approval, ApprovalState::Pending);
+    assert!(!c.is_runnable());
+    let pending = env.svc.list_pending_checks(&Actor::Human).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(actions(&env, id).contains(&"check_proposed".to_string()));
+}
+
+#[test]
+fn human_reminder_is_approved_immediately() {
+    let env = setup();
+    let id = task(&env, AgentPolicy::HumanOnly);
+    let c = env.svc.set_check(&Actor::Human, id, def(None)).unwrap();
     assert_eq!(c.approval, ApprovalState::Approved);
     assert!(c.is_runnable());
-    assert!(env
+}
+
+#[test]
+fn unapproved_commandless_check_is_not_runnable() {
+    let env = setup();
+    let id = task(&env, AgentPolicy::HumanOnly);
+    let c = env.svc.set_check(&Actor::Human, id, def(None)).unwrap();
+    let mut unapproved = c.clone();
+    unapproved.approval = ApprovalState::Pending;
+    unapproved.approved_hash = None;
+    assert!(!unapproved.is_runnable());
+    let mut stale = c.clone();
+    stale.def.schedule = Schedule::Interval { every_secs: 600 };
+    assert!(!stale.is_runnable(), "hash must match for reminders too");
+}
+
+#[test]
+fn agent_cannot_delete_check() {
+    let env = setup();
+    let id = task(&env, AgentPolicy::AgentOk);
+    let c = env.svc.set_check(&Actor::Human, id, def(None)).unwrap();
+    let before = actions(&env, id);
+    assert!(matches!(
+        env.svc.delete_check(&agent("a"), c.id),
+        Err(Error::Forbidden(_))
+    ));
+    assert!(env.svc.get_task(&Actor::Human, id).unwrap().check.is_some());
+    assert_eq!(actions(&env, id), before);
+}
+
+#[test]
+fn human_delete_check_removes_it_and_its_runs() {
+    let env = setup();
+    let id = task(&env, AgentPolicy::HumanOnly);
+    let c = env
         .svc
-        .list_pending_checks(&Actor::Human)
-        .unwrap()
-        .is_empty());
-    assert!(actions(&env, id).contains(&"check_set".to_string()));
+        .set_check(&Actor::Human, id, def(Some("echo hi")))
+        .unwrap();
+    env.store
+        .tx(|tx| {
+            cdb::insert_run(
+                tx,
+                &CheckRun {
+                    check_id: c.id,
+                    ..run("x")
+                },
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    env.svc.delete_check(&Actor::Human, c.id).unwrap();
+    assert!(env.svc.get_task(&Actor::Human, id).unwrap().check.is_none());
+    assert!(matches!(
+        env.svc.get_check_runs(&Actor::Human, c.id, 10),
+        Err(Error::NotFound)
+    ));
+    assert_eq!(
+        actions(&env, id).last().map(String::as_str),
+        Some("check_deleted")
+    );
+    assert!(matches!(
+        env.svc.delete_check(&Actor::Human, c.id),
+        Err(Error::NotFound)
+    ));
 }
 
 #[test]

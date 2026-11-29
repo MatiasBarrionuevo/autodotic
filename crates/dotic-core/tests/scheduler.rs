@@ -229,6 +229,25 @@ async fn commandless_check_just_notifies() {
 }
 
 #[tokio::test]
+async fn agent_reminder_runs_only_after_approval_and_never_when_rejected() {
+    let env = setup(&[]);
+    let t = env.svc.create_task(&Actor::Human, nt("Stretch")).unwrap();
+    let mut d = def(NotifyMode::Always, vec![]);
+    d.command = None;
+    let c = env
+        .svc
+        .set_check(&Actor::Agent("a".into()), t.id, d)
+        .unwrap();
+    assert_eq!(c.approval, ApprovalState::Pending);
+    let r = step(&env).await;
+    assert_eq!((r.runs, r.notifications), (0, 0), "pending never runs");
+    env.svc.reject_check(&Actor::Human, c.id).unwrap();
+    let r = step(&env).await;
+    assert_eq!((r.runs, r.notifications), (0, 0), "rejected never runs");
+    assert!(env.notes.all().is_empty());
+}
+
+#[tokio::test]
 async fn due_reminder_notifies_once() {
     let env = setup(&[]);
     let mut n = nt("Call mum");
