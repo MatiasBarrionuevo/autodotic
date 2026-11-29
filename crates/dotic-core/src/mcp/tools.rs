@@ -20,6 +20,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 type ToolResult = std::result::Result<CallToolResult, ErrorData>;
 
+/// Second content block of a `create_task` result that attached no check.
+pub const CHECK_HINT: &str = "Tip: if finishing this task can be verified by a command (CI status, PR merged, deploy reachable, file exists), attach a check with propose_check(task_id, check) so the human is notified when it holds. Skip this if nothing can verify it.";
+
 /// Distinguishes an absent field (`None`) from an explicit `null` (`Some(None)`).
 fn double_option<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
     d: D,
@@ -74,6 +77,10 @@ pub struct CreateTaskArgs {
     /// Where this task came from (repo, branch, session link, note).
     #[serde(default)]
     pub source: Option<SourceContext>,
+    /// Optional check to propose with the task (same shape as propose_check's
+    /// `check`); it waits for human approval.
+    #[serde(default)]
+    pub check: Option<CheckDef>,
 }
 
 /// Omitted fields are left unchanged; `null` clears a clearable field.
@@ -254,23 +261,36 @@ fn actor(parts: &Parts) -> Option<Actor> {
     parts.extensions.get::<Actor>().cloned()
 }
 
-/// Runs a blocking service call and turns its outcome into a tool result.
+/// Runs a blocking service call and turns its outcome into a tool result
+/// with one JSON text block.
 async fn run<T, F>(parts: &Parts, f: F) -> ToolResult
 where
     T: Serialize + Send + 'static,
     F: FnOnce(&Actor) -> crate::Result<T> + Send + 'static,
 {
+    run_texts(parts, move |actor| Ok(vec![to_json(&f(actor)?)?])).await
+}
+
+/// Runs a blocking service call that yields several text blocks.
+async fn run_texts<F>(parts: &Parts, f: F) -> ToolResult
+where
+    F: FnOnce(&Actor) -> crate::Result<Vec<String>> + Send + 'static,
+{
     let Some(actor) = actor(parts) else {
         return tool_error("Not allowed: unauthenticated");
     };
     match tokio::task::spawn_blocking(move || f(&actor)).await {
-        Ok(Ok(value)) => match serde_json::to_string(&value) {
-            Ok(json) => Ok(CallToolResult::success(vec![ContentBlock::text(json)])),
-            Err(_) => tool_error("Internal error"),
-        },
+        Ok(Ok(texts)) => Ok(CallToolResult::success(
+            texts.into_iter().map(ContentBlock::text).collect(),
+        )),
         Ok(Err(e)) => tool_error(error_text(&e)),
         Err(_) => tool_error("Internal error"),
     }
+}
+
+/// Serialization failures surface as "Internal error".
+fn to_json<T: Serialize>(value: &T) -> crate::Result<String> {
+    serde_json::to_string(value).map_err(|e| Error::Io(std::io::Error::other(e)))
 }
 
 #[derive(Clone)]
@@ -341,7 +361,16 @@ impl DoticTools {
             source: a.source,
             agent_policy: None,
         };
-        run(&parts, move |actor| svc.create_task(actor, input)).await
+        let check = a.check;
+        run_texts(&parts, move |actor| {
+            let (task, check) = svc.create_task_with_check(actor, input, check)?;
+            let second = match check {
+                Some(c) => to_json(&AgentCheckView::from(c))?,
+                None => CHECK_HINT.to_string(),
+            };
+            Ok(vec![to_json(&task)?, second])
+        })
+        .await
     }
 
     #[tool(

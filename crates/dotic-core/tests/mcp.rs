@@ -134,6 +134,22 @@ impl Client {
         let text = r["content"][0]["text"].as_str().unwrap_or("").to_string();
         (r["isError"].as_bool().unwrap_or(false), text)
     }
+
+    /// Like `call`, but returns the text of every content block.
+    async fn call_all(&mut self, name: &str, args: Value) -> (bool, Vec<String>) {
+        let r = self
+            .rpc("tools/call", json!({"name": name, "arguments": args}))
+            .await;
+        let blocks = r["content"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|b| b["text"].as_str().unwrap_or("").to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        (r["isError"].as_bool().unwrap_or(false), blocks)
+    }
 }
 
 async fn connected(env: &Env) -> Client {
@@ -514,4 +530,64 @@ async fn get_task_history_lists_only_changed_fields() {
     // Creation shows no field-by-field diff.
     let created = activity.iter().find(|e| e["action"] == "created").unwrap();
     assert!(created.get("changes").is_none(), "{created}");
+}
+
+#[tokio::test]
+async fn create_task_without_check_returns_tip() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let (err, blocks) = c
+        .call_all("create_task", json!({"title": "wait for ci"}))
+        .await;
+    assert!(!err, "{blocks:?}");
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
+    assert!(serde_json::from_str::<Value>(&blocks[0]).unwrap()["id"].is_i64());
+    assert_eq!(blocks[1], dotic_core::mcp::tools::CHECK_HINT);
+}
+
+#[tokio::test]
+async fn create_task_with_inline_check_is_pending() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let check = json!({"command": "gh pr checks 123 --required", "working_dir": null,
+        "schedule": {"type": "interval", "every_secs": 600},
+        "conditions": [{"type": "exit_code", "op": "eq", "value": 0}],
+        "combinator": "all", "notify_mode": "on_match", "timeout_secs": 60});
+    let (err, blocks) = c
+        .call_all(
+            "create_task",
+            json!({"title": "wait for ci", "check": check}),
+        )
+        .await;
+    assert!(!err, "{blocks:?}");
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
+    let id = serde_json::from_str::<Value>(&blocks[0]).unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let cv: Value = serde_json::from_str(&blocks[1]).unwrap();
+    assert_eq!(cv["approval"], "pending");
+    assert!(!blocks[1].contains("approved_hash"), "{}", blocks[1]);
+    let stored = env.svc.get_task(&Actor::Human, id).unwrap().check.unwrap();
+    assert_eq!(stored.approval, ApprovalState::Pending);
+    assert_eq!(stored.proposed_by, Actor::Agent("claude-code".into()));
+}
+
+#[tokio::test]
+async fn create_task_with_invalid_check_creates_nothing() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let check = json!({"command": "x", "working_dir": null,
+        "schedule": {"type": "interval", "every_secs": 600},
+        "conditions": [{"type": "regex", "pattern": "("}],
+        "combinator": "all", "notify_mode": "on_match", "timeout_secs": 60});
+    let (err, text) = c
+        .call("create_task", json!({"title": "t", "check": check}))
+        .await;
+    assert!(err, "{text}");
+    assert!(text.starts_with("Invalid: bad regex"), "{text}");
+    assert!(env
+        .svc
+        .list_tasks(&Actor::Human, Default::default())
+        .unwrap()
+        .is_empty());
 }
