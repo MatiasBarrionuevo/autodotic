@@ -470,6 +470,26 @@ describe("TaskDetail check approval", () => {
     await waitFor(() => expect(mocked.getCheckRuns.mock.calls.length).toBeGreaterThanOrEqual(2));
   });
 
+  it("stopped_check_shows_why_and_hides_run_now", async () => {
+    const def = { ...mkCheck().def, notify_mode: "on_match_handoff" as const, handoff_launcher_id: 2 };
+    for (const [reason, label] of [
+      ["handed_off", "Stopped — handed off"],
+      ["cancelled", "Stopped — hand-off cancelled"],
+    ] as const) {
+      mocked.getTask.mockResolvedValue(
+        detail(
+          task({ id: 1, title: "x" }),
+          mkCheck({ id: 7, approval: "approved", approved_hash: "h", def, stopped_reason: reason }),
+        ),
+      );
+      const { unmount } = render(<TaskDetail taskId={1} version={0} />);
+      expect(await screen.findByText(label)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Run now" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Edit check" })).toBeInTheDocument();
+      unmount();
+    }
+  });
+
   it("runs_list_has_a_refresh_button", async () => {
     const user = userEvent.setup();
     mocked.getTask.mockResolvedValue(detail(task({ id: 1, title: "x" }), mkCheck({ id: 7 })));

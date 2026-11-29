@@ -125,8 +125,10 @@ You get a notification when:
 - a check stops at the due time without ever matching: the due notification
   ends with ` · check stopped, never matched`.
 
-If more than 3 of one kind arrive at once you get a single summary. Clicking a
-notification opens the task.
+If more than 3 due-time or approval notifications arrive at once you get a
+single summary for that kind. Everything else (reminders, check runs, hand-off
+and launch notifications) is sent one by one. Clicking a notification opens the
+task.
 
 - **In `pnpm tauri dev`, notifications are sent as Terminal** (`com.apple.Terminal`); the
   notification plugin does this on purpose because a dev build isn't an installed app. If

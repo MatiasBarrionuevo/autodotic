@@ -27,9 +27,25 @@ const DEFAULT_DEF: CheckDef = {
   timeout_secs: 60,
 };
 
+/** An approved check that a hand-off (or its cancellation) stopped for good:
+ * it won't run until edited or re-approved. */
+export function isStopped(c: CheckDto): boolean {
+  return c.approval === "approved" && !!c.stopped_reason;
+}
+
 export function chipLabel(c: CheckDto): string {
   if (c.paused) return "Paused";
+  if (isStopped(c)) {
+    return c.stopped_reason === "handed_off" ? "Stopped — handed off" : "Stopped — hand-off cancelled";
+  }
   return { pending: "Pending approval", approved: "Approved", rejected: "Rejected" }[c.approval];
+}
+
+/** CSS class for the status chip. */
+export function chipClass(c: CheckDto): string {
+  if (c.paused) return "paused";
+  if (isStopped(c)) return "stopped";
+  return c.approval;
 }
 
 /** Client-side hint only; the server validates authoritatively. */
@@ -200,7 +216,7 @@ function CheckForm({
       )}
       {check && (
         <p>
-          <span className={`chip ${check.paused ? "paused" : check.approval}`}>{chipLabel(check)}</span>{" "}
+          <span className={`chip ${chipClass(check)}`}>{chipLabel(check)}</span>{" "}
           <button type="button" onClick={() => void runNow()}>Run now</button>
         </p>
       )}

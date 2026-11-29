@@ -189,4 +189,25 @@ describe("HandoffPanel", () => {
     expect(within(sel).queryByText("old")).not.toBeInTheDocument();
     expect(within(sel).getByText("claude")).toBeInTheDocument();
   });
+
+  it("hides arming, flip and Launch again on a finished task", async () => {
+    mocked.listLaunchRuns.mockResolvedValue([run()]);
+    for (const status of ["done", "cancelled"] as const) {
+      const t = mkTask({
+        id: 5, title: "t", status,
+        handoff: { at: null, launcher_id: 1, state: "failed", handed_off_at: NOW_ISO },
+      });
+      const def = { ...mkCheck().def, notify_mode: "on_match_handoff" as const, handoff_launcher_id: 2 };
+      const { unmount } = render(
+        <HandoffPanel task={t} launchers={launchers}
+          check={mkCheck({ approval: "approved", paused: true, def })} />,
+      );
+      expect(await screen.findByText(/exit 2/)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Launch again" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Make agent-ok" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Save hand-off" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Cancel hand-off" })).not.toBeInTheDocument();
+      unmount();
+    }
+  });
 });

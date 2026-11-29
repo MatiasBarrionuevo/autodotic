@@ -45,6 +45,8 @@ export default function HandoffPanel({ task, check, launchers, onChanged }: Prop
   const [lastRun, setLastRun] = useState<LaunchRun | null>(null);
 
   const state = task.handoff.state;
+  // A done or cancelled task can't be armed, flipped or launched again.
+  const live = task.status === "open" || task.status === "in_progress";
   const wantsRun = state === "fired" || state === "failed" || state === "incomplete";
   useEffect(() => {
     if (!wantsRun) {
@@ -106,7 +108,7 @@ export default function HandoffPanel({ task, check, launchers, onChanged }: Prop
       {error && <p className="error">{error}</p>}
       {!hasLaunchers && <p className="muted">{NO_LAUNCHER}</p>}
 
-      {task.agent_policy === "human_only" && (
+      {live && task.agent_policy === "human_only" && (
         <div className="handoff-flip">
           <label>
             <input type="checkbox" checked={willLaunch} disabled={!hasLaunchers}
@@ -128,7 +130,7 @@ export default function HandoffPanel({ task, check, launchers, onChanged }: Prop
         </div>
       )}
 
-      {state === "scheduled" ? (
+      {!live ? null : state === "scheduled" ? (
         <p>
           Hands off at {task.handoff.at ? formatDateTime(task.handoff.at) : "?"} to{" "}
           <strong>{nameOf(task.handoff.launcher_id)}</strong>{" "}
@@ -152,7 +154,7 @@ export default function HandoffPanel({ task, check, launchers, onChanged }: Prop
         </div>
       )}
 
-      {armedCheckId !== null && (
+      {live && armedCheckId !== null && (
         <p>
           {check?.approval === "pending"
             ? `⏳ hand-off proposed — awaiting your approval (${nameOf(armedCheckId)})`
@@ -179,7 +181,7 @@ export default function HandoffPanel({ task, check, launchers, onChanged }: Prop
               {lastRun.output.stderr && <pre className="mono">{lastRun.output.stderr}</pre>}
             </details>
           )}
-          {(state === "failed" || state === "incomplete") && (
+          {live && (state === "failed" || state === "incomplete") && (
             <button
               onClick={() => void act(() => api.handOffNow(task.id, task.handoff.launcher_id))}
             >

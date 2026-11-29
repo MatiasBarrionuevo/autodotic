@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "../api";
 import ActivityList, { actorName } from "../components/ActivityList";
-import CheckEditor, { chipLabel } from "../components/CheckEditor";
+import CheckEditor, { chipClass, chipLabel, isStopped } from "../components/CheckEditor";
 import CheckDetails, { handoffResolved } from "../components/CheckDetails";
 import ConfirmButton from "../components/ConfirmButton";
 import CheckRuns from "../components/CheckRuns";
@@ -177,7 +177,7 @@ export default function TaskDetail({ taskId, version, onDeleted }: Props) {
           {check && (
             <>
               <p className="muted">
-                <span className={`chip ${check.paused ? "paused" : check.approval}`}>{chipLabel(check)}</span>{" "}
+                <span className={`chip ${chipClass(check)}`}>{chipLabel(check)}</span>{" "}
                 {check.def.command === null && "Reminder only"}
               </p>
               <CheckDetails check={check} launchers={launchers} commandTestId="check-summary-command" />
@@ -194,7 +194,7 @@ export default function TaskDetail({ taskId, version, onDeleted }: Props) {
                 {check.approval === "pending" && (
                   <button onClick={() => void checkAction(() => api.rejectCheck(check.id))}>Reject</button>
                 )}
-                {check.approval === "approved" && !check.paused && (
+                {check.approval === "approved" && !check.paused && !isStopped(check) && (
                   <button disabled={running} onClick={() => void runNow(check.id)}>
                     {running ? "Running…" : "Run now"}
                   </button>
