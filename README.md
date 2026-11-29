@@ -67,7 +67,9 @@ Settings). Every request needs the bearer token, and requests with an unexpected
 A hand-off sends a task to an agent for you, without you typing anything. Arm
 one on a task with one of three triggers:
 
-- **By hand**: from the task's Hand-off panel, hand it off now.
+- **By hand**: on a human-only task, tick "launch agent", pick a launcher and
+  press "Make agent-ok". An agent-ok task has no other manual hand-off button
+  except "Launch again" after a failed or incomplete run.
 - **At a time**: it fires once at the time you pick.
 - **When a check matches**: it fires when the task's check starts matching.
 
@@ -171,11 +173,13 @@ End-to-end check with a real agent (not automated):
    the following runs.
 7. Ask the agent to change the command: the check goes back to Pending and runs stop.
 8. Create a token `claude-launcher`, run the user-scope `claude mcp add` from
-   "Hand-off and launchers", then open the launchers in Settings, review `read-only`
-   and enable it.
-9. Create a task "List my open PRs and comment them here", then hand it off by
-   hand. The agent runs, comments, completes the task, and you get a
-   notification.
+   "Hand-off and launchers", then review the launchers in Settings and tick
+   "Enabled" on `git + gh` first (step 9 needs `gh`); the first launcher you
+   enable becomes the default, so that is `git + gh`. Then review and enable
+   `read-only` too (step 11).
+9. Create a task "List my open PRs and comment them here" (human-only), tick
+   "launch agent", pick `git + gh` and press "Make agent-ok". The agent runs,
+   comments, completes the task, and you get a notification.
 10. Arm a time hand-off on another task 2 minutes out. It fires once, at that time.
 11. Ask an agent to propose a hand-off check `test -f /tmp/go` (exit code == 0,
     every 1 min, launcher `read-only`). It shows as awaiting your approval.
