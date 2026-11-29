@@ -113,6 +113,23 @@ pub fn authorize(
     }
 }
 
+/// Agents may only move the due date earlier (never later, never clear it)
+/// on a task that has a check, since the check stops at the due time.
+pub fn authorize_due_change(
+    actor: &Actor,
+    has_check: bool,
+    before: Option<DateTime<Utc>>,
+    after: Option<DateTime<Utc>>,
+) -> Result<(), Error> {
+    if !matches!(actor, Actor::Agent(_)) || !has_check {
+        return Ok(());
+    }
+    match after {
+        Some(a) if before.is_none_or(|b| a <= b) => Ok(()),
+        _ => forbidden("agents can only move the due date earlier on a task with a check"),
+    }
+}
+
 fn require_agent_ok(t: &Task) -> Result<(), Error> {
     match t.agent_policy {
         AgentPolicy::AgentOk => Ok(()),

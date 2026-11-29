@@ -257,9 +257,13 @@ impl Scheduler {
             Ok(tasks) => {
                 let notes = tasks
                     .into_iter()
-                    .map(|t| Notification {
+                    .map(|(t, never_matched)| Notification {
                         title: t.title,
-                        body: "📅 due".into(),
+                        body: if never_matched {
+                            "📅 due · check stopped, never matched".into()
+                        } else {
+                            "📅 due".into()
+                        },
                         task_id: t.id,
                     })
                     .collect();

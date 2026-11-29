@@ -140,6 +140,14 @@ impl Check {
             && self.approval == ApprovalState::Approved
             && self.approved_hash.as_deref() == Some(super::def_hash(&self.def).as_str())
     }
+
+    /// Runnable and allowed to run at `now`: never once stopped, and not at
+    /// or past the task's due time unless a human asked for this run.
+    pub fn is_runnable_at(&self, task: &crate::Task, now: DateTime<Utc>) -> bool {
+        self.is_runnable()
+            && self.stopped_reason.is_none()
+            && (self.run_requested || task.due_at.is_none_or(|d| now < d))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
