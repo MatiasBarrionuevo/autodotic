@@ -30,6 +30,8 @@ pub enum Action {
     ApproveCheck,
     DeleteCheck,
     ManageTokens,
+    ManageLaunchers,
+    CancelHandoff,
 }
 
 fn forbidden(msg: impl Into<String>) -> Result<(), Error> {
@@ -39,7 +41,7 @@ fn forbidden(msg: impl Into<String>) -> Result<(), Error> {
 /// Decide whether `actor` may perform `action`, optionally on `task`.
 ///
 /// `task` may be `None` only for actions that do not target a task
-/// (`ManageTokens`, and `Read` for listing); other actions return
+/// (`ManageTokens`, `ManageLaunchers`, and `Read` for listing); other actions return
 /// `Error::Invalid`. A claim is active while `lease_expires_at > now`.
 pub fn authorize(
     actor: &Actor,
@@ -48,7 +50,7 @@ pub fn authorize(
     now: DateTime<Utc>,
 ) -> Result<(), Error> {
     let task = match (action, task) {
-        (Action::ManageTokens | Action::Read, t) => t,
+        (Action::ManageTokens | Action::ManageLaunchers | Action::Read, t) => t,
         (_, Some(t)) => Some(t),
         (a, None) => {
             return Err(Error::Invalid(format!("{a:?} requires a task")));
@@ -62,7 +64,11 @@ pub fn authorize(
     };
 
     match action {
-        Action::Read | Action::Comment | Action::AddSource | Action::ProposeCheck => Ok(()),
+        Action::Read
+        | Action::Comment
+        | Action::AddSource
+        | Action::ProposeCheck
+        | Action::CancelHandoff => Ok(()),
         Action::SetPolicy(AgentPolicy::HumanOnly) => Ok(()),
         Action::SetPolicy(AgentPolicy::AgentOk) => {
             forbidden("agents cannot loosen a task's policy to agent-ok")
@@ -72,6 +78,7 @@ pub fn authorize(
         Action::ApproveCheck => forbidden("agents cannot approve checks"),
         Action::DeleteCheck => forbidden("agents cannot delete checks"),
         Action::ManageTokens => forbidden("agents cannot manage tokens"),
+        Action::ManageLaunchers => forbidden("agents cannot manage launchers"),
         Action::Claim => {
             let t = task.expect("task presence checked above");
             require_agent_ok(t)?;
@@ -103,6 +110,23 @@ pub fn authorize(
                 _ => forbidden("you must hold an active claim on this task"),
             }
         }
+    }
+}
+
+/// Agents may only move the due date earlier (never later, never clear it)
+/// on a task that has a check, since the check stops at the due time.
+pub fn authorize_due_change(
+    actor: &Actor,
+    has_check: bool,
+    before: Option<DateTime<Utc>>,
+    after: Option<DateTime<Utc>>,
+) -> Result<(), Error> {
+    if !matches!(actor, Actor::Agent(_)) || !has_check {
+        return Ok(());
+    }
+    match after {
+        Some(a) if before.is_none_or(|b| a <= b) => Ok(()),
+        _ => forbidden("agents can only move the due date earlier on a task with a check"),
     }
 }
 

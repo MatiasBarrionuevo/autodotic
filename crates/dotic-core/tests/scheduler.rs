@@ -60,6 +60,7 @@ fn def(mode: NotifyMode, conds: Vec<Condition>) -> CheckDef {
         combinator: Combinator::All,
         notify_mode: mode,
         timeout_secs: 60,
+        handoff_launcher_id: None,
     }
 }
 
@@ -638,4 +639,67 @@ async fn human_checks_and_reminder_proposals_are_described() {
             "cursor proposed: a reminder (no command)".to_string()
         )]
     );
+}
+
+#[tokio::test]
+async fn due_notice_mentions_stopped_check() {
+    let env = setup(&[]);
+    let mut n = nt("Ship");
+    n.due_at = Some(env.clock.now() + Duration::minutes(30));
+    let t = env.svc.create_task(&Actor::Human, n).unwrap();
+    env.svc
+        .set_check(&Actor::Human, t.id, def(NotifyMode::Always, vec![]))
+        .unwrap();
+    env.clock.advance(Duration::minutes(31));
+    tick(&env).await;
+    assert!(notes_of(&env).contains(&(
+        "Ship".to_string(),
+        "📅 due · check stopped, never matched".to_string()
+    )));
+    let hist = env.svc.get_task(&Actor::Human, t.id).unwrap().activity;
+    let e = hist
+        .iter()
+        .find(|a| a.action == "check_stopped_due")
+        .expect("check_stopped_due logged");
+    assert_eq!(e.actor, Actor::System);
+}
+
+#[tokio::test]
+async fn due_notice_plain_when_check_matched() {
+    let env = setup(&[]);
+    let mut n = nt("Ship");
+    n.due_at = Some(env.clock.now() + Duration::minutes(30));
+    let t = env.svc.create_task(&Actor::Human, n).unwrap();
+    let c = env
+        .svc
+        .set_check(&Actor::Human, t.id, def(NotifyMode::Always, vec![]))
+        .unwrap();
+    env.store
+        .tx(|tx| {
+            let mut ch = cdb::get_check(tx, c.id)?.unwrap();
+            ch.last_match = Some(true);
+            cdb::update_check(tx, &ch)
+        })
+        .unwrap();
+    env.clock.advance(Duration::minutes(31));
+    tick(&env).await;
+    assert!(notes_of(&env).contains(&("Ship".to_string(), "📅 due".to_string())));
+}
+
+#[tokio::test]
+async fn due_notice_plain_for_reminder_check() {
+    let env = setup(&[]);
+    let mut n = nt("Stretch");
+    n.due_at = Some(env.clock.now() + Duration::minutes(30));
+    let t = env.svc.create_task(&Actor::Human, n).unwrap();
+    let mut d = def(NotifyMode::Always, vec![]);
+    d.command = None;
+    d.schedule = Schedule::Interval { every_secs: 3600 };
+    env.svc.set_check(&Actor::Human, t.id, d).unwrap();
+    env.clock.advance(Duration::minutes(31));
+    tick(&env).await;
+    assert!(notes_of(&env).contains(&("Stretch".to_string(), "📅 due".to_string())));
+    assert!(!notes_of(&env)
+        .iter()
+        .any(|(_, b)| b.contains("never matched")));
 }

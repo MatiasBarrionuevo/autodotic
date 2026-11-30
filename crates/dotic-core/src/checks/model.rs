@@ -71,6 +71,8 @@ pub enum NotifyMode {
     /// (e.g. CI turns green), and once when it stops matching; not on every
     /// matching run.
     OnMatch,
+    /// Like `OnMatch`, and the first match also hands the task to an agent.
+    OnMatchHandoff,
 }
 
 /// Cron expressions are evaluated in the system local timezone.
@@ -108,6 +110,8 @@ pub struct CheckDef {
     pub notify_mode: NotifyMode,
     /// Kill the command after this many seconds (1 to 3600).
     pub timeout_secs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_launcher_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -127,6 +131,13 @@ pub enum ApprovalState {
     Rejected,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    HandedOff,
+    Cancelled,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Check {
     pub id: i64,
@@ -139,6 +150,8 @@ pub struct Check {
     pub paused: bool,
     pub last_match: Option<bool>,
     pub next_run_at: Option<DateTime<Utc>>,
+    pub stopped_reason: Option<StopReason>,
+    pub run_requested: bool,
 }
 
 impl Check {
@@ -153,6 +166,14 @@ impl Check {
         !self.paused
             && self.approval == ApprovalState::Approved
             && self.approved_hash.as_deref() == Some(super::def_hash(&self.def).as_str())
+    }
+
+    /// Runnable and allowed to run at `now`: never once stopped, and not at
+    /// or past the task's due time unless a human asked for this run.
+    pub fn is_runnable_at(&self, task: &crate::Task, now: DateTime<Utc>) -> bool {
+        self.is_runnable()
+            && self.stopped_reason.is_none()
+            && (self.run_requested || task.due_at.is_none_or(|d| now < d))
     }
 }
 

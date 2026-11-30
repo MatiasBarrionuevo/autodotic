@@ -24,6 +24,7 @@ fn task(policy: AgentPolicy, status: Status, claim: Option<Claim>) -> Task {
         created_by: Actor::Human,
         source: None,
         claim,
+        handoff: Default::default(),
         created_at: now(),
         updated_at: now(),
     }
@@ -83,6 +84,8 @@ fn all_actions() -> Vec<Action> {
         Action::ApproveCheck,
         Action::DeleteCheck,
         Action::ManageTokens,
+        Action::ManageLaunchers,
+        Action::CancelHandoff,
     ]
 }
 
@@ -316,4 +319,34 @@ fn system_actor_is_never_authorized() {
             "{a:?}"
         );
     }
+}
+
+#[test]
+fn agents_cannot_manage_launchers_but_can_cancel_handoffs() {
+    let t = human_only();
+    let a = Actor::Agent("cc".into());
+    let m = forbidden(authorize(&a, None, &Action::ManageLaunchers, now()));
+    assert_eq!(m, "agents cannot manage launchers");
+    assert!(authorize(&a, Some(&t), &Action::CancelHandoff, now()).is_ok());
+}
+
+fn t(h: i64) -> DateTime<Utc> {
+    now() + Duration::hours(h)
+}
+
+#[test]
+fn agent_due_change_with_check() {
+    use dotic_core::perms::authorize_due_change;
+    let b = Some(t(10));
+    assert!(authorize_due_change(&agent("a"), true, b, Some(t(5))).is_ok());
+    assert!(matches!(
+        authorize_due_change(&agent("a"), true, b, Some(t(20))),
+        Err(Error::Forbidden(_))
+    ));
+    assert!(matches!(
+        authorize_due_change(&agent("a"), true, b, None),
+        Err(Error::Forbidden(_))
+    ));
+    assert!(authorize_due_change(&agent("a"), false, b, Some(t(20))).is_ok());
+    assert!(authorize_due_change(&Actor::Human, true, b, None).is_ok());
 }

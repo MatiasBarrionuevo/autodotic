@@ -4,7 +4,7 @@
 use crate::checks::{
     def_hash, next_run, validate, ApprovalState, Check, CheckDef, CheckRun, RunOutput,
 };
-use crate::perms::{authorize, Action, EditField};
+use crate::perms::{authorize, authorize_due_change, Action, EditField};
 use crate::store::checks as cdb;
 use crate::store::tasks as db;
 use crate::{
@@ -20,6 +20,10 @@ pub const CLAIM_LEASE: Duration = Duration::hours(2);
 
 /// Upper bound on runs returned by one `get_check_runs` call.
 pub const MAX_CHECK_RUNS: usize = 200;
+
+mod handoff;
+pub(crate) use handoff::refusal_reason;
+pub use handoff::{failure_reason, CheckHandoff, HandoffTicket, LaunchOutcome, LauncherInput};
 
 #[derive(Debug, Clone)]
 pub struct NewTask {
@@ -259,6 +263,10 @@ impl Service {
             for a in &actions {
                 authorize(actor, Some(&before), a, now)?;
             }
+            if let Some(after) = patch.due_at {
+                let has_check = cdb::get_check_for_task(tx, id)?.is_some();
+                authorize_due_change(actor, has_check, before.due_at, after)?;
+            }
             let holds = holds_claim(actor, &before, now);
             let patch_status_set = patch.status.is_some();
             let mut t = before.clone();
@@ -307,6 +315,7 @@ impl Service {
             log(tx, actor, id, "updated", Some(&before), Some(&t), now)?;
             if patch_status_set {
                 sync_check_pause(tx, actor, &t, now)?;
+                return handoff::disarm_time_on_finish(tx, actor, t, now);
             }
             Ok(t)
         })
@@ -392,7 +401,7 @@ impl Service {
             db::update_task(tx, &t)?;
             log(tx, actor, id, label, Some(&before), Some(&t), now)?;
             sync_check_pause(tx, actor, &t, now)?;
-            Ok(t)
+            handoff::disarm_time_on_finish(tx, actor, t, now)
         })
     }
 
@@ -468,8 +477,14 @@ impl Service {
             if before.current_hash() != expected_hash {
                 return Err(Error::Invalid("check changed since you reviewed it".into()));
             }
+            // Approving (e.g. a rejected check) arms its hand-off: same rules
+            // as a human setting it (launcher usable, no scheduled time
+            // hand-off, no launch running).
+            handoff::check_handoff_arm(tx, &task, &before.def)?;
             let mut c = before.clone();
             c.approval = ApprovalState::Approved;
+            // Re-approving re-arms a check stopped by a hand-off or a cancel.
+            c.stopped_reason = None;
             c.approved_hash = Some(def_hash(&c.def));
             c.approved_at = Some(now);
             if c.next_run_at.is_none() {
@@ -541,6 +556,12 @@ impl Service {
             let before = load_check(tx, check_id)?;
             let task = load(tx, before.task_id)?;
             authorize(actor, Some(&task), &Action::ApproveCheck, now)?;
+            if before.stopped_reason.is_some() {
+                return Err(Error::Invalid(
+                    "check is stopped (it handed off or its hand-off was cancelled); edit or re-approve it to run it again"
+                        .into(),
+                ));
+            }
             if !before.is_runnable() {
                 return Err(Error::Invalid(
                     "check is not runnable (pending, rejected, changed since approval, or paused)"
@@ -549,6 +570,7 @@ impl Service {
             }
             let mut c = before.clone();
             c.next_run_at = Some(now);
+            c.run_requested = true;
             cdb::update_check(tx, &c)?;
             log_check(
                 tx,
@@ -616,11 +638,17 @@ impl Service {
     pub fn due_checks(&self) -> Result<Vec<i64>> {
         let now = self.clock.now();
         self.store.tx(|tx| {
-            Ok(cdb::list_scheduled(tx)?
-                .into_iter()
-                .filter(|c| c.next_run_at.is_some_and(|t| t <= now) && c.is_runnable())
-                .map(|c| c.id)
-                .collect())
+            let mut ids = Vec::new();
+            for c in cdb::list_scheduled(tx)? {
+                if !c.next_run_at.is_some_and(|t| t <= now) || !c.is_runnable() {
+                    continue;
+                }
+                let task = load(tx, c.task_id)?;
+                if c.is_runnable_at(&task, now) {
+                    ids.push(c.id);
+                }
+            }
+            Ok(ids)
         })
     }
 
@@ -634,14 +662,15 @@ impl Service {
             let Some(c) = cdb::get_check(tx, check_id)? else {
                 return Ok(None);
             };
-            if !c.is_runnable() || !c.next_run_at.is_some_and(|t| t <= now) {
+            let task = load(tx, c.task_id)?;
+            if !c.is_runnable_at(&task, now) || !c.next_run_at.is_some_and(|t| t <= now) {
                 return Ok(None);
             }
-            let task = load(tx, c.task_id)?;
             // Claim the run: reschedule from now before executing, so a later
             // bookkeeping failure can never cause a re-run on every tick.
             let mut claimed = c.clone();
             claimed.next_run_at = next_run(&c.def.schedule, now);
+            claimed.run_requested = false;
             cdb::update_check(tx, &claimed)?;
             Ok(Some((c, task)))
         })
@@ -702,16 +731,35 @@ impl Service {
         })
     }
 
-    /// Tasks that just became due (each due date is returned once).
-    pub fn take_due_notifications(&self) -> Result<Vec<Task>> {
+    /// Tasks that just became due (each due date is returned once). The bool
+    /// is true when a check with a command stopped here and never matched
+    /// (a plain reminder check has nothing to match).
+    pub fn take_due_notifications(&self) -> Result<Vec<(Task, bool)>> {
         let now = self.clock.now();
         self.store.tx(|tx| {
             let tasks = db::take_due_unnotified(tx, &now)?;
+            let mut out = Vec::with_capacity(tasks.len());
             // Like reminders, the alert goes in the task's history, by the app.
-            for t in &tasks {
+            for t in tasks {
                 log(tx, &Actor::System, t.id, "due_notified", None, None, now)?;
+                let mut never_matched = false;
+                if let Some(c) = cdb::get_check_for_task(tx, t.id)? {
+                    if c.approval == ApprovalState::Approved && c.stopped_reason.is_none() {
+                        log_check(
+                            tx,
+                            &Actor::System,
+                            t.id,
+                            "check_stopped_due",
+                            Some(&c),
+                            None,
+                            now,
+                        )?;
+                        never_matched = c.def.command.is_some() && c.last_match != Some(true);
+                    }
+                }
+                out.push((t, never_matched));
             }
-            Ok(tasks)
+            Ok(out)
         })
     }
 
@@ -818,6 +866,7 @@ fn insert_new_task(
         created_by: actor.clone(),
         source: input.source,
         claim: None,
+        handoff: crate::model::HandoffInfo::default(),
         created_at: now,
         updated_at: now,
     };
@@ -836,8 +885,13 @@ fn put_check(
 ) -> Result<Check> {
     let task = load(tx, task_id)?;
     authorize(actor, Some(&task), &Action::ProposeCheck, now)?;
-    let existing = cdb::get_check_for_task(tx, task_id)?;
     let trusted = matches!(actor, Actor::Human);
+    if trusted {
+        handoff::check_handoff_arm(tx, &task, &def)?;
+    } else {
+        handoff::check_handoff_def(tx, &task, &def)?;
+    }
+    let existing = cdb::get_check_for_task(tx, task_id)?;
     let (approval, approved_hash, approved_at) = if trusted {
         (ApprovalState::Approved, Some(def_hash(&def)), Some(now))
     } else {
@@ -858,6 +912,13 @@ fn put_check(
         },
         paused: matches!(task.status, Status::Done | Status::Cancelled),
         last_match: None,
+        // A human edit re-arms a stopped check; an agent's proposal
+        // (pending anyway) leaves the stop in place. A new check starts clear.
+        stopped_reason: match (&existing, trusted) {
+            (Some(e), false) => e.stopped_reason,
+            _ => None,
+        },
+        run_requested: false,
     };
     if existing.is_some() {
         cdb::update_check(tx, &c)?;

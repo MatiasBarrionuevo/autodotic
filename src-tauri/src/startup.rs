@@ -86,16 +86,23 @@ pub struct CoreHandles {
     pub scheduler_ref: Arc<Scheduler>,
 }
 
-/// "Run now": marks the check due (human-only, must be runnable), then runs it
-/// right away through the scheduler, which re-checks approval before executing.
-pub async fn run_check_now(
+/// "Run now": marks the check due (human-only, must be runnable) so errors
+/// surface to the caller, then returns the scheduler's run of it as a future
+/// for the caller to drive (the command spawns it: a matching hand-off check
+/// can run for the launcher's whole timeout). The scheduler re-checks
+/// approval before executing.
+pub fn run_check_now(
     service: &Service,
     scheduler: &Arc<Scheduler>,
     check_id: i64,
-) -> dotic_core::Result<()> {
+) -> dotic_core::Result<impl std::future::Future<Output = dotic_core::Result<()>> + Send + 'static>
+{
     service.run_now(&dotic_core::Actor::Human, check_id)?;
-    scheduler.run_check(check_id).await?;
-    Ok(())
+    let scheduler = scheduler.clone();
+    Ok(async move {
+        scheduler.run_check(check_id).await?;
+        Ok(())
+    })
 }
 
 /// Must run inside a tokio runtime (the scheduler and server are spawned on it).
@@ -107,6 +114,7 @@ pub async fn start_core(
     std::fs::create_dir_all(data_dir)?;
     let store = Arc::new(Store::open(&data_dir.join(DB_FILE))?);
     let service = Service::new(store.clone(), Arc::new(SystemClock));
+    service.recover_interrupted_launches()?;
     let scheduler_ref = Arc::new(Scheduler::new(
         service.clone(),
         Arc::new(ShellRunner),
@@ -162,6 +170,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn start_core_recovers_interrupted_launches() {
+        use dotic_core::launchers::{LaunchRun, LaunchTrigger};
+        use dotic_core::service::NewTask;
+        use dotic_core::{Actor, HandoffState, Status};
+        let dir = tempfile::tempdir().unwrap();
+        let task_id;
+        {
+            let core = start_core(dir.path(), &settings(0), Arc::new(NoNotifier))
+                .await
+                .unwrap();
+            let l = core
+                .service
+                .create_launcher(
+                    &Actor::Human,
+                    dotic_core::service::LauncherInput {
+                        name: "l".into(),
+                        command: "true {id}".into(),
+                        working_dir: None,
+                        timeout_secs: None,
+                        enabled: true,
+                    },
+                )
+                .unwrap();
+            let task = core
+                .service
+                .create_task(
+                    &Actor::Human,
+                    NewTask {
+                        title: "t".into(),
+                        notes: String::new(),
+                        due_at: None,
+                        remind_at: None,
+                        project: None,
+                        tags: vec![],
+                        source: None,
+                        agent_policy: None,
+                    },
+                )
+                .unwrap();
+            task_id = task.id;
+            // Fire a hand-off but never run the launch: the app "quit" mid-launch.
+            core.service
+                .hand_off(&Actor::Human, task.id, Some(l.id), LaunchTrigger::Manual)
+                .unwrap();
+            core.scheduler_ref.shutdown();
+            core.mcp.stop();
+        }
+        let core = start_core(dir.path(), &settings(0), Arc::new(NoNotifier))
+            .await
+            .unwrap();
+        let runs: Vec<LaunchRun> = core
+            .service
+            .list_launch_runs(&Actor::Human, Some(task_id), None, 10)
+            .unwrap();
+        assert_eq!(runs.len(), 1);
+        let by_launcher = core
+            .service
+            .list_launch_runs(&Actor::Human, None, runs[0].launcher_id, 10)
+            .unwrap();
+        assert_eq!(by_launcher, runs);
+        assert!(core
+            .service
+            .list_launch_runs(&Actor::Human, None, None, 10)
+            .is_err());
+        assert!(runs[0].interrupted);
+        assert!(runs[0].ended_at.is_some());
+        let task = core.service.get_task(&Actor::Human, task_id).unwrap().task;
+        assert_eq!(task.handoff.state, HandoffState::Failed);
+        assert_ne!(task.status, Status::Done);
+        core.mcp.stop();
+    }
+
+    #[tokio::test]
     async fn run_check_now_runs_immediately_and_records_a_run() {
         use dotic_core::checks::{CheckDef, Combinator, NotifyMode, Schedule};
         use dotic_core::service::NewTask;
@@ -194,11 +275,13 @@ mod tests {
             combinator: Combinator::All,
             notify_mode: NotifyMode::Always,
             timeout_secs: 10,
+            handoff_launcher_id: None,
         };
         let check = core.service.set_check(&Actor::Human, task.id, def).unwrap();
         let before = core.service.data_fingerprint().unwrap();
 
         run_check_now(&core.service, &core.scheduler_ref, check.id)
+            .unwrap()
             .await
             .unwrap();
 
@@ -240,12 +323,11 @@ mod tests {
             combinator: Combinator::All,
             notify_mode: NotifyMode::Always,
             timeout_secs: 10,
+            handoff_launcher_id: None,
         };
         let agent = Actor::Agent("cc".into());
         let check = core.service.set_check(&agent, task.id, def).unwrap();
-        assert!(run_check_now(&core.service, &core.scheduler_ref, check.id)
-            .await
-            .is_err());
+        assert!(run_check_now(&core.service, &core.scheduler_ref, check.id).is_err());
         let runs = core
             .service
             .get_check_runs(&Actor::Human, check.id, 10)

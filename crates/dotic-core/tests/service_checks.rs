@@ -1,4 +1,4 @@
-use chrono::{Duration, TimeZone, Utc};
+use chrono::{DateTime, Duration, TimeZone, Utc};
 use dotic_core::checks::*;
 use dotic_core::service::*;
 use dotic_core::store::checks as cdb;
@@ -52,6 +52,7 @@ fn def(command: Option<&str>) -> CheckDef {
         combinator: Combinator::All,
         notify_mode: NotifyMode::Always,
         timeout_secs: 60,
+        handoff_launcher_id: None,
     }
 }
 
@@ -775,4 +776,95 @@ fn create_without_check_matches_create_task() {
         .unwrap();
     assert!(c.is_none());
     assert_eq!(actions(&env, t.id), vec!["created".to_string()]);
+}
+
+// ---- checks stop at the due time ----
+
+fn due_task_with_check(env: &Env) -> (i64, i64) {
+    let t0 = env.clock.now();
+    let mut n = nt("t", AgentPolicy::AgentOk);
+    n.due_at = Some(t0 + Duration::minutes(10));
+    let id = env.svc.create_task(&Actor::Human, n).unwrap().id;
+    let c = env
+        .svc
+        .set_check(&Actor::Human, id, def(Some("echo hi")))
+        .unwrap();
+    (id, c.id)
+}
+
+fn set_due(env: &Env, id: i64, due: Option<Option<DateTime<Utc>>>) {
+    env.svc
+        .update_task(
+            &Actor::Human,
+            id,
+            TaskPatch {
+                due_at: due,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn check_does_not_run_after_due() {
+    let env = setup();
+    let (_, c) = due_task_with_check(&env);
+    env.clock.advance(Duration::minutes(5));
+    assert_eq!(env.svc.due_checks().unwrap(), vec![c]);
+    env.clock.advance(Duration::minutes(5));
+    assert!(env.svc.due_checks().unwrap().is_empty());
+    assert!(env.svc.begin_check_run(c).unwrap().is_none());
+}
+
+#[test]
+fn moving_due_later_resumes_check() {
+    let env = setup();
+    let (id, c) = due_task_with_check(&env);
+    env.clock.advance(Duration::minutes(10));
+    assert!(env.svc.due_checks().unwrap().is_empty());
+    set_due(&env, id, Some(Some(env.clock.now() + Duration::hours(1))));
+    assert_eq!(env.svc.due_checks().unwrap(), vec![c]);
+}
+
+#[test]
+fn clearing_due_resumes_check() {
+    let env = setup();
+    let (id, c) = due_task_with_check(&env);
+    env.clock.advance(Duration::minutes(10));
+    assert!(env.svc.due_checks().unwrap().is_empty());
+    set_due(&env, id, Some(None));
+    assert_eq!(env.svc.due_checks().unwrap(), vec![c]);
+}
+
+#[test]
+fn run_now_works_past_due_once() {
+    let env = setup();
+    let (_, c) = due_task_with_check(&env);
+    env.clock.advance(Duration::minutes(10));
+    env.svc.run_now(&Actor::Human, c).unwrap();
+    assert_eq!(env.svc.due_checks().unwrap(), vec![c]);
+    assert!(env.svc.begin_check_run(c).unwrap().is_some());
+    assert!(env.svc.due_checks().unwrap().is_empty());
+    let got = env
+        .store
+        .tx(|tx| Ok(cdb::get_check(tx, c)?.unwrap()))
+        .unwrap();
+    assert!(!got.run_requested);
+}
+
+#[test]
+fn run_now_refused_on_stopped_check() {
+    let env = setup();
+    let (_, c) = due_task_with_check(&env);
+    env.store
+        .tx(|tx| {
+            let mut ch = cdb::get_check(tx, c)?.unwrap();
+            ch.stopped_reason = Some(StopReason::Cancelled);
+            cdb::update_check(tx, &ch)
+        })
+        .unwrap();
+    assert!(matches!(
+        env.svc.run_now(&Actor::Human, c),
+        Err(Error::Invalid(_))
+    ));
 }

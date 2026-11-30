@@ -41,6 +41,7 @@ pre.command, pre.output { white-space: pre-wrap; overflow-wrap: anywhere; backgr
 .chip.pending { background: #f5c26b; color: #000; }
 .chip.approved { background: #8fd19e; color: #000; }
 .chip.rejected { background: #e89a9a; color: #000; }
+.chip.stopped { background: #b8c4d6; color: #000; }
 button.link { background: none; border: none; text-decoration: underline; cursor: pointer; font: inherit; color: inherit; }
 .check-editor label { display: block; }
 .hint { color: #b36b00; }

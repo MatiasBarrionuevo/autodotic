@@ -19,6 +19,15 @@ export interface Claim {
   lease_expires_at: string;
 }
 
+export type HandoffState = "none" | "scheduled" | "fired" | "failed" | "incomplete";
+
+export interface HandoffInfo {
+  at: string | null;
+  launcher_id: number | null;
+  state: HandoffState;
+  handed_off_at: string | null;
+}
+
 export interface Task {
   id: number;
   title: string;
@@ -32,6 +41,7 @@ export interface Task {
   created_by: Actor;
   source: SourceContext | null;
   claim: Claim | null;
+  handoff: HandoffInfo;
   created_at: string;
   updated_at: string;
 }
@@ -70,7 +80,7 @@ export type Condition =
   | { type: "number"; pattern: string; op: CmpOp; value: number };
 
 export type Combinator = "all" | "any";
-export type NotifyMode = "always" | "on_match";
+export type NotifyMode = "always" | "on_match" | "on_match_handoff";
 
 export type Schedule =
   | { type: "once"; at: string }
@@ -85,7 +95,10 @@ export interface CheckDef {
   combinator: Combinator;
   notify_mode: NotifyMode;
   timeout_secs: number;
+  handoff_launcher_id?: number | null;
 }
+
+export type StopReason = "handed_off" | "cancelled";
 
 export type ApprovalState = "pending" | "approved" | "rejected";
 
@@ -101,6 +114,7 @@ export interface CheckDto {
   paused: boolean;
   last_match: boolean | null;
   next_run_at: string | null;
+  stopped_reason?: StopReason | null;
   current_hash: string;
 }
 
@@ -132,6 +146,49 @@ export interface CheckRun {
   output: RunOutput;
   matched: boolean;
   notified: boolean;
+}
+
+// ---- launchers ----------------------------------------------------------
+
+export interface Launcher {
+  id: number;
+  name: string;
+  command: string;
+  working_dir: string | null;
+  timeout_secs: number;
+  is_default: boolean;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+/** `Launcher` flattened plus the ids of tasks whose armed hand-off uses it. */
+export interface LauncherDto extends Launcher {
+  used_by: number[];
+}
+
+/** `timeout_secs` omitted/null = the backend default (1800 s). */
+export interface LauncherInput {
+  name: string;
+  command: string;
+  working_dir?: string | null;
+  timeout_secs?: number | null;
+  enabled: boolean;
+}
+
+export type LaunchTrigger = "manual" | "time" | "check_match";
+
+export interface LaunchRun {
+  id: number;
+  task_id: number;
+  launcher_id: number | null;
+  launcher_name: string;
+  command: string;
+  trigger: LaunchTrigger;
+  started_at: string;
+  ended_at: string | null;
+  output: RunOutput | null;
+  interrupted: boolean;
 }
 
 export interface TokenDto {

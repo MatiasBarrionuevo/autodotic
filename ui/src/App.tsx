@@ -110,7 +110,16 @@ export default function App() {
           }}
         />
       )}
-      {view === "settings" && <Settings version={version} onChanged={() => void refresh()} />}
+      {view === "settings" && (
+        <Settings
+          version={version}
+          onChanged={() => void refresh()}
+          onOpenTask={(id) => {
+            setSelectedId(id);
+            setView("tasks");
+          }}
+        />
+      )}
     </div>
   );
 }

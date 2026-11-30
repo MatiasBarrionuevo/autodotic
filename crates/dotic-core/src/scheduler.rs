@@ -1,19 +1,23 @@
-//! The 15 s tick: expires stale claims, fires one-shot reminders and starts
-//! due, human-approved checks with edge-triggered notifications. Each check
-//! runs in its own task, so a slow command never delays reminders, claim
-//! expiry or other checks.
+//! The 15 s tick: expires stale claims, fires one-shot reminders, starts
+//! due, human-approved checks with edge-triggered notifications and launches
+//! due hand-offs. Each check and launch runs in its own task, so a slow
+//! command never delays reminders, claim expiry or other checks.
 
-use crate::checks::runner::run_command;
-use crate::checks::{evaluate, Check, RunOutput};
+use crate::checks::runner::{run_command, run_command_tracked, ProcessGroups};
+use crate::checks::{evaluate, Check, NotifyMode, RunOutput};
+use crate::launchers::LaunchTrigger;
 use crate::notify::{Notification, Notifier};
-use crate::service::Service;
-use crate::Result;
+use crate::service::{
+    failure_reason, refusal_reason, CheckHandoff, HandoffTicket, LaunchOutcome, Service,
+};
+use crate::{Actor, Error, Result};
 use async_trait::async_trait;
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 /// Above this many notifications of one kind in a tick, send one summary.
 pub const MAX_INDIVIDUAL_NOTIFICATIONS: usize = 3;
@@ -41,6 +45,22 @@ pub const TICK_INTERVAL: Duration = Duration::from_secs(15);
 #[async_trait]
 pub trait CommandRunner: Send + Sync {
     async fn run(&self, cmd: &str, dir: Option<&Path>, timeout: Duration) -> RunOutput;
+
+    /// Like `run`, stopped when `cancel` fires; the bool says it was.
+    async fn run_cancellable(
+        &self,
+        cmd: &str,
+        dir: Option<&Path>,
+        timeout: Duration,
+        cancel: CancellationToken,
+        _groups: &ProcessGroups,
+    ) -> (RunOutput, bool) {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => (interrupted_output(), true),
+            out = self.run(cmd, dir, timeout) => (out, false),
+        }
+    }
 }
 
 /// Runs commands for real via `run_command`.
@@ -50,6 +70,17 @@ pub struct ShellRunner;
 impl CommandRunner for ShellRunner {
     async fn run(&self, cmd: &str, dir: Option<&Path>, timeout: Duration) -> RunOutput {
         run_command(cmd, dir, timeout).await
+    }
+
+    async fn run_cancellable(
+        &self,
+        cmd: &str,
+        dir: Option<&Path>,
+        timeout: Duration,
+        cancel: CancellationToken,
+        groups: &ProcessGroups,
+    ) -> (RunOutput, bool) {
+        run_command_tracked(cmd, dir, timeout, cancel, groups).await
     }
 }
 
@@ -63,6 +94,7 @@ pub struct FakeRunner {
     delay: Option<Duration>,
     calls: std::sync::atomic::AtomicUsize,
     finished: std::sync::atomic::AtomicUsize,
+    commands: Mutex<Vec<String>>,
 }
 
 #[cfg(feature = "testing")]
@@ -74,6 +106,7 @@ impl FakeRunner {
             delay: None,
             calls: Default::default(),
             finished: Default::default(),
+            commands: Default::default(),
         }
     }
 
@@ -100,12 +133,24 @@ impl FakeRunner {
     pub fn finished(&self) -> usize {
         self.finished.load(std::sync::atomic::Ordering::SeqCst)
     }
+
+    /// Every command it was asked to run, in order.
+    pub fn commands(&self) -> Vec<String> {
+        self.commands
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
 }
 
 #[cfg(feature = "testing")]
 #[async_trait]
 impl CommandRunner for FakeRunner {
-    async fn run(&self, _cmd: &str, _dir: Option<&Path>, _timeout: Duration) -> RunOutput {
+    async fn run(&self, cmd: &str, _dir: Option<&Path>, _timeout: Duration) -> RunOutput {
+        self.commands
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(cmd.to_string());
         let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if let Some(d) = self.delay {
             tokio::time::sleep(d).await;
@@ -138,17 +183,22 @@ pub struct TickReport {
     pub runs: usize,
     pub notifications: usize,
     pub expired_claims: usize,
+    /// Time hand-off launches that ran to an outcome.
+    pub launches: usize,
 }
 
 /// One tick: what it did synchronously (claims, reminders) and the check
-/// runs it started.
+/// runs and launches it started.
 pub struct Tick {
     pub report: TickReport,
     pub checks: Vec<(i64, JoinHandle<Option<RunOutcome>>)>,
+    /// Time hand-off launches, by task id.
+    pub launches: Vec<(i64, JoinHandle<LaunchOutcome>)>,
 }
 
 impl Tick {
-    /// Waits for the check runs this tick started and adds them to the report.
+    /// Waits for the check runs and launches this tick started and adds them
+    /// to the report.
     pub async fn finish(self) -> TickReport {
         let mut report = self.report;
         for (id, handle) in self.checks {
@@ -159,6 +209,12 @@ impl Tick {
                 }
                 Ok(None) => {}
                 Err(e) => eprintln!("scheduler: check {id} task failed: {e}"),
+            }
+        }
+        for (id, handle) in self.launches {
+            match handle.await {
+                Ok(_) => report.launches += 1,
+                Err(e) => eprintln!("scheduler: launch for #{id} failed: {e}"),
             }
         }
         report
@@ -176,6 +232,10 @@ pub struct Scheduler {
     runner: Arc<dyn CommandRunner>,
     notifier: Arc<dyn Notifier>,
     running: Mutex<HashSet<i64>>,
+    /// Cancelled by `shutdown`: running launches are killed.
+    cancel: CancellationToken,
+    /// Process groups of in-flight launches, killed synchronously on shutdown.
+    groups: ProcessGroups,
 }
 
 /// Releases a check's "running" slot even if the run future is dropped.
@@ -221,7 +281,131 @@ impl Scheduler {
             runner,
             notifier,
             running: Mutex::new(HashSet::new()),
+            cancel: CancellationToken::new(),
+            groups: ProcessGroups::default(),
         }
+    }
+
+    /// Kills running launches (their runs end interrupted) and stops the
+    /// tick loop from firing new hand-offs.
+    /// The process groups are SIGKILLed before returning: the app may exit
+    /// before the cancelled launch tasks get to do it themselves.
+    pub fn shutdown(&self) {
+        self.cancel.cancel();
+        self.groups.kill_all();
+    }
+
+    fn notify_task(&self, task: &crate::Task, body: String) {
+        self.notifier.notify(Notification {
+            title: task.title.clone(),
+            body,
+            task_id: task.id,
+        });
+    }
+
+    /// Marks a refused hand-off failed and says so, unless it was disarmed
+    /// meanwhile (then nothing happened worth reporting). Returns whether a
+    /// notification was sent.
+    fn handoff_refused(&self, task_id: i64, trigger: LaunchTrigger, e: &Error) -> bool {
+        let reason = refusal_reason(e);
+        match self.service.mark_handoff_failed(task_id, trigger, &reason) {
+            Ok(Some(task)) => {
+                self.notify_task(&task, format!("⚠️ Launch failed for #{task_id}: {reason}"));
+                true
+            }
+            Ok(None) => false,
+            Err(e) => {
+                eprintln!("scheduler: marking hand-off of #{task_id} failed: {e}");
+                false
+            }
+        }
+    }
+
+    /// Runs a launch that `hand_off` recorded, then records and announces
+    /// how it ended. Shutdown interrupts it.
+    pub async fn launch(&self, ticket: HandoffTicket) -> LaunchOutcome {
+        let HandoffTicket {
+            task,
+            launcher,
+            run_id,
+            command,
+            ..
+        } = ticket;
+        let id = task.id;
+        self.notify_task(
+            &task,
+            format!("🤖 Handed #{id} to an agent ({})", launcher.name),
+        );
+        let dir = launcher.working_dir.as_deref().map(Path::new);
+        let (output, interrupted) = self
+            .runner
+            .run_cancellable(
+                &command,
+                dir,
+                Duration::from_secs(launcher.timeout_secs),
+                self.cancel.child_token(),
+                &self.groups,
+            )
+            .await;
+        let reason = failure_reason(&output, interrupted);
+        let outcome = match self.service.finish_launch(run_id, output, interrupted) {
+            Ok(o) => o,
+            Err(e) => {
+                // The run stays unfinished and is marked interrupted at the
+                // next start; claiming an outcome here could be false.
+                eprintln!("scheduler: recording launch {run_id} for #{id} failed: {e}");
+                return LaunchOutcome::Failed(format!("could not record the launch: {e}"));
+            }
+        };
+        let body = match &outcome {
+            LaunchOutcome::Completed => Some(format!("✅ #{id} completed by an agent")),
+            LaunchOutcome::Incomplete => {
+                Some(format!("🤖 Agent finished without completing #{id}"))
+            }
+            LaunchOutcome::Failed(reason) => Some(format!("⚠️ Launch failed for #{id}: {reason}")),
+            LaunchOutcome::Interrupted => Some(format!("⚠️ Launch failed for #{id}: {reason}")),
+            LaunchOutcome::Gone => None,
+        };
+        if let Some(body) = body {
+            self.notify_task(&task, body);
+        }
+        outcome
+    }
+
+    /// Fires each due time hand-off and starts its launch in its own task.
+    /// A refused hand-off is marked failed and announced. Nothing fires once
+    /// the scheduler is shut down.
+    fn fire_time_handoffs(
+        self: &Arc<Self>,
+        report: &mut TickReport,
+    ) -> Vec<(i64, JoinHandle<LaunchOutcome>)> {
+        if self.cancel.is_cancelled() {
+            return Vec::new();
+        }
+        let ids = match self.service.due_handoffs() {
+            Ok(ids) => ids,
+            Err(e) => {
+                eprintln!("scheduler: due hand-offs failed: {e}");
+                return Vec::new();
+            }
+        };
+        let mut launches = Vec::new();
+        for id in ids {
+            match self
+                .service
+                .hand_off(&Actor::System, id, None, LaunchTrigger::Time)
+            {
+                Ok(ticket) => {
+                    let this = Arc::clone(self);
+                    launches.push((id, tokio::spawn(async move { this.launch(ticket).await })));
+                }
+                Err(e) => {
+                    report.notifications +=
+                        usize::from(self.handoff_refused(id, LaunchTrigger::Time, &e));
+                }
+            }
+        }
+        launches
     }
 
     /// Ids of runnable checks that are due. Selection only: `run_check`
@@ -257,9 +441,13 @@ impl Scheduler {
             Ok(tasks) => {
                 let notes = tasks
                     .into_iter()
-                    .map(|t| Notification {
+                    .map(|(t, never_matched)| Notification {
                         title: t.title,
-                        body: "📅 due".into(),
+                        body: if never_matched {
+                            "📅 due · check stopped, never matched".into()
+                        } else {
+                            "📅 due".into()
+                        },
                         task_id: t.id,
                     })
                     .collect();
@@ -287,6 +475,7 @@ impl Scheduler {
             }
             Err(e) => eprintln!("scheduler: approval notifications failed: {e}"),
         }
+        let launches = self.fire_time_handoffs(&mut report);
         let checks = self
             .service
             .due_checks()?
@@ -303,7 +492,11 @@ impl Scheduler {
                 (id, tokio::spawn(run))
             })
             .collect();
-        Ok(Tick { report, checks })
+        Ok(Tick {
+            report,
+            checks,
+            launches,
+        })
     }
 
     /// Sends each notification, or one summary when more than
@@ -364,6 +557,7 @@ impl Scheduler {
             }
         };
         let notify = decision != AlertDecision::Silent;
+        // Recorded first, so the match is persisted whatever the hand-off does.
         self.service.record_run(
             check_id,
             &check.current_hash(),
@@ -373,28 +567,58 @@ impl Scheduler {
             notify,
             last_match,
         )?;
+        let hands_off = def.notify_mode == NotifyMode::OnMatchHandoff
+            && decision == AlertDecision::Notify
+            && matched
+            && task.due_at.is_none_or(|d| started < d);
+        let mut failed = None;
+        if hands_off {
+            // Only if the definition that matched is still the check's.
+            match self
+                .service
+                .hand_off_on_match(check_id, &check.current_hash())?
+            {
+                CheckHandoff::Fired(ticket) => {
+                    // The hand-off notifications replace the run's.
+                    self.launch(ticket).await;
+                    return Ok(Some(RunOutcome { notified: true }));
+                }
+                CheckHandoff::Failed(t, reason) => failed = Some((t, reason)),
+                CheckHandoff::Skipped => {}
+            }
+        }
         if notify {
-            self.notifier.notify(Notification {
-                title: task.title,
-                body,
-                task_id: task.id,
-            });
+            self.notify_task(&task, body);
+        }
+        if let Some((t, reason)) = failed {
+            self.notify_task(&t, format!("⚠️ Launch failed for #{}: {reason}", t.id));
         }
         Ok(Some(RunOutcome { notified: notify }))
     }
 
-    /// Ticks forever; check runs started by a tick are detached.
+    /// Ticks until `shutdown`; check runs and launches started by a tick are
+    /// detached.
     pub fn spawn(self: Arc<Self>, interval: Duration) -> JoinHandle<()> {
         tokio::spawn(async move {
             let mut timer = tokio::time::interval(interval);
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
-                timer.tick().await;
+                tokio::select! {
+                    _ = timer.tick() => {}
+                    _ = self.cancel.cancelled() => return,
+                }
                 if let Err(e) = self.tick() {
                     eprintln!("scheduler: tick failed: {e}");
                 }
             }
         })
+    }
+}
+
+fn interrupted_output() -> RunOutput {
+    RunOutput {
+        stderr: "interrupted".into(),
+        ..empty_output()
     }
 }
 

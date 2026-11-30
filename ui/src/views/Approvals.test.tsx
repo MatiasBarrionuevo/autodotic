@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../api";
-import { mkCheck, mkTask } from "../fixtures";
+import { mkCheck, mkLauncher, mkTask } from "../fixtures";
 import Approvals from "./Approvals";
 
 vi.mock("../api", () => ({
@@ -10,6 +10,7 @@ vi.mock("../api", () => ({
   approveCheck: vi.fn(),
   rejectCheck: vi.fn(),
   setCheck: vi.fn(),
+  listLaunchers: vi.fn(),
 }));
 const mocked = vi.mocked(api);
 
@@ -18,6 +19,7 @@ const t = mkTask({ id: 1, title: "Watch the deploy" });
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mocked.listLaunchers.mockResolvedValue([]);
   mocked.listPendingChecks.mockResolvedValue([{ task: t, check }]);
 });
 
@@ -96,5 +98,47 @@ describe("Approvals", () => {
     const cmd = await screen.findByTestId("check-command");
     expect(cmd.textContent).toBe("echo safe⟦U+202E⟧; rm -rf ~");
     expect(screen.getByRole("alert")).toHaveTextContent("Command contains hidden characters");
+  });
+
+  it("shows the hand-off launcher command next to the check command", async () => {
+    const hc = mkCheck({
+      def: { ...check.def, notify_mode: "on_match_handoff", handoff_launcher_id: 4 },
+    });
+    mocked.listPendingChecks.mockResolvedValue([{ task: t, check: hc }]);
+    mocked.listLaunchers.mockResolvedValue([
+      mkLauncher({ id: 4, name: "codex", command: "codex exec 'task {id}'" }),
+    ]);
+    render(<Approvals version={0} onOpenTask={() => {}} onChanged={() => {}} />);
+    expect(await screen.findByText("On match: hand off to codex")).toBeInTheDocument();
+    const launcherCmd = await screen.findByTestId("handoff-launcher-command");
+    expect(launcherCmd.textContent).toBe("codex exec 'task {id}'");
+    expect(screen.getByTestId("check-command").textContent).toBe(hc.def.command);
+  });
+
+  it("flags a hand-off check whose launcher no longer exists", async () => {
+    const hc = mkCheck({
+      def: { ...check.def, notify_mode: "on_match_handoff", handoff_launcher_id: 9 },
+    });
+    mocked.listPendingChecks.mockResolvedValue([{ task: t, check: hc }]);
+    render(<Approvals version={0} onOpenTask={() => {}} onChanged={() => {}} />);
+    expect(await screen.findByText(/launcher #9 \(not found\)/)).toBeInTheDocument();
+  });
+
+  it("disables Approve for a hand-off check while launcher details are unavailable", async () => {
+    const hc = mkCheck({
+      def: { ...check.def, notify_mode: "on_match_handoff", handoff_launcher_id: 4 },
+    });
+    mocked.listPendingChecks.mockResolvedValue([{ task: t, check: hc }]);
+    mocked.listLaunchers.mockRejectedValue("db locked");
+    render(<Approvals version={0} onOpenTask={() => {}} onChanged={() => {}} />);
+    expect(await screen.findByText(/launcher details unavailable/)).toBeInTheDocument();
+    expect(screen.queryByText(/not found/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+  });
+
+  it("still lets a plain check be approved when launchers fail to load", async () => {
+    mocked.listLaunchers.mockRejectedValue("db locked");
+    render(<Approvals version={0} onOpenTask={() => {}} onChanged={() => {}} />);
+    expect(await screen.findByRole("button", { name: "Approve" })).toBeEnabled();
   });
 });

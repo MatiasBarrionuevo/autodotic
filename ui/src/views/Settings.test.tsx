@@ -6,6 +6,8 @@ import Settings from "./Settings";
 
 vi.mock("../api", () => ({
   getSettings: vi.fn(),
+  listLaunchers: vi.fn(),
+  listLaunchRuns: vi.fn(),
   setSettings: vi.fn(),
   listTokens: vi.fn(),
   createToken: vi.fn(),
@@ -20,6 +22,8 @@ const tok = { id: 1, name: "claude", created_at: "2026-11-28T10:00:00Z", last_us
 beforeEach(() => {
   vi.resetAllMocks();
   vi.restoreAllMocks();
+  mocked.listLaunchers.mockResolvedValue([]);
+  mocked.listLaunchRuns.mockResolvedValue([]);
   // Like Tauri's macOS webview: confirm() never shows and answers "Cancel".
   vi.spyOn(window, "confirm").mockReturnValue(false);
   mocked.getSettings.mockResolvedValue({ mcp_port: 47821, launch_at_login: true });

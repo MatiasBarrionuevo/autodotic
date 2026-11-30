@@ -90,6 +90,15 @@ fn main() {
             commands::reject_check,
             commands::delete_check,
             commands::run_now,
+            commands::list_launchers,
+            commands::create_launcher,
+            commands::update_launcher,
+            commands::delete_launcher,
+            commands::set_default_launcher,
+            commands::set_handoff,
+            commands::cancel_handoff,
+            commands::hand_off_now,
+            commands::list_launch_runs,
             commands::list_pending_checks,
             commands::get_check_runs,
             commands::list_tokens,
@@ -100,6 +109,14 @@ fn main() {
             commands::get_settings,
             commands::set_settings,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running AuTo-DoTic");
+        .build(tauri::generate_context!())
+        .expect("error while building AuTo-DoTic")
+        .run(|app, event| {
+            // Every exit path (tray Quit calls `app.exit`) ends here.
+            if let tauri::RunEvent::Exit = event {
+                if let Some(state) = app.try_state::<AppState>() {
+                    state.scheduler.shutdown();
+                }
+            }
+        });
 }

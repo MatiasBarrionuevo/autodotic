@@ -170,6 +170,7 @@ mod tests {
             combinator: Combinator::All,
             notify_mode: NotifyMode::Always,
             timeout_secs: 60,
+            handoff_launcher_id: None,
         };
         let t = task(&svc, "proposed", None);
         svc.set_check(&Actor::Agent("cc".into()), t, def).unwrap();

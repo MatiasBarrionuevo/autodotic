@@ -1,4 +1,4 @@
-import type { CheckDto, Task } from "./types";
+import type { CheckDto, LauncherDto, Task } from "./types";
 
 export const NOW_ISO = "2026-11-28T10:00:00.000Z";
 
@@ -14,6 +14,7 @@ export function mkTask(over: Partial<Task> & { id: number; title: string }): Tas
     created_by: "human",
     source: null,
     claim: null,
+    handoff: { at: null, launcher_id: null, state: "none", handed_off_at: null },
     created_at: NOW_ISO,
     updated_at: NOW_ISO,
     ...over,
@@ -41,6 +42,22 @@ export function mkCheck(over: Partial<CheckDto> = {}): CheckDto {
     last_match: null,
     next_run_at: null,
     current_hash: "hash-abc",
+    ...over,
+  };
+}
+
+export function mkLauncher(over: Partial<LauncherDto> = {}): LauncherDto {
+  return {
+    id: 1,
+    name: "claude",
+    command: "claude -p 'work on task {id}'",
+    working_dir: null,
+    timeout_secs: 1800,
+    is_default: false,
+    enabled: true,
+    created_at: NOW_ISO,
+    updated_at: NOW_ISO,
+    used_by: [],
     ...over,
   };
 }

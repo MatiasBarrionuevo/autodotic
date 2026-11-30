@@ -54,6 +54,25 @@ pub struct Claim {
     pub lease_expires_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffState {
+    #[default]
+    None,
+    Scheduled,
+    Fired,
+    Failed,
+    Incomplete,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffInfo {
+    pub at: Option<DateTime<Utc>>,
+    pub launcher_id: Option<i64>,
+    pub state: HandoffState,
+    pub handed_off_at: Option<DateTime<Utc>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
     pub id: i64,
@@ -68,6 +87,8 @@ pub struct Task {
     pub created_by: Actor,
     pub source: Option<SourceContext>,
     pub claim: Option<Claim>,
+    #[serde(default)]
+    pub handoff: HandoffInfo,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

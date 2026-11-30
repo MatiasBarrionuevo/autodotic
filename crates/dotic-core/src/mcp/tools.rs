@@ -3,10 +3,11 @@
 //! The actor always comes from the verified token (`auth::layer`), never
 //! from tool arguments.
 
-use crate::checks::{ApprovalState, Check, CheckDef};
+use crate::checks::{ApprovalState, Check, CheckDef, StopReason};
 use crate::service::{NewTask, Service, TaskDetail, TaskPatch};
 use crate::{
-    ActivityEntry, Actor, AgentPolicy, Comment, Error, SourceContext, Status, Task, TaskFilter,
+    ActivityEntry, Actor, AgentPolicy, Comment, Error, HandoffState, SourceContext, Status, Task,
+    TaskFilter,
 };
 use chrono::{DateTime, Utc};
 use http::request::Parts;
@@ -17,6 +18,7 @@ use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::{tool, tool_handler, tool_router, ErrorData, ServerHandler};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::HashMap;
 
 type ToolResult = std::result::Result<CallToolResult, ErrorData>;
 
@@ -78,9 +80,14 @@ pub struct CreateTaskArgs {
     #[serde(default)]
     pub source: Option<SourceContext>,
     /// Optional check to propose with the task (same shape as propose_check's
-    /// `check`); it waits for human approval.
+    /// `check`); it waits for human approval. Leave `handoff_launcher_id`
+    /// unset; name the launcher in `handoff_launcher`.
     #[serde(default)]
     pub check: Option<CheckDef>,
+    /// Name of an enabled launcher (see list_launchers) to hand the task to
+    /// when the inline check's condition starts matching. Requires `check`.
+    #[serde(default)]
+    pub handoff_launcher: Option<String>,
 }
 
 /// Omitted fields are left unchanged; `null` clears a clearable field.
@@ -124,7 +131,12 @@ pub struct AddCommentArgs {
 #[serde(deny_unknown_fields)]
 pub struct ProposeCheckArgs {
     pub task_id: i64,
+    /// Leave `handoff_launcher_id` unset; name the launcher in `handoff_launcher`.
     pub check: CheckDef,
+    /// Name of an enabled launcher (see list_launchers) to hand the task to
+    /// when the check condition starts matching.
+    #[serde(default)]
+    pub handoff_launcher: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -148,11 +160,19 @@ struct AgentCheckView {
     paused: bool,
     last_match: Option<bool>,
     next_run_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    handoff_launcher: Option<String>,
+    stopped_reason: Option<StopReason>,
 }
 
-impl From<Check> for AgentCheckView {
-    fn from(c: Check) -> Self {
+impl AgentCheckView {
+    fn new(c: Check, names: &HashMap<i64, String>) -> Self {
         AgentCheckView {
+            handoff_launcher: c
+                .def
+                .handoff_launcher_id
+                .and_then(|id| names.get(&id).cloned()),
+            stopped_reason: c.stopped_reason,
             id: c.id,
             def: c.def,
             approval: c.approval,
@@ -162,6 +182,47 @@ impl From<Check> for AgentCheckView {
             next_run_at: c.next_run_at,
         }
     }
+}
+
+/// Launcher id -> name, for showing agents names instead of ids.
+/// Points `check` at the enabled launcher named `name` (if any). Agents name
+/// launchers; a raw `handoff_launcher_id` is refused.
+fn resolve_handoff_launcher(
+    svc: &Service,
+    actor: &Actor,
+    check: &mut CheckDef,
+    name: Option<String>,
+) -> crate::Result<()> {
+    if check.handoff_launcher_id.is_some() {
+        return Err(Error::Invalid(
+            "use handoff_launcher (a launcher name) instead of handoff_launcher_id".into(),
+        ));
+    }
+    if let Some(name) = name {
+        let launcher = svc
+            .list_launchers(actor)?
+            .into_iter()
+            .find(|l| l.enabled && l.name == name)
+            .ok_or_else(|| Error::Invalid(format!("unknown or disabled launcher: {name}")))?;
+        check.handoff_launcher_id = Some(launcher.id);
+    }
+    Ok(())
+}
+
+fn launcher_names(svc: &Service, actor: &Actor) -> crate::Result<HashMap<i64, String>> {
+    Ok(svc
+        .list_launchers(actor)?
+        .into_iter()
+        .map(|l| (l.id, l.name))
+        .collect())
+}
+
+/// A task's hand-off as agents see it.
+#[derive(Debug, Serialize)]
+struct AgentHandoffView {
+    state: HandoffState,
+    at: Option<DateTime<Utc>>,
+    launcher: Option<String>,
 }
 
 /// A history entry as agents see it: who did what and which fields changed,
@@ -207,8 +268,22 @@ fn changed_fields(
     (!out.is_empty()).then_some(out)
 }
 
-impl From<ActivityEntry> for AgentActivityEntry {
-    fn from(e: ActivityEntry) -> Self {
+/// Extra keys an entry carries next to the task: a failed launch's `reason`
+/// is its first stderr line, launch output agents may not see on a
+/// human-only task.
+const LAUNCH_OUTPUT_FIELDS: [&str; 1] = ["reason"];
+
+impl AgentActivityEntry {
+    fn new(mut e: ActivityEntry, human_only: bool) -> Self {
+        if human_only {
+            for v in [e.before.as_mut(), e.after.as_mut()].into_iter().flatten() {
+                if let Some(obj) = v.as_object_mut() {
+                    for k in LAUNCH_OUTPUT_FIELDS {
+                        obj.remove(k);
+                    }
+                }
+            }
+        }
         AgentActivityEntry {
             changes: changed_fields(e.before.as_ref(), e.after.as_ref()),
             id: e.id,
@@ -224,20 +299,31 @@ struct AgentTaskView {
     task: Task,
     comments: Vec<Comment>,
     activity: Vec<AgentActivityEntry>,
+    handoff: AgentHandoffView,
     check: Option<AgentCheckView>,
 }
 
-impl From<TaskDetail> for AgentTaskView {
-    fn from(d: TaskDetail) -> Self {
+impl AgentTaskView {
+    fn new(d: TaskDetail, names: &HashMap<i64, String>) -> Self {
+        let human_only = d.task.agent_policy == AgentPolicy::HumanOnly;
         AgentTaskView {
+            handoff: AgentHandoffView {
+                state: d.task.handoff.state,
+                at: d.task.handoff.at,
+                launcher: d
+                    .task
+                    .handoff
+                    .launcher_id
+                    .and_then(|id| names.get(&id).cloned()),
+            },
             task: d.task,
             comments: d.comments,
             activity: d
                 .activity
                 .into_iter()
-                .map(AgentActivityEntry::from)
+                .map(|e| AgentActivityEntry::new(e, human_only))
                 .collect(),
-            check: d.check.map(AgentCheckView::from),
+            check: d.check.map(|c| AgentCheckView::new(c, names)),
         }
     }
 }
@@ -337,13 +423,14 @@ impl DoticTools {
     ) -> ToolResult {
         let svc = self.service.clone();
         run(&parts, move |actor| {
-            svc.get_task(actor, a.task_id).map(AgentTaskView::from)
+            let d = svc.get_task(actor, a.task_id)?;
+            Ok(AgentTaskView::new(d, &launcher_names(&svc, actor)?))
         })
         .await
     }
 
     #[tool(
-        description = "Create a task, e.g. a follow-up you could not finish; tasks you create are always human-only until a human marks them agent-ok. If finishing it can be verified by a command (CI green, PR merged, deploy reachable, file exists), pass `check` too (same shape as propose_check's): it lands pending human approval and the human is notified when it holds."
+        description = "Create a task, e.g. a follow-up you could not finish; tasks you create are always human-only until a human marks them agent-ok. If finishing it can be verified by a command (CI green, PR merged, deploy reachable, file exists), pass `check` too (same shape as propose_check's): it lands pending human approval and the human is notified when it holds. To hand the task to an agent once the check holds, also pass handoff_launcher (a name from list_launchers); a hand-off check lands pending too and nothing launches until a human approves it."
     )]
     async fn create_task(
         &self,
@@ -362,10 +449,23 @@ impl DoticTools {
             agent_policy: None,
         };
         let check = a.check;
+        let handoff_launcher = a.handoff_launcher;
         run_texts(&parts, move |actor| {
+            let check = match (check, handoff_launcher) {
+                (Some(mut def), name) => {
+                    resolve_handoff_launcher(&svc, actor, &mut def, name)?;
+                    Some(def)
+                }
+                (None, Some(_)) => {
+                    return Err(Error::Invalid(
+                        "handoff_launcher needs a check: pass `check` with the condition that triggers the hand-off".into(),
+                    ))
+                }
+                (None, None) => None,
+            };
             let (task, check) = svc.create_task_with_check(actor, input, check)?;
             let second = match check {
-                Some(c) => to_json(&AgentCheckView::from(c))?,
+                Some(c) => to_json(&AgentCheckView::new(c, &launcher_names(&svc, actor)?))?,
                 None => CHECK_HINT.to_string(),
             };
             Ok(vec![to_json(&task)?, second])
@@ -449,7 +549,7 @@ impl DoticTools {
     }
 
     #[tool(
-        description = "Propose (or replace) the task's scheduled check. Use it when a task waits on something a command can test (CI status, PR merged, deploy reachable, file exists), so the human is notified instead of polling. Every proposal, with or without a command (a command-less check is a plain recurring reminder), waits for human approval in the app; nothing runs and commands never run until approved, and every proposal you make resets approval to pending. Example, notify once PR 123's required CI checks pass: {\"task_id\": 42, \"check\": {\"command\": \"gh pr checks 123 --required\", \"working_dir\": \"/abs/path/to/repo\", \"schedule\": {\"type\": \"interval\", \"every_secs\": 600}, \"conditions\": [{\"type\": \"exit_code\", \"op\": \"eq\", \"value\": 0}], \"combinator\": \"all\", \"notify_mode\": \"on_match\", \"timeout_secs\": 60}}"
+        description = "Propose (or replace) the task's scheduled check. Use it when a task waits on something a command can test (CI status, PR merged, deploy reachable, file exists), so the human is notified instead of polling. Every proposal, with or without a command (a command-less check is a plain recurring reminder), waits for human approval in the app; nothing runs and commands never run until approved, and every proposal you make resets approval to pending. Set handoff_launcher (a name from list_launchers) to make it a hand-off check: once a human approves it, when the condition starts matching the task flips to agent-ok and the named launcher runs. Example, notify once PR 123's required CI checks pass: {\"task_id\": 42, \"check\": {\"command\": \"gh pr checks 123 --required\", \"working_dir\": \"/abs/path/to/repo\", \"schedule\": {\"type\": \"interval\", \"every_secs\": 600}, \"conditions\": [{\"type\": \"exit_code\", \"op\": \"eq\", \"value\": 0}], \"combinator\": \"all\", \"notify_mode\": \"on_match\", \"timeout_secs\": 60}}"
     )]
     async fn propose_check(
         &self,
@@ -458,10 +558,44 @@ impl DoticTools {
     ) -> ToolResult {
         let svc = self.service.clone();
         run(&parts, move |actor| {
-            svc.set_check(actor, a.task_id, a.check)
-                .map(AgentCheckView::from)
+            let mut check = a.check;
+            resolve_handoff_launcher(&svc, actor, &mut check, a.handoff_launcher)?;
+            let c = svc.set_check(actor, a.task_id, check)?;
+            Ok(AgentCheckView::new(c, &launcher_names(&svc, actor)?))
         })
         .await
+    }
+
+    #[tool(
+        description = "List the enabled launchers (name, is_default, command) that a hand-off check can name in propose_check."
+    )]
+    async fn list_launchers(&self, Extension(parts): Extension<Parts>) -> ToolResult {
+        let svc = self.service.clone();
+        run(&parts, move |actor| {
+            Ok(svc
+                .list_launchers(actor)?
+                .into_iter()
+                .filter(|l| l.enabled)
+                .map(|l| {
+                    serde_json::json!({
+                        "name": l.name, "is_default": l.is_default, "command": l.command
+                    })
+                })
+                .collect::<Vec<_>>())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Disarm a task's armed hand-off (scheduled or check-based); allowed on any task."
+    )]
+    async fn cancel_handoff(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(a): Parameters<TaskIdArgs>,
+    ) -> ToolResult {
+        let svc = self.service.clone();
+        run(&parts, move |actor| svc.cancel_handoff(actor, a.task_id)).await
     }
 
     #[tool(

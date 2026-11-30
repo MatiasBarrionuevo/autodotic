@@ -1,0 +1,213 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as api from "../api";
+import { mkCheck, mkLauncher, mkTask, NOW_ISO } from "../fixtures";
+import type { LaunchRun } from "../types";
+import HandoffPanel from "./HandoffPanel";
+
+vi.mock("../api", () => ({
+  handOffNow: vi.fn(),
+  updateTask: vi.fn(),
+  setHandoff: vi.fn(),
+  cancelHandoff: vi.fn(),
+  listLaunchRuns: vi.fn(),
+}));
+const mocked = vi.mocked(api);
+
+const launchers = [
+  mkLauncher({ id: 1, name: "claude", is_default: false }),
+  mkLauncher({ id: 2, name: "codex", is_default: true }),
+  mkLauncher({ id: 3, name: "old", enabled: false }),
+];
+const humanTask = mkTask({ id: 5, title: "t" });
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  mocked.listLaunchRuns.mockResolvedValue([]);
+});
+
+function run(over: Partial<LaunchRun> = {}): LaunchRun {
+  return {
+    id: 1,
+    task_id: 5,
+    launcher_id: 1,
+    launcher_name: "claude",
+    command: "claude {id}",
+    trigger: "time",
+    started_at: NOW_ISO,
+    ended_at: NOW_ISO,
+    output: { exit_code: 2, stdout: "out text", stderr: "boom", timed_out: false, truncated: false },
+    interrupted: false,
+    ...over,
+  };
+}
+
+describe("HandoffPanel", () => {
+  it("flipping with 'launch agent' checked calls handOffNow with the default launcher", async () => {
+    mocked.handOffNow.mockResolvedValue(humanTask);
+    render(<HandoffPanel task={humanTask} check={null} launchers={launchers} />);
+    expect(screen.getByRole("checkbox", { name: "launch agent" })).toBeChecked();
+    expect(screen.getByLabelText("Launcher for agent-ok")).toHaveValue("2");
+    await userEvent.click(screen.getByRole("button", { name: "Make agent-ok" }));
+    await waitFor(() => expect(mocked.handOffNow).toHaveBeenCalledWith(5, 2));
+    expect(mocked.updateTask).not.toHaveBeenCalled();
+  });
+
+  it("flipping with it unchecked only updates the policy", async () => {
+    mocked.updateTask.mockResolvedValue(humanTask);
+    render(<HandoffPanel task={humanTask} check={null} launchers={launchers} />);
+    await userEvent.click(screen.getByRole("checkbox", { name: "launch agent" }));
+    await userEvent.click(screen.getByRole("button", { name: "Make agent-ok" }));
+    await waitFor(() => expect(mocked.updateTask).toHaveBeenCalledWith(5, { agent_policy: "agent_ok" }));
+    expect(mocked.handOffNow).not.toHaveBeenCalled();
+  });
+
+  it("schedules a hand-off reading the date input on Save", async () => {
+    mocked.setHandoff.mockResolvedValue(humanTask);
+    render(<HandoffPanel task={humanTask} check={null} launchers={launchers} />);
+    const input = screen.getByLabelText("Hand off at");
+    // uncontrolled: set the DOM value directly, no change event needed
+    (input as HTMLInputElement).value = "2026-12-01T09:30";
+    await userEvent.selectOptions(screen.getByLabelText("Launcher for hand-off"), "1");
+    await userEvent.click(screen.getByRole("button", { name: "Save hand-off" }));
+    await waitFor(() => expect(mocked.setHandoff).toHaveBeenCalled());
+    const [id, at, lid] = mocked.setHandoff.mock.calls[0];
+    expect(id).toBe(5);
+    expect(at).toBe(new Date("2026-12-01T09:30").toISOString());
+    expect(lid).toBe(1);
+  });
+
+  it("shows the scheduled time and launcher with Cancel hand-off", async () => {
+    mocked.cancelHandoff.mockResolvedValue(humanTask);
+    const t = mkTask({
+      id: 5, title: "t",
+      handoff: { at: NOW_ISO, launcher_id: 1, state: "scheduled", handed_off_at: null },
+    });
+    render(<HandoffPanel task={t} check={null} launchers={launchers} />);
+    expect(screen.getByText("claude", { selector: "strong" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel hand-off" }));
+    await waitFor(() => expect(mocked.cancelHandoff).toHaveBeenCalledWith(5));
+  });
+
+  it("shows Cancel hand-off for an armed check hand-off and calls cancelHandoff", async () => {
+    mocked.cancelHandoff.mockResolvedValue(humanTask);
+    const check = mkCheck({
+      approval: "approved",
+      def: { ...mkCheck().def, notify_mode: "on_match_handoff", handoff_launcher_id: 2 },
+    });
+    render(<HandoffPanel task={humanTask} check={check} launchers={launchers} />);
+    expect(screen.getByText("⏳ hands off when check matches (codex)")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel hand-off" }));
+    await waitFor(() => expect(mocked.cancelHandoff).toHaveBeenCalledWith(5));
+  });
+
+  it("labels a pending hand-off check as awaiting approval, still cancellable", () => {
+    const check = mkCheck({
+      approval: "pending",
+      def: { ...mkCheck().def, notify_mode: "on_match_handoff", handoff_launcher_id: 2 },
+    });
+    render(<HandoffPanel task={humanTask} check={check} launchers={launchers} />);
+    expect(screen.getByText("⏳ hand-off proposed — awaiting your approval (codex)")).toBeInTheDocument();
+    expect(screen.queryByText(/hands off when check matches/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cancel hand-off" })).toBeInTheDocument();
+  });
+
+  it("does not treat a launcher id on a non-hand-off check as armed", () => {
+    const check = mkCheck({
+      approval: "approved",
+      def: { ...mkCheck().def, notify_mode: "on_match", handoff_launcher_id: 2 },
+    });
+    render(<HandoffPanel task={humanTask} check={check} launchers={launchers} />);
+    expect(screen.queryByRole("button", { name: "Cancel hand-off" })).not.toBeInTheDocument();
+  });
+
+  it("does not show a check hand-off as armed once stopped or rejected", () => {
+    const def = { ...mkCheck().def, notify_mode: "on_match_handoff" as const, handoff_launcher_id: 2 };
+    const { unmount } = render(
+      <HandoffPanel task={humanTask} launchers={launchers}
+        check={mkCheck({ approval: "approved", def, stopped_reason: "handed_off" })} />,
+    );
+    expect(screen.queryByText(/hands off when check matches/)).not.toBeInTheDocument();
+    unmount();
+    render(<HandoffPanel task={humanTask} launchers={launchers} check={mkCheck({ approval: "rejected", def })} />);
+    expect(screen.queryByText(/hands off when check matches/)).not.toBeInTheDocument();
+  });
+
+  it("shows Launch again after a failed launch", async () => {
+    mocked.listLaunchRuns.mockResolvedValue([run()]);
+    mocked.handOffNow.mockResolvedValue(humanTask);
+    const t = mkTask({
+      id: 5, title: "t", agent_policy: "agent_ok",
+      handoff: { at: null, launcher_id: 1, state: "failed", handed_off_at: NOW_ISO },
+    });
+    render(<HandoffPanel task={t} check={null} launchers={launchers} />);
+    expect(await screen.findByText(/exit 2/)).toBeInTheDocument();
+    expect(screen.getByText(/boom/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Launch again" }));
+    await waitFor(() => expect(mocked.handOffNow).toHaveBeenCalledWith(5, 1));
+  });
+
+  it("shows the backend refusal for Launch again inline, without falling back", async () => {
+    mocked.listLaunchRuns.mockResolvedValue([run({ interrupted: true, output: null })]);
+    mocked.handOffNow.mockRejectedValue("launcher is disabled");
+    const t = mkTask({
+      id: 5, title: "t", agent_policy: "agent_ok",
+      handoff: { at: null, launcher_id: 3, state: "incomplete", handed_off_at: NOW_ISO },
+    });
+    render(<HandoffPanel task={t} check={null} launchers={launchers} />);
+    expect(await screen.findByText(/interrupted/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Launch again" }));
+    expect(await screen.findByText("launcher is disabled")).toBeInTheDocument();
+    expect(mocked.handOffNow).toHaveBeenCalledTimes(1);
+    expect(mocked.handOffNow).toHaveBeenCalledWith(5, 3);
+  });
+
+  it("does not offer Launch again after a successful hand-off", async () => {
+    mocked.listLaunchRuns.mockResolvedValue([run({ output: { exit_code: 0, stdout: "", stderr: "", timed_out: false, truncated: false } })]);
+    const t = mkTask({
+      id: 5, title: "t", agent_policy: "agent_ok",
+      handoff: { at: null, launcher_id: 1, state: "fired", handed_off_at: NOW_ISO },
+    });
+    render(<HandoffPanel task={t} check={null} launchers={launchers} />);
+    expect(await screen.findByText(/exit 0/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Launch again" })).not.toBeInTheDocument();
+  });
+
+  it("disables hand-off controls when no launcher is enabled", () => {
+    render(<HandoffPanel task={humanTask} check={null} launchers={[mkLauncher({ enabled: false })]} />);
+    expect(screen.getAllByText("Add a launcher in Settings").length).toBeGreaterThan(0);
+    expect(screen.getByRole("checkbox", { name: "launch agent" })).toBeDisabled();
+    expect(screen.getByLabelText("Hand off at")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save hand-off" })).toBeDisabled();
+    expect(screen.getByLabelText("Launcher for hand-off")).toBeDisabled();
+  });
+
+  it("lists only enabled launchers", () => {
+    render(<HandoffPanel task={humanTask} check={null} launchers={launchers} />);
+    const sel = screen.getByLabelText("Launcher for hand-off");
+    expect(within(sel).queryByText("old")).not.toBeInTheDocument();
+    expect(within(sel).getByText("claude")).toBeInTheDocument();
+  });
+
+  it("hides arming, flip and Launch again on a finished task", async () => {
+    mocked.listLaunchRuns.mockResolvedValue([run()]);
+    for (const status of ["done", "cancelled"] as const) {
+      const t = mkTask({
+        id: 5, title: "t", status,
+        handoff: { at: null, launcher_id: 1, state: "failed", handed_off_at: NOW_ISO },
+      });
+      const def = { ...mkCheck().def, notify_mode: "on_match_handoff" as const, handoff_launcher_id: 2 };
+      const { unmount } = render(
+        <HandoffPanel task={t} launchers={launchers}
+          check={mkCheck({ approval: "approved", paused: true, def })} />,
+      );
+      expect(await screen.findByText(/exit 2/)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Launch again" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Make agent-ok" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Save hand-off" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Cancel hand-off" })).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+});

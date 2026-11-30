@@ -228,7 +228,7 @@ async fn rejects_foreign_origin_and_host() {
 }
 
 #[tokio::test]
-async fn lists_all_ten_tools() {
+async fn lists_all_tools() {
     let env = start().await;
     let mut c = connected(&env).await;
     let r = c.rpc("tools/list", json!({})).await;
@@ -243,11 +243,13 @@ async fn lists_all_ten_tools() {
         names,
         [
             "add_comment",
+            "cancel_handoff",
             "claim_task",
             "complete_task",
             "create_task",
             "get_check_runs",
             "get_task",
+            "list_launchers",
             "list_tasks",
             "propose_check",
             "release_task",
@@ -647,4 +649,355 @@ async fn check_docs_match_alert_and_exit_code_behavior() {
         schema.contains("timed out or failed to start"),
         "exit_code doc incomplete"
     );
+}
+
+fn agent_ok_task(env: &Env) -> i64 {
+    env.svc
+        .create_task(
+            &Actor::Human,
+            service::NewTask {
+                title: "deploy".into(),
+                notes: String::new(),
+                due_at: None,
+                remind_at: None,
+                project: None,
+                tags: vec![],
+                source: None,
+                agent_policy: Some(AgentPolicy::AgentOk),
+            },
+        )
+        .unwrap()
+        .id
+}
+
+fn handoff_check() -> Value {
+    json!({
+        "command": "true",
+        "working_dir": null,
+        "schedule": {"type": "interval", "every_secs": 300},
+        "conditions": [{"type": "exit_code", "op": "eq", "value": 0}],
+        "combinator": "all",
+        "notify_mode": "on_match_handoff",
+        "timeout_secs": 30
+    })
+}
+
+fn enable_launcher(env: &Env, name: &str) {
+    let l = env
+        .svc
+        .list_launchers(&Actor::Human)
+        .unwrap()
+        .into_iter()
+        .find(|l| l.name == name)
+        .unwrap();
+    env.svc
+        .update_launcher(
+            &Actor::Human,
+            l.id,
+            service::LauncherInput {
+                name: l.name,
+                command: l.command,
+                working_dir: l.working_dir,
+                timeout_secs: Some(l.timeout_secs),
+                enabled: true,
+            },
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn propose_handoff_check_by_launcher_name() {
+    let env = start().await;
+    enable_launcher(&env, "git + gh");
+    let mut c = connected(&env).await;
+    let id = agent_ok_task(&env);
+    let (err, text) = c
+        .call(
+            "propose_check",
+            json!({"task_id": id, "check": handoff_check(), "handoff_launcher": "git + gh"}),
+        )
+        .await;
+    assert!(!err, "{text}");
+    let stored = env.svc.get_task(&Actor::Human, id).unwrap().check.unwrap();
+    assert_eq!(stored.approval, ApprovalState::Pending);
+    assert!(stored.def.handoff_launcher_id.is_some());
+
+    let (err, text) = c.call("get_task", json!({"task_id": id})).await;
+    assert!(!err, "{text}");
+    let d: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(d["check"]["handoff_launcher"], "git + gh");
+    assert!(d["check"]["stopped_reason"].is_null());
+    assert_eq!(d["handoff"]["state"], "none");
+}
+
+#[tokio::test]
+async fn propose_with_unknown_launcher_errors() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let id = agent_ok_task(&env);
+    // Seeded launchers are disabled, so a real name is refused too.
+    for name in ["nope", "git + gh"] {
+        let (err, text) = c
+            .call(
+                "propose_check",
+                json!({"task_id": id, "check": handoff_check(), "handoff_launcher": name}),
+            )
+            .await;
+        assert!(err);
+        assert!(text.contains("unknown or disabled launcher"), "{text}");
+    }
+    assert!(env.svc.get_task(&Actor::Human, id).unwrap().check.is_none());
+}
+
+#[tokio::test]
+async fn propose_with_raw_launcher_id_errors() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let id = agent_ok_task(&env);
+    let mut check = handoff_check();
+    check["handoff_launcher_id"] = json!(1);
+    let (err, text) = c
+        .call("propose_check", json!({"task_id": id, "check": check}))
+        .await;
+    assert!(err);
+    assert!(
+        text.contains("use handoff_launcher (a launcher name) instead of handoff_launcher_id"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn create_task_with_inline_handoff_check_by_launcher_name() {
+    let env = start().await;
+    enable_launcher(&env, "git + gh");
+    let mut c = connected(&env).await;
+    let (err, blocks) = c
+        .call_all(
+            "create_task",
+            json!({"title": "ship it", "check": handoff_check(), "handoff_launcher": "git + gh"}),
+        )
+        .await;
+    assert!(!err, "{blocks:?}");
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
+    let id = serde_json::from_str::<Value>(&blocks[0]).unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let cv: Value = serde_json::from_str(&blocks[1]).unwrap();
+    assert_eq!(cv["approval"], "pending");
+    assert_eq!(cv["handoff_launcher"], "git + gh");
+    let launcher = env
+        .svc
+        .list_launchers(&Actor::Human)
+        .unwrap()
+        .into_iter()
+        .find(|l| l.name == "git + gh")
+        .unwrap();
+    let stored = env.svc.get_task(&Actor::Human, id).unwrap().check.unwrap();
+    assert_eq!(stored.approval, ApprovalState::Pending);
+    assert_eq!(stored.def.handoff_launcher_id, Some(launcher.id));
+    assert_eq!(stored.proposed_by, Actor::Agent("claude-code".into()));
+}
+
+#[tokio::test]
+async fn create_task_with_raw_launcher_id_errors() {
+    let env = start().await;
+    enable_launcher(&env, "git + gh");
+    let mut c = connected(&env).await;
+    let mut check = handoff_check();
+    check["handoff_launcher_id"] = json!(1);
+    let (err, text) = c
+        .call("create_task", json!({"title": "t", "check": check}))
+        .await;
+    assert!(err, "{text}");
+    assert!(
+        text.contains("use handoff_launcher (a launcher name) instead of handoff_launcher_id"),
+        "{text}"
+    );
+    assert!(env
+        .svc
+        .list_tasks(&Actor::Human, Default::default())
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn create_task_with_unknown_launcher_creates_nothing() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    // Seeded launchers are disabled, so a real name is refused too.
+    for name in ["nope", "git + gh"] {
+        let (err, text) = c
+            .call(
+                "create_task",
+                json!({"title": "t", "check": handoff_check(), "handoff_launcher": name}),
+            )
+            .await;
+        assert!(err, "{text}");
+        assert!(
+            text.contains(&format!("unknown or disabled launcher: {name}")),
+            "{text}"
+        );
+    }
+    assert!(env
+        .svc
+        .list_tasks(&Actor::Human, Default::default())
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn create_task_handoff_launcher_without_check_errors() {
+    let env = start().await;
+    enable_launcher(&env, "git + gh");
+    let mut c = connected(&env).await;
+    let (err, text) = c
+        .call(
+            "create_task",
+            json!({"title": "t", "handoff_launcher": "git + gh"}),
+        )
+        .await;
+    assert!(err, "{text}");
+    assert!(text.contains("handoff_launcher needs a check"), "{text}");
+    assert!(env
+        .svc
+        .list_tasks(&Actor::Human, Default::default())
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn list_launchers_hides_disabled() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let (err, text) = c.call("list_launchers", json!({})).await;
+    assert!(!err, "{text}");
+    assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), json!([]));
+    enable_launcher(&env, "git + gh");
+    let (err, text) = c.call("list_launchers", json!({})).await;
+    assert!(!err, "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v.as_array().unwrap().len(), 1);
+    assert_eq!(v[0]["name"], "git + gh");
+    assert!(v[0]["command"].as_str().unwrap().contains("{id}"));
+    assert!(v[0]["is_default"].is_boolean());
+}
+
+#[tokio::test]
+async fn agent_cancels_handoff() {
+    let env = start().await;
+    enable_launcher(&env, "git + gh");
+    let mut c = connected(&env).await;
+    let id = agent_ok_task(&env);
+    let (err, text) = c.call("cancel_handoff", json!({"task_id": id})).await;
+    assert!(err, "nothing armed: {text}");
+    // A human-approved hand-off check is armed; the agent can cancel it.
+    let (err, text) = c
+        .call(
+            "propose_check",
+            json!({"task_id": id, "check": handoff_check(), "handoff_launcher": "git + gh"}),
+        )
+        .await;
+    assert!(!err, "{text}");
+    let check = env.svc.get_task(&Actor::Human, id).unwrap().check.unwrap();
+    env.svc
+        .approve_check(&Actor::Human, check.id, &check.current_hash())
+        .unwrap();
+    let (err, text) = c.call("cancel_handoff", json!({"task_id": id})).await;
+    assert!(!err, "{text}");
+    let stored = env.svc.get_task(&Actor::Human, id).unwrap().check.unwrap();
+    assert_eq!(
+        stored.stopped_reason,
+        Some(dotic_core::checks::StopReason::Cancelled)
+    );
+    let (_, text) = c.call("get_task", json!({"task_id": id})).await;
+    let d: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(d["check"]["stopped_reason"], "cancelled");
+}
+
+#[tokio::test]
+async fn agent_cannot_set_handoff_fields_on_update_task() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let id = agent_ok_task(&env);
+    let r = c
+        .rpc_msg(
+            "tools/call",
+            json!({"name": "update_task", "arguments": {"task_id": id, "handoff_at": "2026-12-01T10:00:00Z"}}),
+        )
+        .await;
+    let text = r.to_string();
+    assert!(text.contains("handoff_at"), "{text}");
+    assert_eq!(
+        env.svc
+            .get_task(&Actor::Human, id)
+            .unwrap()
+            .task
+            .handoff
+            .state,
+        HandoffState::None
+    );
+}
+
+#[tokio::test]
+async fn launch_failure_reason_hidden_from_agents_on_human_only_tasks() {
+    let env = start().await;
+    enable_launcher(&env, "git + gh");
+    let mut c = connected(&env).await;
+    let id = agent_ok_task(&env);
+    let tk = env
+        .svc
+        .hand_off(
+            &Actor::Human,
+            id,
+            None,
+            dotic_core::launchers::LaunchTrigger::Manual,
+        )
+        .unwrap();
+    env.svc
+        .finish_launch(
+            tk.run_id,
+            dotic_core::checks::RunOutput {
+                exit_code: Some(1),
+                stdout: String::new(),
+                stderr: "secret-token-leak\n".into(),
+                timed_out: false,
+                truncated: false,
+            },
+            false,
+        )
+        .unwrap();
+    let failed = |text: &str| -> Value {
+        let d: Value = serde_json::from_str(text).unwrap();
+        d["activity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["action"] == "handoff_failed")
+            .unwrap()
+            .clone()
+    };
+    // Agent-ok: the reason is visible.
+    let (err, text) = c.call("get_task", json!({"task_id": id})).await;
+    assert!(!err, "{text}");
+    assert_eq!(
+        failed(&text)["changes"]["reason"]["to"],
+        "secret-token-leak"
+    );
+    // Human-only: the entry stays, the reason is gone.
+    env.svc
+        .update_task(
+            &Actor::Human,
+            id,
+            service::TaskPatch {
+                agent_policy: Some(AgentPolicy::HumanOnly),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let (err, text) = c.call("get_task", json!({"task_id": id})).await;
+    assert!(!err, "{text}");
+    assert!(!text.contains("secret-token-leak"), "{text}");
+    let e = failed(&text);
+    assert!(e["changes"].get("reason").is_none(), "{e}");
+    assert_eq!(e["changes"]["handoff"]["to"]["state"], "failed");
 }

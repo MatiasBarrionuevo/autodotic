@@ -2,7 +2,7 @@
 //! changes approval state on its own; that is the service's job.
 
 use super::tasks::{actor_str, json_err, opt_ts, parse_actor, parse_ts, ts};
-use crate::checks::{ApprovalState, Check, CheckRun};
+use crate::checks::{ApprovalState, Check, CheckRun, StopReason};
 use crate::error::{Error, Result};
 use rusqlite::{params, OptionalExtension, Row, Transaction};
 
@@ -12,6 +12,21 @@ fn approval_str(a: ApprovalState) -> &'static str {
         ApprovalState::Approved => "approved",
         ApprovalState::Rejected => "rejected",
     }
+}
+
+fn stop_str(s: StopReason) -> &'static str {
+    match s {
+        StopReason::HandedOff => "handed_off",
+        StopReason::Cancelled => "cancelled",
+    }
+}
+
+fn parse_stop(s: &str) -> Result<StopReason> {
+    Ok(match s {
+        "handed_off" => StopReason::HandedOff,
+        "cancelled" => StopReason::Cancelled,
+        _ => return Err(Error::Invalid(format!("bad stop reason {s:?}"))),
+    })
 }
 
 fn parse_approval(s: &str) -> Result<ApprovalState> {
@@ -24,7 +39,7 @@ fn parse_approval(s: &str) -> Result<ApprovalState> {
 }
 
 const CHECK_COLS: &str =
-    "id, task_id, def, approval, approved_hash, approved_at, proposed_by, paused, last_match, next_run_at";
+    "id, task_id, def, approval, approved_hash, approved_at, proposed_by, paused, last_match, next_run_at, stopped_reason, run_requested";
 
 fn row_to_check(r: &Row) -> Result<Check> {
     Ok(Check {
@@ -38,6 +53,12 @@ fn row_to_check(r: &Row) -> Result<Check> {
         paused: r.get(7)?,
         last_match: r.get(8)?,
         next_run_at: opt_ts(r.get(9)?)?,
+        stopped_reason: r
+            .get::<_, Option<String>>(10)?
+            .as_deref()
+            .map(parse_stop)
+            .transpose()?,
+        run_requested: r.get(11)?,
     })
 }
 
@@ -45,7 +66,8 @@ fn row_to_check(r: &Row) -> Result<Check> {
 pub fn insert_check(tx: &Transaction, c: &Check) -> Result<i64> {
     tx.execute(
         "INSERT INTO checks (task_id, def, approval, approved_hash, approved_at, proposed_by, \
-         paused, last_match, next_run_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+         paused, last_match, next_run_at, stopped_reason, run_requested) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
         params![
             c.task_id,
             serde_json::to_string(&c.def).map_err(json_err)?,
@@ -56,6 +78,8 @@ pub fn insert_check(tx: &Transaction, c: &Check) -> Result<i64> {
             c.paused,
             c.last_match,
             c.next_run_at.as_ref().map(ts),
+            c.stopped_reason.map(stop_str),
+            c.run_requested,
         ],
     )?;
     Ok(tx.last_insert_rowid())
@@ -65,7 +89,7 @@ pub fn insert_check(tx: &Transaction, c: &Check) -> Result<i64> {
 pub fn update_check(tx: &Transaction, c: &Check) -> Result<()> {
     let n = tx.execute(
         "UPDATE checks SET def=?2, approval=?3, approved_hash=?4, approved_at=?5, proposed_by=?6, \
-         paused=?7, last_match=?8, next_run_at=?9 WHERE id=?1",
+         paused=?7, last_match=?8, next_run_at=?9, stopped_reason=?10, run_requested=?11 WHERE id=?1",
         params![
             c.id,
             serde_json::to_string(&c.def).map_err(json_err)?,
@@ -76,6 +100,8 @@ pub fn update_check(tx: &Transaction, c: &Check) -> Result<()> {
             c.paused,
             c.last_match,
             c.next_run_at.as_ref().map(ts),
+            c.stopped_reason.map(stop_str),
+            c.run_requested,
         ],
     )?;
     if n == 0 {

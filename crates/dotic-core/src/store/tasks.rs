@@ -37,6 +37,27 @@ fn parse_status(s: &str) -> Result<Status> {
     })
 }
 
+fn handoff_state_str(s: HandoffState) -> &'static str {
+    match s {
+        HandoffState::None => "none",
+        HandoffState::Scheduled => "scheduled",
+        HandoffState::Fired => "fired",
+        HandoffState::Failed => "failed",
+        HandoffState::Incomplete => "incomplete",
+    }
+}
+
+fn parse_handoff_state(s: &str) -> Result<HandoffState> {
+    Ok(match s {
+        "none" => HandoffState::None,
+        "scheduled" => HandoffState::Scheduled,
+        "fired" => HandoffState::Fired,
+        "failed" => HandoffState::Failed,
+        "incomplete" => HandoffState::Incomplete,
+        _ => return Err(Error::Invalid(format!("bad handoff state {s:?}"))),
+    })
+}
+
 fn policy_str(p: AgentPolicy) -> &'static str {
     match p {
         AgentPolicy::HumanOnly => "human_only",
@@ -78,7 +99,8 @@ pub(super) fn json_err(e: serde_json::Error) -> Error {
 
 const TASK_COLS: &str =
     "id, title, notes, status, agent_policy, due_at, remind_at, project, tags, \
-     created_by, source, claim_agent, claimed_at, lease_expires_at, created_at, updated_at";
+     created_by, source, claim_agent, claimed_at, lease_expires_at, created_at, updated_at, \
+     handoff_at, handoff_launcher_id, handoff_state, handed_off_at";
 
 fn row_to_task(r: &Row) -> Result<Task> {
     let source: Option<String> = r.get(10)?;
@@ -109,6 +131,12 @@ fn row_to_task(r: &Row) -> Result<Task> {
             .transpose()
             .map_err(json_err)?,
         claim,
+        handoff: HandoffInfo {
+            at: opt_ts(r.get(16)?)?,
+            launcher_id: r.get(17)?,
+            state: parse_handoff_state(&r.get::<_, String>(18)?)?,
+            handed_off_at: opt_ts(r.get(19)?)?,
+        },
         created_at: parse_ts(&r.get::<_, String>(14)?)?,
         updated_at: parse_ts(&r.get::<_, String>(15)?)?,
     })
@@ -118,8 +146,9 @@ fn row_to_task(r: &Row) -> Result<Task> {
 pub fn insert_task(tx: &Transaction, t: &Task) -> Result<i64> {
     tx.execute(
         "INSERT INTO tasks (title, notes, status, agent_policy, due_at, remind_at, project, tags, \
-         created_by, source, claim_agent, claimed_at, lease_expires_at, created_at, updated_at) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+         created_by, source, claim_agent, claimed_at, lease_expires_at, created_at, updated_at, \
+         handoff_at, handoff_launcher_id, handoff_state, handed_off_at) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
         params![
             t.title,
             t.notes,
@@ -140,6 +169,10 @@ pub fn insert_task(tx: &Transaction, t: &Task) -> Result<i64> {
             t.claim.as_ref().map(|c| ts(&c.lease_expires_at)),
             ts(&t.created_at),
             ts(&t.updated_at),
+            t.handoff.at.as_ref().map(ts),
+            t.handoff.launcher_id,
+            handoff_state_str(t.handoff.state),
+            t.handoff.handed_off_at.as_ref().map(ts),
         ],
     )?;
     Ok(tx.last_insert_rowid())
@@ -157,7 +190,8 @@ pub fn update_task(tx: &Transaction, t: &Task) -> Result<()> {
     let n = tx.execute(
         "UPDATE tasks SET title=?2, notes=?3, status=?4, agent_policy=?5, due_at=?6, remind_at=?7, \
          project=?8, tags=?9, source=?10, claim_agent=?11, claimed_at=?12, \
-         lease_expires_at=?13, updated_at=?14 WHERE id=?1",
+         lease_expires_at=?13, updated_at=?14, handoff_at=?15, handoff_launcher_id=?16, \
+         handoff_state=?17, handed_off_at=?18 WHERE id=?1",
         params![
             t.id,
             t.title,
@@ -173,6 +207,10 @@ pub fn update_task(tx: &Transaction, t: &Task) -> Result<()> {
             t.claim.as_ref().map(|c| ts(&c.claimed_at)),
             t.claim.as_ref().map(|c| ts(&c.lease_expires_at)),
             ts(&t.updated_at),
+            t.handoff.at.as_ref().map(ts),
+            t.handoff.launcher_id,
+            handoff_state_str(t.handoff.state),
+            t.handoff.handed_off_at.as_ref().map(ts),
         ],
     )?;
     if n == 0 {

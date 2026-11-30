@@ -17,6 +17,7 @@ fn base(title: &str) -> Task {
         created_by: Actor::Human,
         source: None,
         claim: None,
+        handoff: Default::default(),
         created_at: t0,
         updated_at: t0,
     }

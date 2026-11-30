@@ -21,6 +21,8 @@ vi.mock("./api", () => ({
   addComment: vi.fn(),
   listPendingChecks: vi.fn(),
   getSettings: vi.fn(),
+  listLaunchers: vi.fn(),
+  listLaunchRuns: vi.fn(),
   listTokens: vi.fn(),
   getCheckRuns: vi.fn(),
   onDataChanged: vi.fn(),
@@ -46,6 +48,7 @@ function task(over: Partial<TaskListItem> & { id: number; title: string }): Task
     created_by: "human",
     source: null,
     claim: null,
+    handoff: { at: null, launcher_id: null, state: "none", handed_off_at: null },
     created_at: iso(NOW),
     updated_at: iso(NOW),
     has_check: false,
@@ -62,6 +65,8 @@ const listeners: { dataChanged?: () => void } = {};
 beforeEach(() => {
   vi.resetAllMocks();
   vi.restoreAllMocks();
+  mocked.listLaunchers.mockResolvedValue([]);
+  mocked.listLaunchRuns.mockResolvedValue([]);
   // Like Tauri's macOS webview: confirm() never shows and answers "Cancel".
   vi.spyOn(window, "confirm").mockReturnValue(false);
   vi.useFakeTimers({ toFake: ["Date"], now: NOW });
@@ -463,6 +468,26 @@ describe("TaskDetail check approval", () => {
     expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
     // After the run the runs list is fetched again.
     await waitFor(() => expect(mocked.getCheckRuns.mock.calls.length).toBeGreaterThanOrEqual(2));
+  });
+
+  it("stopped_check_shows_why_and_hides_run_now", async () => {
+    const def = { ...mkCheck().def, notify_mode: "on_match_handoff" as const, handoff_launcher_id: 2 };
+    for (const [reason, label] of [
+      ["handed_off", "Stopped — handed off"],
+      ["cancelled", "Stopped — hand-off cancelled"],
+    ] as const) {
+      mocked.getTask.mockResolvedValue(
+        detail(
+          task({ id: 1, title: "x" }),
+          mkCheck({ id: 7, approval: "approved", approved_hash: "h", def, stopped_reason: reason }),
+        ),
+      );
+      const { unmount } = render(<TaskDetail taskId={1} version={0} />);
+      expect(await screen.findByText(label)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Run now" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Edit check" })).toBeInTheDocument();
+      unmount();
+    }
   });
 
   it("runs_list_has_a_refresh_button", async () => {
