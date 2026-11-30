@@ -184,7 +184,6 @@ impl AgentCheckView {
     }
 }
 
-/// Launcher id -> name, for showing agents names instead of ids.
 /// Points `check` at the enabled launcher named `name` (if any). Agents name
 /// launchers; a raw `handoff_launcher_id` is refused.
 fn resolve_handoff_launcher(
@@ -209,6 +208,7 @@ fn resolve_handoff_launcher(
     Ok(())
 }
 
+/// Launcher id -> name, for showing agents names instead of ids.
 fn launcher_names(svc: &Service, actor: &Actor) -> crate::Result<HashMap<i64, String>> {
     Ok(svc
         .list_launchers(actor)?
@@ -567,7 +567,7 @@ impl DoticTools {
     }
 
     #[tool(
-        description = "List the enabled launchers (name, is_default, command) that a hand-off check can name in propose_check."
+        description = "List the enabled launchers (name, is_default, command) that a hand-off check can name in propose_check or create_task."
     )]
     async fn list_launchers(&self, Extension(parts): Extension<Parts>) -> ToolResult {
         let svc = self.service.clone();
