@@ -711,10 +711,28 @@ describe("quick jump", () => {
     expect(screen.getByRole("combobox", { name: "Jump to task" })).toHaveFocus();
   });
 
-  it("meta_k_opens_it_too", async () => {
+  it("on_mac_cmd_k_opens_it_and_ctrl_k_does_not", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const user = userEvent.setup();
+    render(<App />);
+    await user.keyboard("{Control>}k{/Control}");
+    expect(screen.queryByRole("dialog", { name: "Jump to task" })).not.toBeInTheDocument();
+    await user.keyboard("{Meta>}k{/Meta}");
+    expect(screen.getByRole("dialog", { name: "Jump to task" })).toBeInTheDocument();
+  });
+
+  it("off_mac_the_meta_key_does_not_open_it", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
     const user = userEvent.setup();
     render(<App />);
     await user.keyboard("{Meta>}k{/Meta}");
+    expect(screen.queryByRole("dialog", { name: "Jump to task" })).not.toBeInTheDocument();
+  });
+
+  it("works_on_non_latin_keyboard_layouts", () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    render(<App />);
+    fireEvent.keyDown(window, { key: "л", code: "KeyK", ctrlKey: true });
     expect(screen.getByRole("dialog", { name: "Jump to task" })).toBeInTheDocument();
   });
 
@@ -804,4 +822,31 @@ describe("search review fixes", () => {
     }
   });
 
+});
+
+describe("search polish", () => {
+  it("no_match_messages_are_announced", async () => {
+    const user = userEvent.setup();
+    mocked.listTasks.mockResolvedValue([task({ id: 1, title: "Fix login" })]);
+    render(<App />);
+    await screen.findByText("Fix login");
+    await user.type(screen.getByRole("searchbox", { name: "Search tasks" }), "zzz");
+    expect(screen.getByRole("status")).toHaveTextContent("No tasks match “zzz”.");
+  });
+
+  it("added_message_reflects_the_search_results", async () => {
+    const user = userEvent.setup();
+    const login = task({ id: 1, title: "Fix login" });
+    const milk = task({ id: 2, title: "Buy milk" });
+    mocked.listTasks.mockResolvedValue([login]);
+    mocked.createTask.mockImplementation(async () => {
+      mocked.listTasks.mockResolvedValue([login, milk]);
+      return milk;
+    });
+    render(<App />);
+    await screen.findByText("Fix login");
+    await user.type(screen.getByRole("searchbox", { name: "Search tasks" }), "login");
+    await user.type(screen.getByLabelText("Quick add"), "Buy milk{Enter}");
+    expect(await screen.findByRole("status")).toHaveTextContent("Added “Buy milk” to Open.");
+  });
 });

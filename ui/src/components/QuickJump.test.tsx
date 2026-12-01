@@ -97,3 +97,33 @@ describe("QuickJump highlight", () => {
     expect(onOpen).toHaveBeenCalledWith(2);
   });
 });
+
+describe("QuickJump polish", () => {
+  it("enter_while_composing_text_does_not_open", async () => {
+    const user = userEvent.setup();
+    const onOpen = vi.fn();
+    render(<QuickJump tasks={many} onOpen={onOpen} onClose={vi.fn()} />);
+    const input = screen.getByRole("combobox", { name: "Jump to task" });
+    await user.type(input, "task");
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("combobox_attributes_match_the_list", async () => {
+    const user = userEvent.setup();
+    render(<QuickJump tasks={many} onOpen={vi.fn()} onClose={vi.fn()} />);
+    const input = screen.getByRole("combobox", { name: "Jump to task" });
+    expect(input).toHaveAttribute("aria-autocomplete", "list");
+    expect(input).not.toHaveAttribute("aria-controls");
+    await user.type(input, "task");
+    expect(input).toHaveAttribute("aria-controls", screen.getByRole("listbox").id);
+  });
+
+  it("no_match_message_is_announced", async () => {
+    const user = userEvent.setup();
+    render(<QuickJump tasks={many} onOpen={vi.fn()} onClose={vi.fn()} />);
+    await user.type(screen.getByRole("combobox", { name: "Jump to task" }), "zzz");
+    expect(screen.getByRole("status")).toHaveTextContent("No tasks match “zzz”.");
+  });
+});

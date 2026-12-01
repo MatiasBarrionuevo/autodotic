@@ -18,3 +18,8 @@ export function searchTasks<T extends Task>(tasks: T[], query: string): T[] | nu
   const byTitle = tasks.filter((t) => t !== exact && t.title.toLowerCase().includes(needle));
   return exact ? [exact, ...byTitle] : byTitle;
 }
+
+/** True when the query has something to search for (not empty, not a lone "#"). */
+export function isSearchQuery(query: string): boolean {
+  return searchTasks([], query) !== null;
+}

@@ -44,8 +44,9 @@ export default function QuickJump({ tasks, onOpen, onClose }: {
           ref={inputRef}
           role="combobox"
           aria-label="Jump to task"
+          aria-autocomplete="list"
           aria-expanded={results.length > 0}
-          aria-controls="quick-jump-list"
+          aria-controls={results.length > 0 ? "quick-jump-list" : undefined}
           aria-activedescendant={results.length ? `qj-${results[current].id}` : undefined}
           placeholder="Jump to task: title or #id…"
           spellCheck={false}
@@ -54,6 +55,8 @@ export default function QuickJump({ tasks, onOpen, onClose }: {
           onKeyDown={(e) => {
             if (e.key === "ArrowDown") { e.preventDefault(); move(1); }
             else if (e.key === "ArrowUp") { e.preventDefault(); move(-1); }
+            // Enter that confirms IME composition (accents, CJK) isn't a pick.
+            else if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) return;
             else if (e.key === "Enter") { e.preventDefault(); if (results.length) open(results[current].id); }
           }}
         />
@@ -70,7 +73,7 @@ export default function QuickJump({ tasks, onOpen, onClose }: {
           </ul>
         )}
         {all !== null && all.length === 0 && (
-          <p className="qj-empty">No tasks match “{query.trim()}”.</p>
+          <p className="qj-empty" role="status">No tasks match “{query.trim()}”.</p>
         )}
       </div>
     </div>

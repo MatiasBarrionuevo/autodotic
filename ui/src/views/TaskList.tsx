@@ -84,7 +84,7 @@ interface Props {
 export default function TaskList({ tasks, tab, pending, selectedId, onSelect, onToggleDone, query = "", now = new Date() }: Props) {
   const results = searchTasks(tasks, query);
   if (results !== null) {
-    if (results.length === 0) return <p className="empty">No tasks match “{query.trim()}”.</p>;
+    if (results.length === 0) return <p className="empty" role="status">No tasks match “{query.trim()}”.</p>;
     return (
       <div className="task-list">
         <section aria-label="Search results" className="group">

@@ -5,7 +5,7 @@ import Settings from "./views/Settings";
 import QuickAdd from "./components/QuickAdd";
 import QuickJump from "./components/QuickJump";
 import SearchBox from "./components/SearchBox";
-import { searchTasks } from "./search";
+import { isSearchQuery, searchTasks } from "./search";
 import type { PendingCheckDto, PendingProposalDto, Task, TaskListItem } from "./types";
 import TaskDetail from "./views/TaskDetail";
 import TaskList, { filterTasks, TAB_HINT, TABS, type PendingInfo, type Tab } from "./views/TaskList";
@@ -88,7 +88,10 @@ export default function App() {
   // Cmd/Ctrl+K opens quick jump from anywhere in the app, even while typing.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+      // Cmd on macOS, Ctrl elsewhere; e.code so non-Latin layouts work too.
+      const mod = /mac/i.test(navigator.platform) ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      const isK = e.code === "KeyK" || e.key.toLowerCase() === "k";
+      if (mod && isK && !e.altKey && !e.shiftKey) {
         e.preventDefault();
         setJumpOpen(true);
       }
@@ -117,8 +120,8 @@ export default function App() {
     setSelectedId(id);
     setView("tasks");
   };
-  const searching = searchTasks([], query) !== null;
-  const addedVisible = added && filterTasks(tasks, tab).some((t) => t.id === added.id);
+  const searching = isSearchQuery(query);
+  const addedVisible = added && (searching ? searchTasks(tasks, query)! : filterTasks(tasks, tab)).some((t) => t.id === added.id);
 
   return (
     <div className="app">
