@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { STATUS_LABEL } from "../status";
 import * as api from "../api";
 import ActivityList, { actorName } from "../components/ActivityList";
 import CheckEditor, { chipClass, chipLabel, isStopped } from "../components/CheckEditor";
@@ -137,6 +138,7 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
   return (
     <section aria-label="Task detail" className="detail">
       <div className="detail-top">
+        <span className="task-id">#{task.id}</span>
         <span className={`status-chip ${task.status}`}>{STATUS_LABEL[task.status]}</span>
         <span className="muted">
           {task.created_by === "human" ? "Added by you" : <>Added by <span className="agent-name">{actorName(task.created_by)}</span></>}
@@ -323,13 +325,6 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
     </section>
   );
 }
-
-const STATUS_LABEL: Record<Task["status"], string> = {
-  open: "Open",
-  in_progress: "In progress",
-  done: "Done",
-  cancelled: "Cancelled",
-};
 
 const POLICY_HINT: Record<AgentPolicy, string> = {
   human_only: "Only you can change or complete it. Agents can propose edits for you to approve.",

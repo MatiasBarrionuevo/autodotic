@@ -595,3 +595,23 @@ describe("approvals badge", () => {
     expect(mocked.approveProposal).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("task ids", () => {
+  it("shows_each_tasks_id_in_the_list", async () => {
+    mocked.listTasks.mockResolvedValue([task({ id: 42, title: "Answer agent" })]);
+    render(<App />);
+    const row = (await screen.findByText("Answer agent")).closest("li")!;
+    expect(within(row).getByText("#42")).toBeInTheDocument();
+  });
+
+  it("shows_the_id_in_task_detail", async () => {
+    const user = userEvent.setup();
+    const t = task({ id: 42, title: "Answer agent" });
+    mocked.listTasks.mockResolvedValue([t]);
+    mocked.getTask.mockResolvedValue(detail(t));
+    render(<App />);
+    await user.click(await screen.findByText("Answer agent"));
+    const pane = await screen.findByRole("region", { name: "Task detail" });
+    expect(within(pane).getByText("#42")).toBeInTheDocument();
+  });
+});

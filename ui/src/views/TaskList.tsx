@@ -153,7 +153,10 @@ function Row({ task: t, pending, selected, onSelect, onToggleDone, now }: {
         onChange={() => onToggleDone(t)}
       />
       <button className="row-main" aria-current={selected || undefined} onClick={() => onSelect(t.id)}>
-        <span className="title">{t.title}</span>
+        <span className="row-head">
+          <span className="task-id">#{t.id}</span>
+          <span className="title">{t.title}</span>
+        </span>
         {notes.length > 0 && <span className="row-notes">{notes}</span>}
       </button>
       {t.due_at && (

@@ -177,6 +177,8 @@ mark.hidden-char { background: #ffd60a; color: #000; border-radius: 3px; padding
   display: flex; flex-direction: column; gap: 2px; border-radius: 3px;
 }
 .row-main:hover:not(:disabled) { background: none; }
+.row-head { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.task-id { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .row .title { font-size: 14px; color: var(--ink); overflow-wrap: anywhere; }
 .row.done .title { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--line-strong); }
 .row-notes { display: flex; flex-wrap: wrap; gap: 0 12px; font-size: 12px; color: var(--muted); }

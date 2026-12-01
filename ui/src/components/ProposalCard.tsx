@@ -1,4 +1,5 @@
 import { formatDateTime } from "../dates";
+import { STATUS_LABEL } from "../status";
 import type { ProposalDto, ProposalField, Task } from "../types";
 import ConfirmButton from "./ConfirmButton";
 
@@ -60,9 +61,7 @@ export function lineDiff(before: string, after: string): DiffLine[] {
   return out;
 }
 
-const STATUS_WORD: Record<string, string> = {
-  open: "Open", in_progress: "In progress", done: "Done", cancelled: "Cancelled",
-};
+const STATUS_WORD: Record<string, string> = STATUS_LABEL;
 
 const isDate = (f: ProposalField) => f === "due_at" || f === "remind_at";
 
