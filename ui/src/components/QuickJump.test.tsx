@@ -82,3 +82,18 @@ describe("QuickJump", () => {
     expect(onClose).toHaveBeenCalled();
   });
 });
+
+describe("QuickJump highlight", () => {
+  it("highlight_follows_the_task_when_results_reorder", async () => {
+    const user = userEvent.setup();
+    const onOpen = vi.fn();
+    const a = mkTask({ id: 1, title: "alpha" });
+    const b = mkTask({ id: 2, title: "alpha two" });
+    const { rerender } = render(<QuickJump tasks={[a, b]} onOpen={onOpen} onClose={vi.fn()} />);
+    await user.type(screen.getByRole("combobox", { name: "Jump to task" }), "alpha");
+    await user.keyboard("{ArrowDown}");
+    rerender(<QuickJump tasks={[b, a]} onOpen={onOpen} onClose={vi.fn()} />);
+    await user.keyboard("{Enter}");
+    expect(onOpen).toHaveBeenCalledWith(2);
+  });
+});

@@ -127,7 +127,7 @@ export default function App() {
         <button
           className={`rail-item approvals-item${approvalCount > 0 ? " has-pending" : ""}`}
           aria-current={view === "approvals" ? "page" : undefined}
-          onClick={() => setView("approvals")}
+          onClick={() => { setQuery(""); setView("approvals"); }}
         >
           <span>Approvals</span>
           <span className="rail-count" aria-label={`${approvalCount} waiting`}>{approvalCount || ""}</span>
@@ -160,7 +160,7 @@ export default function App() {
         <button
           className="rail-item settings-item"
           aria-current={view === "settings" ? "page" : undefined}
-          onClick={() => setView("settings")}
+          onClick={() => { setQuery(""); setView("settings"); }}
         >
           Settings
         </button>

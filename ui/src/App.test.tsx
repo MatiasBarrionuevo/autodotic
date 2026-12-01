@@ -755,3 +755,53 @@ describe("quick jump", () => {
     expect(await screen.findByRole("region", { name: "Task detail" })).toBeInTheDocument();
   });
 });
+
+describe("search review fixes", () => {
+  it("esc_with_focus_off_the_input_closes_quick_jump_not_the_task", async () => {
+    const user = userEvent.setup();
+    const t = task({ id: 3, title: "Keep me open" });
+    mocked.listTasks.mockResolvedValue([t]);
+    mocked.getTask.mockResolvedValue(detail(t));
+    render(<App />);
+    await user.click(await screen.findByText("Keep me open"));
+    await screen.findByRole("region", { name: "Task detail" });
+    await user.keyboard("{Control>}k{/Control}");
+    const input = screen.getByRole("combobox", { name: "Jump to task" });
+    await user.tab();
+    expect(input).toHaveFocus();
+    fireEvent.mouseDown(screen.getByRole("dialog", { name: "Jump to task" }));
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Jump to task" })).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Task detail" })).toBeInTheDocument();
+  });
+
+  it("unclaimed_in_progress_search_row_says_in_progress_once", async () => {
+    const user = userEvent.setup();
+    mocked.listTasks.mockResolvedValue([task({ id: 4, title: "Busy", status: "in_progress" })]);
+    render(<App />);
+    await screen.findByText("Busy");
+    await user.type(screen.getByRole("searchbox", { name: "Search tasks" }), "busy");
+    const row = within(screen.getByRole("region", { name: "Search results" })).getByRole("listitem");
+    expect(within(row).getAllByText("In progress")).toHaveLength(1);
+  });
+
+  it("approvals_and_settings_clear_the_search", async () => {
+    const user = userEvent.setup();
+    const t = task({ id: 1, title: "Fix login" });
+    mocked.listTasks.mockResolvedValue([t]);
+    mocked.getTask.mockResolvedValue(detail(t));
+    mocked.getSettings.mockResolvedValue({} as never);
+    mocked.listTokens.mockResolvedValue([]);
+    render(<App />);
+    await screen.findByText("Fix login");
+    for (const name of [/^Approvals/, /^Settings$/]) {
+      await user.type(screen.getByRole("searchbox", { name: "Search tasks" }), "login");
+      await user.click(screen.getByRole("button", { name }));
+      // come back to the tasks view without touching a tab
+      await user.keyboard("{Control>}k{/Control}");
+      await user.keyboard("#1{Enter}");
+      expect(await screen.findByRole("searchbox", { name: "Search tasks" })).toHaveValue("");
+    }
+  });
+
+});

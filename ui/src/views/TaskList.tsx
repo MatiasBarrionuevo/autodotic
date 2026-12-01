@@ -151,7 +151,7 @@ function Row({ task: t, pending, selected, onSelect, onToggleDone, now, showStat
         {t.claim.agent} is working on it, claim ends {formatRelative(t.claim.lease_expires_at, now)}
       </span>,
     );
-  } else if (t.status === "in_progress") {
+  } else if (t.status === "in_progress" && !showStatus) {
     notes.push(<span key="ip">In progress</span>);
   }
   if (t.handoff.state === "scheduled" && t.handoff.at) {

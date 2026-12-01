@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { searchTasks } from "../search";
 import { STATUS_LABEL } from "../status";
 import type { Task } from "../types";
@@ -12,9 +12,17 @@ export default function QuickJump({ tasks, onOpen, onClose }: {
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState(0);
-  const results = (searchTasks(tasks, query) ?? []).slice(0, MAX);
-  const current = Math.min(active, Math.max(results.length - 1, 0));
+  const inputRef = useRef<HTMLInputElement>(null);
+  // The highlighted task's id, so a refresh that reorders results keeps it.
+  const [activeId, setActiveId] = useState<number | null>(null);
+  const all = searchTasks(tasks, query);
+  const results = (all ?? []).slice(0, MAX);
+  const found = results.findIndex((t) => t.id === activeId);
+  const current = found === -1 ? 0 : found;
+  const move = (delta: number) => {
+    const i = Math.min(Math.max(current + delta, 0), results.length - 1);
+    if (i >= 0) setActiveId(results[i].id);
+  };
 
   const open = (id: number) => {
     onOpen(id);
@@ -24,9 +32,16 @@ export default function QuickJump({ tasks, onOpen, onClose }: {
   return (
     <div className="quick-jump-backdrop" data-testid="quick-jump-backdrop"
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div role="dialog" aria-modal="true" aria-label="Jump to task" className="quick-jump">
+      <div role="dialog" aria-modal="true" aria-label="Jump to task" className="quick-jump"
+        // Focus never leaves the input, so Esc can't reach the app behind the popup.
+        onMouseDown={(e) => { if (e.target !== inputRef.current) e.preventDefault(); }}
+        onKeyDown={(e) => {
+          if (e.key === "Tab") e.preventDefault();
+          else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose(); }
+        }}>
         <input
           autoFocus
+          ref={inputRef}
           role="combobox"
           aria-label="Jump to task"
           aria-expanded={results.length > 0}
@@ -35,19 +50,18 @@ export default function QuickJump({ tasks, onOpen, onClose }: {
           placeholder="Jump to task: title or #id…"
           spellCheck={false}
           value={query}
-          onChange={(e) => { setQuery(e.target.value); setActive(0); }}
+          onChange={(e) => { setQuery(e.target.value); setActiveId(null); }}
           onKeyDown={(e) => {
-            if (e.key === "ArrowDown") { e.preventDefault(); setActive(Math.min(current + 1, results.length - 1)); }
-            else if (e.key === "ArrowUp") { e.preventDefault(); setActive(Math.max(current - 1, 0)); }
+            if (e.key === "ArrowDown") { e.preventDefault(); move(1); }
+            else if (e.key === "ArrowUp") { e.preventDefault(); move(-1); }
             else if (e.key === "Enter") { e.preventDefault(); if (results.length) open(results[current].id); }
-            else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose(); }
           }}
         />
         {results.length > 0 && (
           <ul role="listbox" id="quick-jump-list" aria-label="Matching tasks">
             {results.map((t, i) => (
               <li key={t.id} id={`qj-${t.id}`} role="option" aria-selected={i === current}
-                onMouseEnter={() => setActive(i)} onMouseDown={(e) => e.preventDefault()} onClick={() => open(t.id)}>
+                onMouseEnter={() => setActiveId(t.id)} onMouseDown={(e) => e.preventDefault()} onClick={() => open(t.id)}>
                 <span className="task-id">#{t.id}</span>
                 <span className="qj-title">{t.title}</span>
                 <span className="qj-status">{STATUS_LABEL[t.status]}</span>
@@ -55,7 +69,7 @@ export default function QuickJump({ tasks, onOpen, onClose }: {
             ))}
           </ul>
         )}
-        {query.trim() !== "" && searchTasks(tasks, query)?.length === 0 && (
+        {all !== null && all.length === 0 && (
           <p className="qj-empty">No tasks match “{query.trim()}”.</p>
         )}
       </div>
