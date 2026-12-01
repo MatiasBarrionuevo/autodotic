@@ -6,6 +6,7 @@ pub mod mcp;
 pub mod model;
 pub mod notify;
 pub mod perms;
+pub mod proposals;
 pub mod scheduler;
 pub mod service;
 pub mod store;

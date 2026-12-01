@@ -1,0 +1,196 @@
+//! Edit proposals: an agent's edits to a human-only task, held for human approval.
+//! This module is the pure model and merge/staleness rules; it does no I/O.
+
+use crate::model::{Status, Task};
+use crate::service::TaskPatch;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposalState {
+    Open,
+    Approved,
+    Rejected,
+    Withdrawn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposalField {
+    Title,
+    Notes,
+    DueAt,
+    RemindAt,
+    Project,
+    Tags,
+    Status,
+}
+
+impl ProposalField {
+    pub const ALL: [ProposalField; 7] = [
+        ProposalField::Title,
+        ProposalField::Notes,
+        ProposalField::DueAt,
+        ProposalField::RemindAt,
+        ProposalField::Project,
+        ProposalField::Tags,
+        ProposalField::Status,
+    ];
+}
+
+/// The fields of a task an agent may propose changes to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposableFields {
+    pub title: String,
+    pub notes: String,
+    pub due_at: Option<DateTime<Utc>>,
+    pub remind_at: Option<DateTime<Utc>>,
+    pub project: Option<String>,
+    pub tags: Vec<String>,
+    pub status: Status,
+}
+
+fn json<T: Serialize>(v: &T) -> Value {
+    serde_json::to_value(v).expect("proposable field serializes to JSON")
+}
+
+impl ProposableFields {
+    pub fn of(t: &Task) -> Self {
+        Self {
+            title: t.title.clone(),
+            notes: t.notes.clone(),
+            due_at: t.due_at,
+            remind_at: t.remind_at,
+            project: t.project.clone(),
+            tags: t.tags.clone(),
+            status: t.status,
+        }
+    }
+
+    pub fn get(&self, f: ProposalField) -> Value {
+        match f {
+            ProposalField::Title => json(&self.title),
+            ProposalField::Notes => json(&self.notes),
+            ProposalField::DueAt => json(&self.due_at),
+            ProposalField::RemindAt => json(&self.remind_at),
+            ProposalField::Project => json(&self.project),
+            ProposalField::Tags => json(&self.tags),
+            ProposalField::Status => json(&self.status),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldChange {
+    pub base: Value,
+    pub value: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Proposal {
+    pub id: i64,
+    pub task_id: i64,
+    pub agent: String,
+    pub changes: BTreeMap<ProposalField, FieldChange>,
+    pub base_snapshot: ProposableFields,
+    pub version: i64,
+    pub state: ProposalState,
+    pub reason: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub decided_at: Option<DateTime<Utc>>,
+    pub notified: bool,
+}
+
+/// The proposable fields set in `patch`; `source` and `agent_policy` are ignored.
+pub fn requested_changes(patch: &TaskPatch) -> BTreeMap<ProposalField, Value> {
+    let mut m = BTreeMap::new();
+    if let Some(v) = &patch.title {
+        m.insert(ProposalField::Title, json(v));
+    }
+    if let Some(v) = &patch.notes {
+        m.insert(ProposalField::Notes, json(v));
+    }
+    if let Some(v) = &patch.due_at {
+        m.insert(ProposalField::DueAt, json(v));
+    }
+    if let Some(v) = &patch.remind_at {
+        m.insert(ProposalField::RemindAt, json(v));
+    }
+    if let Some(v) = &patch.project {
+        m.insert(ProposalField::Project, json(v));
+    }
+    if let Some(v) = &patch.tags {
+        m.insert(ProposalField::Tags, json(v));
+    }
+    if let Some(v) = &patch.status {
+        m.insert(ProposalField::Status, json(v));
+    }
+    m
+}
+
+/// Fields whose current value differs from the proposal's base snapshot.
+pub fn stale_fields(p: &Proposal, current: &ProposableFields) -> Vec<ProposalField> {
+    ProposalField::ALL
+        .into_iter()
+        .filter(|&f| current.get(f) != p.base_snapshot.get(f))
+        .collect()
+}
+
+/// Fold `req` into `p`. The caller sets timestamps.
+pub fn merge(p: &mut Proposal, current: &ProposableFields, req: BTreeMap<ProposalField, Value>) {
+    if !stale_fields(p, current).is_empty() {
+        p.base_snapshot = current.clone();
+        for (f, c) in p.changes.iter_mut() {
+            c.base = current.get(*f);
+        }
+    }
+    for (f, value) in req {
+        match p.changes.get_mut(&f) {
+            Some(c) => c.value = value,
+            None => {
+                p.changes.insert(
+                    f,
+                    FieldChange {
+                        base: current.get(f),
+                        value,
+                    },
+                );
+            }
+        }
+    }
+    p.changes.retain(|_, c| c.value != c.base);
+    p.version += 1;
+}
+
+/// The proposal's values as a patch. A value that no longer deserializes into its
+/// field's type is skipped; values are produced by `requested_changes`, so this
+/// only happens with corrupted data.
+pub fn to_patch(p: &Proposal) -> TaskPatch {
+    fn val<T: serde::de::DeserializeOwned>(p: &Proposal, f: ProposalField) -> Option<T> {
+        p.changes
+            .get(&f)
+            .and_then(|c| serde_json::from_value(c.value.clone()).ok())
+    }
+    TaskPatch {
+        title: val(p, ProposalField::Title),
+        notes: val(p, ProposalField::Notes),
+        due_at: val(p, ProposalField::DueAt),
+        remind_at: val(p, ProposalField::RemindAt),
+        project: val(p, ProposalField::Project),
+        tags: val(p, ProposalField::Tags),
+        status: val(p, ProposalField::Status),
+        ..Default::default()
+    }
+}
+
+/// True when both proposals propose the same values per field (bases ignored).
+pub fn same_values(a: &Proposal, b: &Proposal) -> bool {
+    a.changes.len() == b.changes.len()
+        && a.changes
+            .iter()
+            .all(|(f, c)| b.changes.get(f).is_some_and(|d| d.value == c.value))
+}
