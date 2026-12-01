@@ -18,6 +18,22 @@ pub struct TrayCounts {
     pub to_approve: usize,
 }
 
+/// Distinct tasks with anything waiting: a pending check and/or open proposals.
+fn to_approve(service: &Service) -> dotic_core::Result<usize> {
+    let mut ids: std::collections::HashSet<i64> = service
+        .list_pending_checks(&Actor::Human)?
+        .into_iter()
+        .map(|(t, _)| t.id)
+        .collect();
+    ids.extend(
+        service
+            .list_open_proposals(&Actor::Human)?
+            .into_iter()
+            .map(|(t, _, _)| t.id),
+    );
+    Ok(ids.len())
+}
+
 pub fn counts(service: &Service, end_of_today: DateTime<Utc>) -> dotic_core::Result<TrayCounts> {
     let filter = TaskFilter {
         status: Some(vec![Status::Open, Status::InProgress]),
@@ -26,7 +42,7 @@ pub fn counts(service: &Service, end_of_today: DateTime<Utc>) -> dotic_core::Res
     };
     Ok(TrayCounts {
         due_today: service.list_tasks(&Actor::Human, filter)?.len(),
-        to_approve: service.list_pending_checks(&Actor::Human)?.len(),
+        to_approve: to_approve(service)?,
     })
 }
 
@@ -182,5 +198,46 @@ mod tests {
                 to_approve: 1
             }
         );
+    }
+
+    #[test]
+    fn counts_tasks_with_check_and_proposal_once() {
+        let svc = Service::new(
+            Arc::new(Store::open_in_memory().unwrap()),
+            Arc::new(SystemClock),
+        );
+        let eod = Utc.with_ymd_and_hms(2026, 11, 29, 0, 0, 0).unwrap();
+        let agent = Actor::Agent("cc".into());
+        let def = CheckDef {
+            command: Some("true".into()),
+            working_dir: None,
+            schedule: Schedule::Interval { every_secs: 600 },
+            conditions: vec![],
+            combinator: Combinator::All,
+            notify_mode: NotifyMode::Always,
+            timeout_secs: 60,
+            handoff_launcher_id: None,
+        };
+        let edit = |n: &str| TaskPatch {
+            notes: Some(n.into()),
+            ..Default::default()
+        };
+        // One task with a pending check and two proposals counts once.
+        let both = task(&svc, "both", None);
+        svc.set_check(&agent, both, def).unwrap();
+        svc.edit_task(&agent, both, edit("a")).unwrap();
+        svc.edit_task(
+            &agent,
+            both,
+            TaskPatch {
+                title: Some("b".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // A task with only a proposal counts too.
+        let only = task(&svc, "only", None);
+        svc.edit_task(&agent, only, edit("a")).unwrap();
+        assert_eq!(counts(&svc, eod).unwrap().to_approve, 2);
     }
 }

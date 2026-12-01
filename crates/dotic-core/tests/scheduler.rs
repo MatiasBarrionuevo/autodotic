@@ -616,6 +616,44 @@ async fn agent_proposal_notifies_that_approval_is_needed() {
 }
 
 #[tokio::test]
+async fn proposal_opened_notifies_once() {
+    let env = setup(&[]);
+    let t = env.svc.create_task(&Actor::Human, nt("Plan")).unwrap();
+    let agent = Actor::Agent("cc".into());
+    let patch = |n: &str| TaskPatch {
+        notes: Some(n.into()),
+        title: Some("Plan B".into()),
+        ..Default::default()
+    };
+    env.svc.edit_task(&agent, t.id, patch("one")).unwrap();
+    assert_eq!(tick(&env).await.notifications, 1);
+    assert_eq!(
+        notes_of(&env),
+        vec![(
+            "Approval needed: Plan".to_string(),
+            "cc proposes 2 changes".to_string()
+        )]
+    );
+    assert_eq!(env.notes.all()[0].task_id, t.id);
+    // A merge into the open proposal does not notify again.
+    env.svc.edit_task(&agent, t.id, patch("two")).unwrap();
+    assert_eq!(tick(&env).await.notifications, 0);
+    // Many at once collapse into one summary.
+    for i in 0..4 {
+        let t = env
+            .svc
+            .create_task(&Actor::Human, nt(&format!("T{i}")))
+            .unwrap();
+        env.svc.edit_task(&agent, t.id, patch("x")).unwrap();
+    }
+    assert_eq!(tick(&env).await.notifications, 1);
+    assert_eq!(
+        notes_of(&env).last().unwrap().1,
+        "🔔 4 edits need your approval"
+    );
+}
+
+#[tokio::test]
 async fn human_checks_and_reminder_proposals_are_described() {
     let env = setup(&[]);
     // Human-set checks are approved immediately: no approval notification.

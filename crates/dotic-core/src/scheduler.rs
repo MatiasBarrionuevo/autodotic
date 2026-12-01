@@ -475,6 +475,28 @@ impl Scheduler {
             }
             Err(e) => eprintln!("scheduler: approval notifications failed: {e}"),
         }
+        match self.service.take_proposal_notifications() {
+            Ok(items) => {
+                let notes = items
+                    .into_iter()
+                    .map(|(task, p)| {
+                        let n = p.changes.len();
+                        Notification {
+                            title: format!("Approval needed: {}", task.title),
+                            body: format!(
+                                "{} proposes {n} change{}",
+                                p.agent,
+                                if n == 1 { "" } else { "s" }
+                            ),
+                            task_id: task.id,
+                        }
+                    })
+                    .collect();
+                report.notifications +=
+                    self.notify_batch(notes, |n| format!("🔔 {n} edits need your approval"));
+            }
+            Err(e) => eprintln!("scheduler: proposal notifications failed: {e}"),
+        }
         let launches = self.fire_time_handoffs(&mut report);
         let checks = self
             .service

@@ -7,7 +7,9 @@ use crate::{notifier, tray};
 use chrono::{DateTime, Utc};
 use dotic_core::checks::{Check, CheckDef, CheckRun};
 use dotic_core::launchers::{LaunchRun, LaunchTrigger, Launcher};
-use dotic_core::service::{LauncherInput, NewTask, Service, TaskDetail, TaskPatch};
+use dotic_core::service::{
+    ApproveAllResult, LauncherInput, NewTask, ProposalView, Service, TaskDetail, TaskPatch,
+};
 use dotic_core::tokens::{self, AgentToken};
 use dotic_core::{
     ActivityEntry, Actor, AgentPolicy, Comment, SourceContext, Status, Store, Task, TaskFilter,
@@ -215,6 +217,7 @@ pub struct TaskDetailDto {
     pub comments: Vec<Comment>,
     pub activity: Vec<ActivityEntry>,
     pub check: Option<CheckDto>,
+    pub proposals: Vec<ProposalView>,
 }
 
 impl From<TaskDetail> for TaskDetailDto {
@@ -224,6 +227,7 @@ impl From<TaskDetail> for TaskDetailDto {
             comments: d.comments,
             activity: d.activity,
             check: d.check.map(CheckDto::from),
+            proposals: d.proposals,
         }
     }
 }
@@ -248,6 +252,39 @@ fn launcher_dto(state: &AppState, launcher: Launcher) -> CmdResult<LauncherDto> 
 pub struct PendingCheckDto {
     pub task: Task,
     pub check: CheckDto,
+}
+
+/// An open proposal with its task and whether the task has a check.
+#[derive(Debug, Serialize)]
+pub struct PendingProposalDto {
+    pub task: Task,
+    pub proposal: ProposalView,
+    pub has_check: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SkippedProposalDto {
+    pub id: i64,
+    pub reason: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ApproveAllResultDto {
+    pub approved: Vec<i64>,
+    pub skipped: Vec<SkippedProposalDto>,
+}
+
+impl From<ApproveAllResult> for ApproveAllResultDto {
+    fn from(r: ApproveAllResult) -> Self {
+        ApproveAllResultDto {
+            approved: r.approved,
+            skipped: r
+                .skipped
+                .into_iter()
+                .map(|(id, reason)| SkippedProposalDto { id, reason })
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -541,6 +578,52 @@ pub async fn list_pending_checks(state: State<'_, AppState>) -> CmdResult<Vec<Pe
 }
 
 #[tauri::command]
+pub async fn list_open_proposals(state: State<'_, AppState>) -> CmdResult<Vec<PendingProposalDto>> {
+    let open = state.service.list_open_proposals(&HUMAN).map_err(err)?;
+    Ok(open
+        .into_iter()
+        .map(|(task, proposal, has_check)| PendingProposalDto {
+            task,
+            proposal,
+            has_check,
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub async fn approve_proposal(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+    version: i64,
+) -> CmdResult<Task> {
+    let t = state
+        .service
+        .approve_proposal(&HUMAN, id, version)
+        .map_err(err)?;
+    publish_change(&app);
+    Ok(t)
+}
+
+#[tauri::command]
+pub async fn reject_proposal(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
+    state.service.reject_proposal(&HUMAN, id).map_err(err)?;
+    publish_change(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn approve_all_proposals(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    items: Vec<(i64, i64)>,
+) -> CmdResult<ApproveAllResultDto> {
+    let r = state.service.approve_all(&HUMAN, &items).map_err(err)?;
+    publish_change(&app);
+    Ok(r.into())
+}
+
+#[tauri::command]
 pub async fn get_check_runs(
     state: State<'_, AppState>,
     id: i64,
@@ -782,5 +865,18 @@ mod tests {
             ["created_at", "id", "last_used_at", "name", "revoked"]
         );
         assert_eq!(v["revoked"], json!(true));
+    }
+
+    #[test]
+    fn approve_all_proposals_reports_skipped() {
+        let r = dotic_core::service::ApproveAllResult {
+            approved: vec![1],
+            skipped: vec![(2, "changed since you looked".into())],
+        };
+        let v = serde_json::to_value(ApproveAllResultDto::from(r)).unwrap();
+        assert_eq!(
+            v,
+            json!({"approved": [1], "skipped": [{"id": 2, "reason": "changed since you looked"}]})
+        );
     }
 }
