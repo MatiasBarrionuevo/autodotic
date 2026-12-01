@@ -3,6 +3,8 @@ import * as api from "./api";
 import Approvals from "./views/Approvals";
 import Settings from "./views/Settings";
 import QuickAdd from "./components/QuickAdd";
+import SearchBox from "./components/SearchBox";
+import { searchTasks } from "./search";
 import type { PendingCheckDto, PendingProposalDto, Task, TaskListItem } from "./types";
 import TaskDetail from "./views/TaskDetail";
 import TaskList, { filterTasks, TAB_HINT, TABS, type PendingInfo, type Tab } from "./views/TaskList";
@@ -33,6 +35,7 @@ export default function App() {
   const [version, setVersion] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [added, setAdded] = useState<Task | null>(null);
+  const [query, setQuery] = useState("");
   const quickAddRef = useRef<HTMLInputElement>(null);
 
   const refresh = useCallback(async () => {
@@ -100,6 +103,7 @@ export default function App() {
     setSelectedId(id);
     setView("tasks");
   };
+  const searching = searchTasks([], query) !== null;
   const addedVisible = added && filterTasks(tasks, tab).some((t) => t.id === added.id);
 
   return (
@@ -125,6 +129,7 @@ export default function App() {
                 className="rail-item"
                 onClick={() => {
                   setTab(name);
+                  setQuery("");
                   setView("tasks");
                 }}
               >
@@ -153,9 +158,10 @@ export default function App() {
           <main className={selectedId === null ? "tasks-view" : "tasks-view has-detail"}>
             <div className="list-pane">
               <header className="view-head">
-                <h2>{tab}</h2>
-                <p className="view-hint">{TAB_HINT[tab]}</p>
+                <h2>{searching ? "Search" : tab}</h2>
+                {!searching && <p className="view-hint">{TAB_HINT[tab]}</p>}
               </header>
+              <SearchBox value={query} onChange={setQuery} />
               <QuickAdd ref={quickAddRef} onCreated={(t) => {
                 setAdded(t ?? null);
                 void refresh();
@@ -170,6 +176,7 @@ export default function App() {
               <TaskList
                 tasks={tasks}
                 tab={tab}
+                query={query}
                 pending={pending}
                 selectedId={selectedId}
                 onSelect={setSelectedId}

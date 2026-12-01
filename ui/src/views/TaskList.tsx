@@ -1,5 +1,7 @@
 import { endOfLocalDay, formatDateTime, formatRelative, formatShort, isOverdue } from "../dates";
 import { actorName } from "../components/ActivityList";
+import { searchTasks } from "../search";
+import { STATUS_LABEL } from "../status";
 import type { Task, TaskListItem } from "../types";
 
 export const TABS = ["Open", "Today", "In progress", "Agent-ok", "Done", "Cancelled"] as const;
@@ -74,10 +76,28 @@ interface Props {
   selectedId: number | null;
   onSelect: (id: number) => void;
   onToggleDone: (task: Task) => void;
+  /** Non-empty: show matches from all tasks instead of the tab. */
+  query?: string;
   now?: Date;
 }
 
-export default function TaskList({ tasks, tab, pending, selectedId, onSelect, onToggleDone, now = new Date() }: Props) {
+export default function TaskList({ tasks, tab, pending, selectedId, onSelect, onToggleDone, query = "", now = new Date() }: Props) {
+  const results = searchTasks(tasks, query);
+  if (results !== null) {
+    if (results.length === 0) return <p className="empty">No tasks match “{query.trim()}”.</p>;
+    return (
+      <div className="task-list">
+        <section aria-label="Search results" className="group">
+          <ul>
+            {results.map((t) => (
+              <Row key={t.id} task={t} pending={pending.get(t.id)} selected={t.id === selectedId}
+                onSelect={onSelect} onToggleDone={onToggleDone} now={now} showStatus />
+            ))}
+          </ul>
+        </section>
+      </div>
+    );
+  }
   const visible = filterTasks(tasks, tab, now);
   const grouped = tab !== "Done" && tab !== "Cancelled";
   const groups: Group[] = grouped ? groupByDue(visible, now) : [{ name: "", items: visible }];
@@ -104,17 +124,19 @@ export default function TaskList({ tasks, tab, pending, selectedId, onSelect, on
   );
 }
 
-function Row({ task: t, pending, selected, onSelect, onToggleDone, now }: {
+function Row({ task: t, pending, selected, onSelect, onToggleDone, now, showStatus = false }: {
   task: TaskListItem;
   pending: PendingInfo | undefined;
   selected: boolean;
   onSelect: (id: number) => void;
   onToggleDone: (task: Task) => void;
   now: Date;
+  showStatus?: boolean;
 }) {
   const done = t.status === "done";
   const overdue = isActive(t) && isOverdue(t.due_at, now);
   const notes: React.ReactNode[] = [];
+  if (showStatus) notes.push(<span key="st" className="status-note">{STATUS_LABEL[t.status]}</span>);
   for (const e of pending?.edits ?? []) {
     notes.push(
       <span key={`p-${e.agent}`} className="needs-you">

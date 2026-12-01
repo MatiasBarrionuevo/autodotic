@@ -349,3 +349,13 @@ pre.diff .diff-del { text-decoration: none; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
+
+/* Search: across all tasks by title or #id. */
+.search-box { position: relative; margin: 4px 20px 2px; }
+.search-box input { width: 100%; box-sizing: border-box; padding-right: 30px; border-radius: 8px; }
+.search-box input::-webkit-search-cancel-button { display: none; }
+.search-box .clear {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  border: none; background: none; font-size: 18px; line-height: 1; padding: 2px 6px; color: var(--muted);
+}
+.row-notes .status-note { color: var(--ink-2); font-weight: 600; }

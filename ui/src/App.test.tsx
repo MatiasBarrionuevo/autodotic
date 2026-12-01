@@ -615,3 +615,88 @@ describe("task ids", () => {
     expect(within(pane).getByText("#42")).toBeInTheDocument();
   });
 });
+
+describe("search box", () => {
+  const searchSet = () => [
+    task({ id: 1, title: "Fix login" }),
+    task({ id: 5, title: "Ticket 17" }),
+    task({ id: 17, title: "Ship v2", status: "done" }),
+  ];
+  const rowIds = (region: HTMLElement) =>
+    within(region).getAllByRole("listitem").map((li) => within(li).getByText(/^#\d+$/).textContent);
+
+  it("searches_all_tasks_by_id_including_done", async () => {
+    const user = userEvent.setup();
+    mocked.listTasks.mockResolvedValue(searchSet());
+    render(<App />);
+    await screen.findByText("Fix login");
+    await user.type(screen.getByRole("searchbox", { name: "Search tasks" }), "#17");
+    const results = screen.getByRole("region", { name: "Search results" });
+    expect(rowIds(results)).toEqual(["#17", "#5"]);
+    expect(within(within(results).getAllByRole("listitem")[0]).getByText("Done")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("Search");
+  });
+
+  it("searches_by_title_case_insensitive", async () => {
+    const user = userEvent.setup();
+    mocked.listTasks.mockResolvedValue(searchSet());
+    render(<App />);
+    await screen.findByText("Fix login");
+    await user.type(screen.getByRole("searchbox", { name: "Search tasks" }), "LOGIN");
+    expect(rowIds(screen.getByRole("region", { name: "Search results" }))).toEqual(["#1"]);
+  });
+
+  it("shows_an_empty_message", async () => {
+    const user = userEvent.setup();
+    mocked.listTasks.mockResolvedValue(searchSet());
+    render(<App />);
+    await screen.findByText("Fix login");
+    await user.type(screen.getByRole("searchbox", { name: "Search tasks" }), "zzz");
+    expect(screen.getByText("No tasks match “zzz”.")).toBeInTheDocument();
+  });
+
+  it("escape_and_clear_restore_the_view", async () => {
+    const user = userEvent.setup();
+    mocked.listTasks.mockResolvedValue(searchSet());
+    render(<App />);
+    await screen.findByText("Fix login");
+    const box = screen.getByRole("searchbox", { name: "Search tasks" });
+    await user.type(box, "login");
+    await user.keyboard("{Escape}");
+    expect(box).toHaveValue("");
+    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("Open");
+    expect(screen.queryByRole("region", { name: "Search results" })).not.toBeInTheDocument();
+
+    await user.type(box, "login");
+    await user.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(box).toHaveValue("");
+    expect(screen.queryByRole("region", { name: "Search results" })).not.toBeInTheDocument();
+  });
+
+  it("picking_a_sidebar_view_clears_the_search", async () => {
+    const user = userEvent.setup();
+    mocked.listTasks.mockResolvedValue(searchSet());
+    render(<App />);
+    await screen.findByText("Fix login");
+    const box = screen.getByRole("searchbox", { name: "Search tasks" });
+    await user.type(box, "login");
+    await user.click(screen.getByRole("tab", { name: "Done" }));
+    expect(box).toHaveValue("");
+    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("Done");
+  });
+
+  it("opening_a_result_keeps_the_query", async () => {
+    const user = userEvent.setup();
+    const ts = searchSet();
+    mocked.listTasks.mockResolvedValue(ts);
+    mocked.getTask.mockResolvedValue(detail(ts[2]));
+    render(<App />);
+    await screen.findByText("Fix login");
+    const box = screen.getByRole("searchbox", { name: "Search tasks" });
+    await user.type(box, "#17");
+    await user.click(screen.getByText("Ship v2"));
+    const pane = await screen.findByRole("region", { name: "Task detail" });
+    expect(within(pane).getByText("#17")).toBeInTheDocument();
+    expect(box).toHaveValue("#17");
+  });
+});
