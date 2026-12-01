@@ -700,3 +700,58 @@ describe("search box", () => {
     expect(box).toHaveValue("#17");
   });
 });
+
+describe("quick jump", () => {
+  it("ctrl_k_opens_quick_jump_even_from_the_quick_add_field", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByLabelText("Quick add"));
+    await user.keyboard("{Control>}k{/Control}");
+    expect(screen.getByRole("dialog", { name: "Jump to task" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Jump to task" })).toHaveFocus();
+  });
+
+  it("meta_k_opens_it_too", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.keyboard("{Meta>}k{/Meta}");
+    expect(screen.getByRole("dialog", { name: "Jump to task" })).toBeInTheDocument();
+  });
+
+  it("pressing_it_twice_shows_one_dialog", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.keyboard("{Control>}k{/Control}");
+    await user.keyboard("{Control>}k{/Control}");
+    expect(screen.getAllByRole("dialog", { name: "Jump to task" })).toHaveLength(1);
+  });
+
+  it("opening_a_done_task_from_the_open_tab_shows_its_detail", async () => {
+    const user = userEvent.setup();
+    const done = task({ id: 17, title: "Ship v2", status: "done" });
+    mocked.listTasks.mockResolvedValue([task({ id: 1, title: "Fix login" }), done]);
+    mocked.getTask.mockResolvedValue(detail(done));
+    render(<App />);
+    await screen.findByText("Fix login");
+    await user.keyboard("{Control>}k{/Control}");
+    await user.keyboard("#17{Enter}");
+    expect(screen.queryByRole("dialog", { name: "Jump to task" })).not.toBeInTheDocument();
+    const pane = await screen.findByRole("region", { name: "Task detail" });
+    expect(within(pane).getByText("#17")).toBeInTheDocument();
+  });
+
+  it("works_from_the_settings_view", async () => {
+    const user = userEvent.setup();
+    mocked.getSettings.mockResolvedValue({} as never);
+    mocked.listTokens.mockResolvedValue([]);
+    const t = task({ id: 3, title: "Third" });
+    mocked.listTasks.mockResolvedValue([t]);
+    mocked.getTask.mockResolvedValue(detail(t));
+    render(<App />);
+    await screen.findByText("Third");
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await user.keyboard("{Control>}k{/Control}");
+    await user.keyboard("3{Enter}");
+    expect(await screen.findByRole("region", { name: "Task detail" })).toBeInTheDocument();
+  });
+});

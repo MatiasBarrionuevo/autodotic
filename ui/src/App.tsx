@@ -3,6 +3,7 @@ import * as api from "./api";
 import Approvals from "./views/Approvals";
 import Settings from "./views/Settings";
 import QuickAdd from "./components/QuickAdd";
+import QuickJump from "./components/QuickJump";
 import SearchBox from "./components/SearchBox";
 import { searchTasks } from "./search";
 import type { PendingCheckDto, PendingProposalDto, Task, TaskListItem } from "./types";
@@ -36,6 +37,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [added, setAdded] = useState<Task | null>(null);
   const [query, setQuery] = useState("");
+  const [jumpOpen, setJumpOpen] = useState(false);
   const quickAddRef = useRef<HTMLInputElement>(null);
 
   const refresh = useCallback(async () => {
@@ -78,6 +80,18 @@ export default function App() {
       const el = e.target as HTMLElement | null;
       if (e.key !== "Escape" || el?.closest("input, textarea, select")) return;
       setSelectedId(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // Cmd/Ctrl+K opens quick jump from anywhere in the app, even while typing.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setJumpOpen(true);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -204,6 +218,7 @@ export default function App() {
         {view === "settings" && (
           <Settings version={version} onChanged={() => void refresh()} onOpenTask={openTask} />
         )}
+        {jumpOpen && <QuickJump tasks={tasks} onOpen={openTask} onClose={() => setJumpOpen(false)} />}
       </div>
     </div>
   );

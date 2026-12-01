@@ -359,3 +359,21 @@ pre.diff .diff-del { text-decoration: none; }
   border: none; background: none; font-size: 18px; line-height: 1; padding: 2px 6px; color: var(--muted);
 }
 .row-notes .status-note { color: var(--ink-2); font-weight: 600; }
+
+/* Quick jump (Cmd/Ctrl+K). */
+.quick-jump-backdrop {
+  position: fixed; inset: 0; z-index: 50; background: rgb(0 0 0 / .25);
+  display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh;
+}
+.quick-jump {
+  width: min(520px, 90vw); background: var(--surface); border: 1px solid var(--line-strong);
+  border-radius: 10px; box-shadow: 0 12px 32px rgb(0 0 0 / .2); overflow: hidden;
+}
+.quick-jump input { width: 100%; box-sizing: border-box; border: none; border-radius: 0; padding: 12px 14px; font-size: 15px; }
+.quick-jump input:focus { outline: none; }
+.quick-jump ul { list-style: none; margin: 0; padding: 4px 0; border-top: 1px solid var(--line); }
+.quick-jump li { display: flex; align-items: baseline; gap: 8px; padding: 7px 14px; cursor: pointer; }
+.quick-jump li[aria-selected="true"] { background: var(--you-tint); }
+.quick-jump .qj-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+.quick-jump .qj-status { font-size: 12px; color: var(--muted); }
+.quick-jump .qj-empty { margin: 0; padding: 10px 14px; border-top: 1px solid var(--line); color: var(--muted); }
