@@ -1,5 +1,6 @@
 //! Launcher management and hand-off bookkeeping.
 
+use super::proposals::close_open_proposals;
 use super::{json, load, log, Service};
 use crate::checks::{ApprovalState, Check, CheckDef, RunOutput, StopReason};
 use crate::launchers::{
@@ -419,6 +420,8 @@ fn fire(
         Some(&t),
         now,
     )?;
+    // The task is agent-ok now: the agent edits it directly.
+    close_open_proposals(tx, task_id, "task_agent_ok", &Actor::System, now)?;
     Ok(HandoffTicket {
         task: t,
         launcher,

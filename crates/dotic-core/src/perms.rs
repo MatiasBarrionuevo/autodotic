@@ -32,6 +32,11 @@ pub enum Action {
     ManageTokens,
     ManageLaunchers,
     CancelHandoff,
+    /// Queue an edit on a human-only task for human approval.
+    ProposeEdit,
+    ApproveProposal,
+    RejectProposal,
+    WithdrawProposal,
 }
 
 fn forbidden(msg: impl Into<String>) -> Result<(), Error> {
@@ -68,7 +73,8 @@ pub fn authorize(
         | Action::Comment
         | Action::AddSource
         | Action::ProposeCheck
-        | Action::CancelHandoff => Ok(()),
+        | Action::CancelHandoff
+        | Action::WithdrawProposal => Ok(()),
         Action::SetPolicy(AgentPolicy::HumanOnly) => Ok(()),
         Action::SetPolicy(AgentPolicy::AgentOk) => {
             forbidden("agents cannot loosen a task's policy to agent-ok")
@@ -76,6 +82,19 @@ pub fn authorize(
         Action::Delete => forbidden("agents cannot delete tasks"),
         Action::Cancel => forbidden("agents cannot cancel tasks"),
         Action::ApproveCheck => forbidden("agents cannot approve checks"),
+        Action::ApproveProposal | Action::RejectProposal => {
+            forbidden("agents cannot approve proposals")
+        }
+        Action::ProposeEdit => {
+            let t = task.expect("task presence checked above");
+            if t.agent_policy == AgentPolicy::AgentOk {
+                forbidden("task is agent-ok: claim it and edit directly")
+            } else if t.status == Status::Cancelled {
+                forbidden("task is cancelled")
+            } else {
+                Ok(())
+            }
+        }
         Action::DeleteCheck => forbidden("agents cannot delete checks"),
         Action::ManageTokens => forbidden("agents cannot manage tokens"),
         Action::ManageLaunchers => forbidden("agents cannot manage launchers"),

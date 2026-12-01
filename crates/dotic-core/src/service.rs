@@ -5,7 +5,9 @@ use crate::checks::{
     def_hash, next_run, validate, ApprovalState, Check, CheckDef, CheckRun, RunOutput,
 };
 use crate::perms::{authorize, authorize_due_change, Action, EditField};
+use crate::proposals::Proposal;
 use crate::store::checks as cdb;
+use crate::store::proposals as pdb;
 use crate::store::tasks as db;
 use crate::{
     ActivityEntry, Actor, AgentPolicy, Claim, Clock, Comment, Error, Result, SourceContext, Status,
@@ -24,6 +26,8 @@ pub const MAX_CHECK_RUNS: usize = 200;
 mod handoff;
 pub(crate) use handoff::refusal_reason;
 pub use handoff::{failure_reason, CheckHandoff, HandoffTicket, LaunchOutcome, LauncherInput};
+mod proposals;
+pub use proposals::{ApproveAllResult, EditOutcome, ProposalView};
 
 #[derive(Debug, Clone)]
 pub struct NewTask {
@@ -57,6 +61,10 @@ pub struct TaskDetail {
     pub comments: Vec<Comment>,
     pub activity: Vec<ActivityEntry>,
     pub check: Option<Check>,
+    /// Open proposals: all of them for a human, only the caller's own for an agent.
+    pub proposals: Vec<ProposalView>,
+    /// Agents only: the caller's most recently approved or rejected proposal.
+    pub last_decided_proposal: Option<Proposal>,
 }
 
 #[derive(Clone)]
@@ -200,125 +208,8 @@ impl Service {
     }
 
     pub fn update_task(&self, actor: &Actor, id: i64, patch: TaskPatch) -> Result<Task> {
-        if matches!(&patch.title, Some(t) if t.trim().is_empty()) {
-            return Err(Error::Invalid("title must not be empty".into()));
-        }
-        let TaskPatch {
-            title,
-            notes,
-            due_at,
-            remind_at,
-            project,
-            tags,
-            agent_policy,
-            source,
-            status,
-        } = &patch;
-        if title.is_none()
-            && notes.is_none()
-            && due_at.is_none()
-            && remind_at.is_none()
-            && project.is_none()
-            && tags.is_none()
-            && agent_policy.is_none()
-            && source.is_none()
-            && status.is_none()
-        {
-            return Err(Error::Invalid("empty patch".into()));
-        }
         let now = self.clock.now();
-        self.store.tx(|tx| {
-            let before = load(tx, id)?;
-            let mut actions = Vec::new();
-            if patch.title.is_some() {
-                actions.push(Action::Edit(EditField::Title));
-            }
-            if patch.notes.is_some() {
-                actions.push(Action::Edit(EditField::Notes));
-            }
-            if patch.due_at.is_some() {
-                actions.push(Action::Edit(EditField::DueAt));
-            }
-            if patch.remind_at.is_some() {
-                actions.push(Action::Edit(EditField::RemindAt));
-            }
-            if patch.project.is_some() {
-                actions.push(Action::Edit(EditField::Project));
-            }
-            if patch.tags.is_some() {
-                actions.push(Action::Edit(EditField::Tags));
-            }
-            if let Some(p) = patch.agent_policy {
-                actions.push(Action::SetPolicy(p));
-            }
-            if patch.source.is_some() {
-                actions.push(Action::AddSource);
-            }
-            match patch.status {
-                Some(Status::Cancelled) => actions.push(Action::Cancel),
-                Some(_) => actions.push(Action::Edit(EditField::Status)),
-                None => {}
-            }
-            // Authorize everything before writing anything.
-            for a in &actions {
-                authorize(actor, Some(&before), a, now)?;
-            }
-            if let Some(after) = patch.due_at {
-                let has_check = cdb::get_check_for_task(tx, id)?.is_some();
-                authorize_due_change(actor, has_check, before.due_at, after)?;
-            }
-            let holds = holds_claim(actor, &before, now);
-            let patch_status_set = patch.status.is_some();
-            let mut t = before.clone();
-            if let Some(v) = patch.title {
-                t.title = v.trim().to_string();
-            }
-            if let Some(v) = patch.notes {
-                t.notes = v;
-            }
-            if let Some(v) = patch.due_at {
-                t.due_at = v;
-            }
-            if let Some(v) = patch.remind_at {
-                t.remind_at = v;
-            }
-            if let Some(v) = patch.project {
-                t.project = v;
-            }
-            if let Some(v) = patch.tags {
-                t.tags = v;
-            }
-            if let Some(v) = patch.agent_policy {
-                t.agent_policy = v;
-            }
-            if let Some(v) = patch.source {
-                t.source = Some(v);
-            }
-            if let Some(v) = patch.status {
-                t.status = v;
-                if matches!(v, Status::Open | Status::Done | Status::Cancelled) {
-                    t.claim = None;
-                }
-            }
-            // A human-only task can't stay claimed by an agent: no agent could
-            // release or complete it, so it would be stuck until the lease ran out.
-            if t.agent_policy == AgentPolicy::HumanOnly && t.claim.is_some() {
-                t.claim = None;
-                if t.status == Status::InProgress {
-                    t.status = Status::Open;
-                }
-            } else if holds {
-                renew(&mut t, now);
-            }
-            t.updated_at = now;
-            db::update_task(tx, &t)?;
-            log(tx, actor, id, "updated", Some(&before), Some(&t), now)?;
-            if patch_status_set {
-                sync_check_pause(tx, actor, &t, now)?;
-                return handoff::disarm_time_on_finish(tx, actor, t, now);
-            }
-            Ok(t)
-        })
+        self.store.tx(|tx| update_in_tx(tx, actor, id, patch, now))
     }
 
     pub fn add_comment(&self, actor: &Actor, id: i64, text: String) -> Result<Comment> {
@@ -420,7 +311,19 @@ impl Service {
         self.store.tx(|tx| {
             let task = load(tx, id)?;
             authorize(actor, Some(&task), &Action::Read, now)?;
+            let (open, last_decided_proposal) = match actor {
+                Actor::Agent(name) => (
+                    pdb::get_open(tx, id, name)?.into_iter().collect(),
+                    pdb::last_decided(tx, id, name)?,
+                ),
+                _ => (pdb::list_open_for_task(tx, id)?, None),
+            };
             Ok(TaskDetail {
+                proposals: open
+                    .into_iter()
+                    .map(|p| ProposalView::new(p, &task))
+                    .collect(),
+                last_decided_proposal,
                 comments: db::list_comments(tx, id)?,
                 activity: db::list_activity(tx, id)?,
                 check: cdb::get_check_for_task(tx, id)?,
@@ -836,6 +739,140 @@ impl Service {
             Ok(n)
         })
     }
+}
+
+/// `Service::update_task` inside the caller's transaction.
+fn update_in_tx(
+    tx: &Transaction,
+    actor: &Actor,
+    id: i64,
+    patch: TaskPatch,
+    now: DateTime<Utc>,
+) -> Result<Task> {
+    if matches!(&patch.title, Some(t) if t.trim().is_empty()) {
+        return Err(Error::Invalid("title must not be empty".into()));
+    }
+    let TaskPatch {
+        title,
+        notes,
+        due_at,
+        remind_at,
+        project,
+        tags,
+        agent_policy,
+        source,
+        status,
+    } = &patch;
+    if title.is_none()
+        && notes.is_none()
+        && due_at.is_none()
+        && remind_at.is_none()
+        && project.is_none()
+        && tags.is_none()
+        && agent_policy.is_none()
+        && source.is_none()
+        && status.is_none()
+    {
+        return Err(Error::Invalid("empty patch".into()));
+    }
+    let before = load(tx, id)?;
+    let mut actions = Vec::new();
+    if patch.title.is_some() {
+        actions.push(Action::Edit(EditField::Title));
+    }
+    if patch.notes.is_some() {
+        actions.push(Action::Edit(EditField::Notes));
+    }
+    if patch.due_at.is_some() {
+        actions.push(Action::Edit(EditField::DueAt));
+    }
+    if patch.remind_at.is_some() {
+        actions.push(Action::Edit(EditField::RemindAt));
+    }
+    if patch.project.is_some() {
+        actions.push(Action::Edit(EditField::Project));
+    }
+    if patch.tags.is_some() {
+        actions.push(Action::Edit(EditField::Tags));
+    }
+    if let Some(p) = patch.agent_policy {
+        actions.push(Action::SetPolicy(p));
+    }
+    if patch.source.is_some() {
+        actions.push(Action::AddSource);
+    }
+    match patch.status {
+        Some(Status::Cancelled) => actions.push(Action::Cancel),
+        Some(_) => actions.push(Action::Edit(EditField::Status)),
+        None => {}
+    }
+    // Authorize everything before writing anything.
+    for a in &actions {
+        authorize(actor, Some(&before), a, now)?;
+    }
+    if let Some(after) = patch.due_at {
+        let has_check = cdb::get_check_for_task(tx, id)?.is_some();
+        authorize_due_change(actor, has_check, before.due_at, after)?;
+    }
+    let holds = holds_claim(actor, &before, now);
+    let patch_status_set = patch.status.is_some();
+    let mut t = before.clone();
+    if let Some(v) = patch.title {
+        t.title = v.trim().to_string();
+    }
+    if let Some(v) = patch.notes {
+        t.notes = v;
+    }
+    if let Some(v) = patch.due_at {
+        t.due_at = v;
+    }
+    if let Some(v) = patch.remind_at {
+        t.remind_at = v;
+    }
+    if let Some(v) = patch.project {
+        t.project = v;
+    }
+    if let Some(v) = patch.tags {
+        t.tags = v;
+    }
+    if let Some(v) = patch.agent_policy {
+        t.agent_policy = v;
+    }
+    if let Some(v) = patch.source {
+        t.source = Some(v);
+    }
+    if let Some(v) = patch.status {
+        t.status = v;
+        if matches!(v, Status::Open | Status::Done | Status::Cancelled) {
+            t.claim = None;
+        }
+    }
+    // A human-only task can't stay claimed by an agent: no agent could
+    // release or complete it, so it would be stuck until the lease ran out.
+    if t.agent_policy == AgentPolicy::HumanOnly && t.claim.is_some() {
+        t.claim = None;
+        if t.status == Status::InProgress {
+            t.status = Status::Open;
+        }
+    } else if holds {
+        renew(&mut t, now);
+    }
+    t.updated_at = now;
+    db::update_task(tx, &t)?;
+    log(tx, actor, id, "updated", Some(&before), Some(&t), now)?;
+    // Proposals only live on human-only tasks that aren't cancelled.
+    if t.status == Status::Cancelled && before.status != Status::Cancelled {
+        proposals::close_open_proposals(tx, id, "task_cancelled", actor, now)?;
+    } else if t.agent_policy == AgentPolicy::AgentOk
+        && before.agent_policy == AgentPolicy::HumanOnly
+    {
+        proposals::close_open_proposals(tx, id, "task_agent_ok", actor, now)?;
+    }
+    if patch_status_set {
+        sync_check_pause(tx, actor, &t, now)?;
+        return handoff::disarm_time_on_finish(tx, actor, t, now);
+    }
+    Ok(t)
 }
 
 /// Inserts a new task and logs `created`; agents always get `HumanOnly`.

@@ -86,6 +86,10 @@ fn all_actions() -> Vec<Action> {
         Action::ManageTokens,
         Action::ManageLaunchers,
         Action::CancelHandoff,
+        Action::ProposeEdit,
+        Action::ApproveProposal,
+        Action::RejectProposal,
+        Action::WithdrawProposal,
     ]
 }
 
@@ -349,4 +353,62 @@ fn agent_due_change_with_check() {
     ));
     assert!(authorize_due_change(&agent("a"), false, b, Some(t(20))).is_ok());
     assert!(authorize_due_change(&Actor::Human, true, b, None).is_ok());
+}
+
+#[test]
+fn agent_propose_edit_human_only_ok() {
+    for status in [Status::Open, Status::InProgress, Status::Done] {
+        let t = task(AgentPolicy::HumanOnly, status, None);
+        assert!(
+            authorize(&agent("cc"), Some(&t), &Action::ProposeEdit, now()).is_ok(),
+            "{status:?}"
+        );
+    }
+    assert!(authorize(
+        &agent("cc"),
+        Some(&human_only()),
+        &Action::WithdrawProposal,
+        now()
+    )
+    .is_ok());
+}
+
+#[test]
+fn agent_propose_edit_on_agent_ok_forbidden() {
+    for t in [agent_ok(), claimed_by("cc", Duration::hours(1))] {
+        assert_eq!(
+            forbidden(authorize(
+                &agent("cc"),
+                Some(&t),
+                &Action::ProposeEdit,
+                now()
+            )),
+            "task is agent-ok: claim it and edit directly"
+        );
+    }
+}
+
+#[test]
+fn agent_propose_edit_on_cancelled_forbidden() {
+    let t = task(AgentPolicy::HumanOnly, Status::Cancelled, None);
+    assert_eq!(
+        forbidden(authorize(
+            &agent("cc"),
+            Some(&t),
+            &Action::ProposeEdit,
+            now()
+        )),
+        "task is cancelled"
+    );
+}
+
+#[test]
+fn agent_cannot_approve_proposal() {
+    let t = human_only();
+    for a in [Action::ApproveProposal, Action::RejectProposal] {
+        assert_eq!(
+            forbidden(authorize(&agent("cc"), Some(&t), &a, now())),
+            "agents cannot approve proposals"
+        );
+    }
 }
