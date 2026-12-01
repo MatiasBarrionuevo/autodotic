@@ -6,17 +6,18 @@ interface Props {
   confirmLabel: string;
   onConfirm: () => void | Promise<void>;
   className?: string;
+  disabled?: boolean;
 }
 
 /**
  * A button that asks for confirmation inline. We can't use window.confirm():
  * Tauri's macOS webview doesn't implement it and silently answers "Cancel".
  */
-export default function ConfirmButton({ label, question, confirmLabel, onConfirm, className }: Props) {
+export default function ConfirmButton({ label, question, confirmLabel, onConfirm, className, disabled }: Props) {
   const [asking, setAsking] = useState(false);
   if (!asking) {
     return (
-      <button className={className} onClick={() => setAsking(true)}>
+      <button className={className} disabled={disabled} onClick={() => setAsking(true)}>
         {label}
       </button>
     );
@@ -26,6 +27,7 @@ export default function ConfirmButton({ label, question, confirmLabel, onConfirm
       <span>{question}</span>{" "}
       <button
         className={className}
+        disabled={disabled}
         onClick={() => {
           setAsking(false);
           void onConfirm();

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "../api";
 import { actorName } from "../components/ActivityList";
 import CheckEditor from "../components/CheckEditor";
@@ -19,6 +19,10 @@ export default function Approvals({ version, onOpenTask, onChanged }: Props) {
   const [proposals, setProposals] = useState<PendingProposalDto[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  // Set when approveAll itself triggers the parent's refresh, so the resulting
+  // reload doesn't immediately clear the "Skipped" notice it just produced.
+  const ownChange = useRef(false);
   const [editing, setEditing] = useState<number | null>(null);
   const [launchers, setLaunchers] = useState<LauncherDto[] | null>(null);
 
@@ -41,10 +45,15 @@ export default function Approvals({ version, onOpenTask, onChanged }: Props) {
   }, []);
 
   useEffect(() => {
+    if (ownChange.current) ownChange.current = false;
+    else setNotice(null);
     void load();
   }, [load, version]);
 
   async function act(fn: () => Promise<unknown>) {
+    if (busy) return;
+    setBusy(true);
+    setNotice(null);
     try {
       await fn();
       setError(null);
@@ -52,15 +61,19 @@ export default function Approvals({ version, onOpenTask, onChanged }: Props) {
       onChanged();
     } catch (e) {
       setError(String(e));
+    } finally {
+      setBusy(false);
     }
   }
 
   async function approveAll(group: PendingProposalDto[]) {
-    const items: [number, number][] = group
+    if (busy) return;
+    const batch: [number, number][] = group
       .filter((p) => p.proposal.stale_fields.length === 0)
       .map((p) => [p.proposal.id, p.proposal.version]);
+    setBusy(true);
     try {
-      const r = await api.approveAllProposals(items);
+      const r = await api.approveAllProposals(batch);
       setError(null);
       const titles = new Map(group.map((p) => [p.proposal.id, p.task.title]));
       setNotice(
@@ -71,9 +84,12 @@ export default function Approvals({ version, onOpenTask, onChanged }: Props) {
           : null,
       );
       await load();
+      ownChange.current = true;
       onChanged();
     } catch (e) {
       setError(String(e));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -98,7 +114,7 @@ export default function Approvals({ version, onOpenTask, onChanged }: Props) {
               <div key={agent} role="group" aria-label={`Proposals from ${agent}`}>
                 <h4>
                   {agent}{" "}
-                  <button disabled={n === 0} onClick={() => void approveAll(group)}>
+                  <button disabled={n === 0 || busy} onClick={() => void approveAll(group)}>
                     Approve all ({n})
                   </button>
                 </h4>
@@ -108,6 +124,7 @@ export default function Approvals({ version, onOpenTask, onChanged }: Props) {
                     task={task}
                     proposal={proposal}
                     hasCheck={has_check}
+                    disabled={busy}
                     onOpenTask={onOpenTask}
                     onApprove={(id, v) => void act(() => api.approveProposal(id, v))}
                     onReject={(id) => void act(() => api.rejectProposal(id))}

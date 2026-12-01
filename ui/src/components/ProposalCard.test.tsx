@@ -66,4 +66,26 @@ describe("ProposalCard", () => {
       screen.getByText(`Time hand-off at ${formatDateTime(handoffAt)} is after the new due time`),
     ).toBeInTheDocument();
   });
+
+  it("no_handoff_hint_after_it_fired", () => {
+    const t = mkTask({
+      id: 1, title: "x",
+      handoff: { at: "2026-12-02T09:00:00.000Z", launcher_id: 1, state: "fired", handed_off_at: null },
+    });
+    render(
+      <ProposalCard task={t}
+        proposal={mkProposal({ changes: { due_at: { base: null, value: "2026-12-01T09:00:00.000Z" } } })}
+        hasCheck={false} onApprove={() => {}} onReject={() => {}} />,
+    );
+    expect(screen.queryByText(/Time hand-off/)).not.toBeInTheDocument();
+  });
+
+  it("buttons_disabled_while_busy", () => {
+    render(
+      <ProposalCard task={task} proposal={mkProposal()} hasCheck={false}
+        onApprove={() => {}} onReject={() => {}} disabled />,
+    );
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Reject" })).toBeDisabled();
+  });
 });

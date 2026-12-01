@@ -188,4 +188,29 @@ describe("Approvals", () => {
     await user.click(screen.getByRole("button", { name: "Yes, reject" }));
     await waitFor(() => expect(mocked.rejectProposal).toHaveBeenCalledWith(10));
   });
+
+  it("skipped_notice_clears_on_next_action_and_buttons_disable_while_busy", async () => {
+    const user = userEvent.setup();
+    mocked.listPendingChecks.mockResolvedValue([]);
+    mocked.listOpenProposals.mockResolvedValue([
+      { task: t, has_check: false, proposal: mkProposal({ id: 10 }) },
+    ]);
+    mocked.approveAllProposals.mockResolvedValue({
+      approved: [], skipped: [{ id: 10, reason: "changed since you looked" }],
+    });
+    let release!: () => void;
+    mocked.approveProposal.mockReturnValue(
+      new Promise((r) => { release = () => r(t); }),
+    );
+    render(<Approvals version={0} onOpenTask={() => {}} onChanged={() => {}} />);
+    await user.click(await screen.findByRole("button", { name: "Approve all (1)" }));
+    expect(await screen.findByText(/changed since you looked/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    expect(screen.queryByText(/changed since you looked/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Approve all (1)" })).toBeDisabled();
+    release();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    expect(mocked.approveProposal).toHaveBeenCalledTimes(1);
+  });
 });

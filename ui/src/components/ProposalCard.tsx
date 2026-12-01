@@ -9,6 +9,8 @@ interface Props {
   /** Receives the proposal id and the version that was rendered. */
   onApprove: (id: number, version: number) => void;
   onReject: (id: number) => void;
+  /** Disables Approve/Reject while an action is in flight. */
+  disabled?: boolean;
   /** When given, the task title is a link (Approvals view). */
   onOpenTask?: (id: number) => void;
 }
@@ -87,13 +89,13 @@ function hints(task: Task, proposal: ProposalDto, hasCheck: boolean): string[] {
     out.push(`Reminder fires at ${formatDateTime(remind)}`);
   }
   const handoffAt = task.handoff.at;
-  if (typeof due === "string" && handoffAt && new Date(handoffAt) > new Date(due)) {
+  if (typeof due === "string" && task.handoff.state === "scheduled" && handoffAt && new Date(handoffAt) > new Date(due)) {
     out.push(`Time hand-off at ${formatDateTime(handoffAt)} is after the new due time`);
   }
   return out;
 }
 
-export default function ProposalCard({ task, proposal, hasCheck, onApprove, onReject, onOpenTask }: Props) {
+export default function ProposalCard({ task, proposal, hasCheck, onApprove, onReject, onOpenTask, disabled }: Props) {
   const fields = FIELD_ORDER.filter((f) => proposal.changes[f]);
   const stale = proposal.stale_fields;
   const n = fields.length;
@@ -144,9 +146,10 @@ export default function ProposalCard({ task, proposal, hasCheck, onApprove, onRe
       )}
       <div className="actions">
         {stale.length === 0 && (
-          <button onClick={() => onApprove(proposal.id, proposal.version)}>Approve</button>
+          <button disabled={disabled} onClick={() => onApprove(proposal.id, proposal.version)}>Approve</button>
         )}
         <ConfirmButton
+          disabled={disabled}
           label="Reject"
           question="Reject this proposal?"
           confirmLabel="Yes, reject"
