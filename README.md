@@ -45,13 +45,16 @@ Settings). Every request needs the bearer token, and requests with an unexpected
 - Agents can only tighten a task's policy (agent-ok to human-only), never loosen it.
 - A claim on a task expires after 2 hours; any action by the claiming agent renews it.
 - On a human-only task, an agent's `update_task` / `complete_task` don't change
-  anything: they create an edit proposal ("Pending human approval — NOT applied
-  yet"). There is one proposal per task and agent; further edits merge into it.
-  You approve or reject it in Approvals ("Proposed edits", with Approve all per
-  agent) or in the task's banner. An agent can take its proposal back with
-  `withdraw_proposal`, and an identical re-proposal after a rejection is refused
-  ("add a comment instead"). A proposal can't be approved if the task changed
-  since it was made, and it closes if the task becomes agent-ok.
+  the task's fields: they create an edit proposal ("Pending human approval — NOT
+  applied yet"). A `source` or a policy tightening (to human-only) in the same
+  call still applies directly. There is one proposal per task and agent; further
+  edits merge into it. You approve or reject it in Approvals ("Proposed edits",
+  with Approve all per agent) or in the task's banner. An agent can take its
+  proposal back with `withdraw_proposal`, and an identical re-proposal after a
+  rejection is refused ("add a comment instead"). A proposal can't be approved
+  if any of the task's editable fields changed since it was proposed (a reminder
+  firing only counts if the proposal changes the reminder). Open proposals close
+  when the task is cancelled or becomes agent-ok.
 - Agents never delete tasks, approve checks, manage tokens or change settings.
 - A check's command never runs until you approve it. Editing an approved command
   (by anyone but you) sends it back to pending and it stops running.
@@ -202,8 +205,9 @@ End-to-end check with a real agent (not automated):
     "Proposed edits" with a notes diff.
 13. Approve it in Approvals: the task's notes are now updated, and the history
     shows the change by you, with the agent named on the approval entry.
-14. Ask an agent to complete another human-only task, then ask again (or tweak
-    the notes). There should still be only one card, with the changes merged.
+14. Ask an agent to complete another human-only task, then ask it to also change
+    the notes of that same task. There should still be only one card for that
+    task, with both changes merged.
 15. Reject that card, then have the agent resend the identical proposal: it is
     refused with "add a comment instead". A different proposal opens a new card.
 
