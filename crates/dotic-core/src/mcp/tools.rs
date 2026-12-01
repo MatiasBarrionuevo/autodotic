@@ -5,7 +5,8 @@
 
 use crate::checks::{ApprovalState, Check, CheckDef, StopReason};
 pub use crate::error::error_text;
-use crate::service::{NewTask, Service, TaskDetail, TaskPatch};
+use crate::proposals::{Proposal, ProposalState};
+use crate::service::{EditOutcome, NewTask, ProposalView, Service, TaskDetail, TaskPatch};
 use crate::{
     ActivityEntry, Actor, AgentPolicy, Comment, Error, HandoffState, SourceContext, Status, Task,
     TaskFilter,
@@ -117,6 +118,16 @@ pub struct UpdateTaskArgs {
     pub agent_policy: Option<AgentPolicy>,
     #[serde(default)]
     pub source: Option<SourceContext>,
+    /// Only `"open"`: propose reopening a done human-only task.
+    #[serde(default)]
+    pub status: Option<ReopenStatus>,
+}
+
+/// The only status an agent can set through `update_task`.
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReopenStatus {
+    Open,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -302,6 +313,10 @@ struct AgentTaskView {
     activity: Vec<AgentActivityEntry>,
     handoff: AgentHandoffView,
     check: Option<AgentCheckView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_proposal: Option<ProposalView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_decided_proposal: Option<Proposal>,
 }
 
 impl AgentTaskView {
@@ -325,6 +340,38 @@ impl AgentTaskView {
                 .map(|e| AgentActivityEntry::new(e, human_only))
                 .collect(),
             check: d.check.map(|c| AgentCheckView::new(c, names)),
+            pending_proposal: d.proposals.into_iter().next(),
+            last_decided_proposal: d.last_decided_proposal,
+        }
+    }
+}
+
+/// Result texts for an edit: the task JSON when applied, otherwise a
+/// plain-language status line (never "done") followed by the proposal JSON.
+fn outcome_texts(outcome: EditOutcome) -> crate::Result<Vec<String>> {
+    match outcome {
+        EditOutcome::Applied(task) => Ok(vec![to_json(&task)?]),
+        EditOutcome::Proposed(view) => {
+            let p = &view.proposal;
+            let first = if p.state == ProposalState::Withdrawn {
+                format!(
+                    "Proposal #{} withdrawn: every field is back to the task's current value; nothing is pending.",
+                    p.id
+                )
+            } else {
+                let fields: Vec<String> = p
+                    .changes
+                    .keys()
+                    .filter_map(|f| serde_json::to_value(f).ok())
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect();
+                format!(
+                    "Pending human approval \u{2014} NOT applied yet. Proposal #{} now contains: {}.",
+                    p.id,
+                    fields.join(", ")
+                )
+            };
+            Ok(vec![first, to_json(&view)?])
         }
     }
 }
@@ -465,7 +512,7 @@ impl DoticTools {
     }
 
     #[tool(
-        description = "Edit a task: changing fields other than source and agent_policy requires your active claim on an agent-ok task, agent_policy can only be tightened to human_only, and status changes go through claim_task/release_task/complete_task."
+        description = "Edit a task. On a human-only task this creates or updates a proposal the human must approve; nothing changes until then. On an agent-ok task you need an active claim. agent_policy can only be tightened to human_only; status accepts only \"open\" (propose reopening a done human-only task)."
     )]
     async fn update_task(
         &self,
@@ -482,10 +529,10 @@ impl DoticTools {
             tags: a.tags,
             agent_policy: a.agent_policy,
             source: a.source,
-            status: None,
+            status: a.status.map(|ReopenStatus::Open| Status::Open),
         };
-        run(&parts, move |actor| {
-            svc.update_task(actor, a.task_id, patch)
+        run_texts(&parts, move |actor| {
+            outcome_texts(svc.edit_task(actor, a.task_id, patch)?)
         })
         .await
     }
@@ -529,14 +576,31 @@ impl DoticTools {
         run(&parts, move |actor| svc.release_task(actor, a.task_id)).await
     }
 
-    #[tool(description = "Mark a task done; you must hold an active claim on it.")]
+    #[tool(
+        description = "Mark a task done. On an agent-ok task you must hold an active claim; on a human-only task this proposes completion for the human to approve."
+    )]
     async fn complete_task(
         &self,
         Extension(parts): Extension<Parts>,
         Parameters(a): Parameters<TaskIdArgs>,
     ) -> ToolResult {
         let svc = self.service.clone();
-        run(&parts, move |actor| svc.complete_task(actor, a.task_id)).await
+        run_texts(&parts, move |actor| {
+            outcome_texts(svc.complete_or_propose(actor, a.task_id)?)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Withdraw your open edit proposal on a task (the human-only task is left unchanged); errors if you have none."
+    )]
+    async fn withdraw_proposal(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(a): Parameters<TaskIdArgs>,
+    ) -> ToolResult {
+        let svc = self.service.clone();
+        run(&parts, move |actor| svc.withdraw_proposal(actor, a.task_id)).await
     }
 
     #[tool(
@@ -609,6 +673,6 @@ impl DoticTools {
 #[tool_handler(
     router = self.tool_router,
     name = "auto-dotic",
-    instructions = "AuTo-DoTic is the human's to-do list. Record follow-ups you cannot finish with create_task; work on a task only after claim_task succeeds (agent-ok tasks only); never expect a proposed check command to run before a human approves it. When a follow-up can be verified by a command (CI, PR merged, deploy reachable, file exists), attach a check: create_task's check field, or propose_check later. It waits for human approval before it ever runs."
+    instructions = "AuTo-DoTic is the human's to-do list. Record follow-ups you cannot finish with create_task; work on a task only after claim_task succeeds (agent-ok tasks only); never expect a proposed check command to run before a human approves it. When a follow-up can be verified by a command (CI, PR merged, deploy reachable, file exists), attach a check: create_task's check field, or propose_check later. It waits for human approval before it ever runs. On human-only tasks, update_task and complete_task create a proposal the human approves; tell the human it is pending, never that it is done."
 )]
 impl ServerHandler for DoticTools {}

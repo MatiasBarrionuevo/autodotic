@@ -52,7 +52,11 @@ fn req(pairs: &[(ProposalField, serde_json::Value)]) -> BTreeMap<ProposalField, 
 fn merge_new_field_records_base() {
     let cur = ProposableFields::of(&task());
     let mut p = proposal(&cur);
-    merge(&mut p, &cur, req(&[(ProposalField::Title, json!("new title"))]));
+    merge(
+        &mut p,
+        &cur,
+        req(&[(ProposalField::Title, json!("new title"))]),
+    );
     let c = &p.changes[&ProposalField::Title];
     assert_eq!(c.base, json!("write docs"));
     assert_eq!(c.value, json!("new title"));
@@ -76,7 +80,11 @@ fn merge_back_to_base_drops_field() {
     let cur = ProposableFields::of(&task());
     let mut p = proposal(&cur);
     merge(&mut p, &cur, req(&[(ProposalField::Title, json!("one"))]));
-    merge(&mut p, &cur, req(&[(ProposalField::Title, json!("write docs"))]));
+    merge(
+        &mut p,
+        &cur,
+        req(&[(ProposalField::Title, json!("write docs"))]),
+    );
     assert!(p.changes.is_empty());
 }
 
@@ -84,7 +92,11 @@ fn merge_back_to_base_drops_field() {
 fn stale_when_untouched_field_changes() {
     let cur = ProposableFields::of(&task());
     let mut p = proposal(&cur);
-    merge(&mut p, &cur, req(&[(ProposalField::Notes, json!("new notes"))]));
+    merge(
+        &mut p,
+        &cur,
+        req(&[(ProposalField::Notes, json!("new notes"))]),
+    );
     assert!(stale_fields(&p, &cur).is_empty());
     let mut t = task();
     t.title = "renamed by human".into();
@@ -96,7 +108,11 @@ fn stale_when_untouched_field_changes() {
 fn merge_rebases_stale_snapshot() {
     let cur = ProposableFields::of(&task());
     let mut p = proposal(&cur);
-    merge(&mut p, &cur, req(&[(ProposalField::Notes, json!("new notes"))]));
+    merge(
+        &mut p,
+        &cur,
+        req(&[(ProposalField::Notes, json!("new notes"))]),
+    );
     let mut t = task();
     t.notes = "human edited notes".into();
     t.title = "renamed by human".into();
@@ -104,7 +120,10 @@ fn merge_rebases_stale_snapshot() {
     merge(&mut p, &now, req(&[(ProposalField::Tags, json!(["a"]))]));
     assert!(stale_fields(&p, &now).is_empty());
     assert_eq!(p.base_snapshot, now);
-    assert_eq!(p.changes[&ProposalField::Notes].base, json!("human edited notes"));
+    assert_eq!(
+        p.changes[&ProposalField::Notes].base,
+        json!("human edited notes")
+    );
     assert_eq!(p.changes[&ProposalField::Tags].base, json!([]));
 }
 
@@ -116,7 +135,10 @@ fn to_patch_roundtrip() {
     let r = req(&[
         (ProposalField::Title, json!("t")),
         (ProposalField::Notes, json!("n")),
-        (ProposalField::DueAt, serde_json::to_value(Some(due)).unwrap()),
+        (
+            ProposalField::DueAt,
+            serde_json::to_value(Some(due)).unwrap(),
+        ),
         (ProposalField::RemindAt, json!(null)),
         (ProposalField::Project, json!("proj")),
         (ProposalField::Tags, json!(["x", "y"])),
@@ -134,7 +156,11 @@ fn to_patch_roundtrip() {
     assert_eq!(patch.remind_at, Some(None));
     assert_eq!(patch.status, Some(Status::InProgress));
     assert_eq!(requested_changes(&patch), r);
-    let values: BTreeMap<_, _> = p.changes.iter().map(|(k, c)| (*k, c.value.clone())).collect();
+    let values: BTreeMap<_, _> = p
+        .changes
+        .iter()
+        .map(|(k, c)| (*k, c.value.clone()))
+        .collect();
     assert_eq!(requested_changes(&patch), values);
 }
 

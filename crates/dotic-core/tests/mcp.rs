@@ -254,6 +254,7 @@ async fn lists_all_tools() {
             "propose_check",
             "release_task",
             "update_task",
+            "withdraw_proposal",
         ]
     );
     for t in r["tools"].as_array().unwrap() {
@@ -461,8 +462,8 @@ async fn unknown_arguments_are_rejected_not_ignored() {
     for (tool, args, field) in [
         (
             "update_task",
-            json!({"task_id": id, "status": "done"}),
-            "status",
+            json!({"task_id": id, "bogus": true}),
+            "bogus",
         ),
         (
             "create_task",
@@ -1000,4 +1001,145 @@ async fn launch_failure_reason_hidden_from_agents_on_human_only_tasks() {
     let e = failed(&text);
     assert!(e["changes"].get("reason").is_none(), "{e}");
     assert_eq!(e["changes"]["handoff"]["to"]["state"], "failed");
+}
+
+fn human_only_task(env: &Env, title: &str) -> i64 {
+    env.svc
+        .create_task(
+            &Actor::Human,
+            service::NewTask {
+                title: title.into(),
+                notes: String::new(),
+                due_at: None,
+                remind_at: None,
+                project: None,
+                tags: vec![],
+                source: None,
+                agent_policy: Some(AgentPolicy::HumanOnly),
+            },
+        )
+        .unwrap()
+        .id
+}
+
+const PENDING: &str = "Pending human approval \u{2014} NOT applied yet.";
+
+#[tokio::test]
+async fn update_human_only_returns_pending_text() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let id = human_only_task(&env, "old");
+    let (err, texts) = c
+        .call_all(
+            "update_task",
+            json!({"task_id": id, "title": "new", "notes": "n"}),
+        )
+        .await;
+    assert!(!err, "{texts:?}");
+    assert_eq!(texts.len(), 2);
+    assert!(texts[0].starts_with(PENDING), "{}", texts[0]);
+    assert!(
+        texts[0].ends_with("now contains: title, notes."),
+        "{}",
+        texts[0]
+    );
+    let p: Value = serde_json::from_str(&texts[1]).unwrap();
+    assert_eq!(p["state"], "open");
+    assert_eq!(p["task_id"], id);
+    let t = env.svc.get_task(&Actor::Human, id).unwrap().task;
+    assert_eq!(t.title, "old", "nothing applied");
+}
+
+#[tokio::test]
+async fn complete_human_only_returns_pending_text() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let id = human_only_task(&env, "t");
+    let (err, texts) = c.call_all("complete_task", json!({"task_id": id})).await;
+    assert!(!err, "{texts:?}");
+    assert_eq!(texts.len(), 2);
+    assert!(texts[0].starts_with(PENDING), "{}", texts[0]);
+    assert!(texts[0].ends_with("now contains: status."), "{}", texts[0]);
+    let t = env.svc.get_task(&Actor::Human, id).unwrap().task;
+    assert_eq!(t.status, Status::Open);
+}
+
+#[tokio::test]
+async fn revert_returns_withdrawn_text() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let id = human_only_task(&env, "orig");
+    let (_, texts) = c
+        .call_all("update_task", json!({"task_id": id, "title": "other"}))
+        .await;
+    let pid = serde_json::from_str::<Value>(&texts[1]).unwrap()["id"].clone();
+    let (err, texts) = c
+        .call_all("update_task", json!({"task_id": id, "title": "orig"}))
+        .await;
+    assert!(!err, "{texts:?}");
+    assert_eq!(
+        texts[0],
+        format!("Proposal #{pid} withdrawn: every field is back to the task's current value; nothing is pending.")
+    );
+    let p: Value = serde_json::from_str(&texts[1]).unwrap();
+    assert_eq!(p["state"], "withdrawn");
+}
+
+#[tokio::test]
+async fn get_task_shows_pending_proposal() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let id = human_only_task(&env, "t");
+    let (err, text) = c.call("get_task", json!({"task_id": id})).await;
+    assert!(!err, "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert!(v.get("pending_proposal").is_none() && v.get("last_decided_proposal").is_none());
+
+    c.call("update_task", json!({"task_id": id, "notes": "hello"}))
+        .await;
+    let (_, text) = c.call("get_task", json!({"task_id": id})).await;
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["pending_proposal"]["state"], "open");
+    assert_eq!(v["pending_proposal"]["changes"]["notes"]["value"], "hello");
+    assert_eq!(v["pending_proposal"]["stale_fields"], json!([]));
+}
+
+#[tokio::test]
+async fn withdraw_proposal_tool() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let id = human_only_task(&env, "t");
+    let (err, text) = c.call("withdraw_proposal", json!({"task_id": id})).await;
+    assert!(err, "no proposal yet: {text}");
+
+    c.call("update_task", json!({"task_id": id, "notes": "x"}))
+        .await;
+    let (err, text) = c.call("withdraw_proposal", json!({"task_id": id})).await;
+    assert!(!err, "{text}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap()["state"],
+        "withdrawn"
+    );
+    let (_, text) = c.call("get_task", json!({"task_id": id})).await;
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert!(v.get("pending_proposal").is_none());
+}
+
+#[tokio::test]
+async fn update_task_rejects_status_done() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let id = human_only_task(&env, "t");
+    let msg = c
+        .rpc_msg(
+            "tools/call",
+            json!({"name": "update_task", "arguments": {"task_id": id, "status": "done"}}),
+        )
+        .await;
+    let rendered = msg.to_string();
+    assert!(
+        msg.get("error").is_some() || msg["result"]["isError"].as_bool() == Some(true),
+        "{rendered}"
+    );
+    assert!(rendered.contains("unknown variant `done`"), "{rendered}");
 }
