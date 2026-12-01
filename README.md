@@ -44,6 +44,14 @@ Settings). Every request needs the bearer token, and requests with an unexpected
   task to agent-ok to let agents work on it.
 - Agents can only tighten a task's policy (agent-ok to human-only), never loosen it.
 - A claim on a task expires after 2 hours; any action by the claiming agent renews it.
+- On a human-only task, an agent's `update_task` / `complete_task` don't change
+  anything: they create an edit proposal ("Pending human approval — NOT applied
+  yet"). There is one proposal per task and agent; further edits merge into it.
+  You approve or reject it in Approvals ("Proposed edits", with Approve all per
+  agent) or in the task's banner. An agent can take its proposal back with
+  `withdraw_proposal`, and an identical re-proposal after a rejection is refused
+  ("add a comment instead"). A proposal can't be approved if the task changed
+  since it was made, and it closes if the task becomes agent-ok.
 - Agents never delete tasks, approve checks, manage tokens or change settings.
 - A check's command never runs until you approve it. Editing an approved command
   (by anyone but you) sends it back to pending and it stops running.
@@ -117,6 +125,7 @@ Details:
 You get a notification when:
 - a task's **due time** passes (once per due date) or its **reminder** time arrives;
 - an agent **proposes a check** that needs your approval (or changes one, sending it back to pending);
+- an agent **proposes an edit** on a human-only task (once per proposal, not on each merge);
 - a check runs (every run in "always" mode; when the condition starts and stops matching in "on match" mode);
 - a hand-off fires: `🤖 Handed #12 to an agent (read-only)`;
 - a launch fails or times out: `⚠️ Launch failed for #12: <first line of the error>`;
@@ -187,6 +196,16 @@ End-to-end check with a real agent (not automated):
     every 1 min, launcher `read-only`). It shows as awaiting your approval.
     Approve it, then run `touch /tmp/go`: the hand-off fires within about 75
     seconds and the check stops.
+12. Edit proposals: on a human-only task, ask an agent to change its notes. The
+    reply starts with "Pending human approval — NOT applied yet" and the task is
+    unchanged. A banner appears on the task, and Approvals shows it under
+    "Proposed edits" with a notes diff.
+13. Approve it in Approvals: the task's notes are now updated, and the history
+    shows the change by you, with the agent named on the approval entry.
+14. Ask an agent to complete another human-only task, then ask again (or tweak
+    the notes). There should still be only one card, with the changes merged.
+15. Reject that card, then have the agent resend the identical proposal: it is
+    refused with "add a comment instead". A different proposal opens a new card.
 
 ## Layout
 

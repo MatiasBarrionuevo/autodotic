@@ -1,6 +1,6 @@
 # AuTo-DoTic — Agents propose edits on human-only tasks
 
-Date: 2026-11-30 · Status: draft · Owner: Matias · Size: project
+Date: 2026-11-30 · Status: implemented · Owner: Matias · Size: project
 Branch: `feat/v1`. Touches `dotic-core` (perms, service, store, new migration 006, MCP tools), Tauri commands, and the UI (Approvals view, task detail, badge).
 
 ## 1. Intent
