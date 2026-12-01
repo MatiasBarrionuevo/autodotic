@@ -21,6 +21,8 @@ vi.mock("./api", () => ({
   addComment: vi.fn(),
   listPendingChecks: vi.fn(),
   listOpenProposals: vi.fn(),
+  approveProposal: vi.fn(),
+  rejectProposal: vi.fn(),
   getSettings: vi.fn(),
   listLaunchers: vi.fn(),
   listLaunchRuns: vi.fn(),
@@ -530,5 +532,28 @@ describe("approvals badge", () => {
     await userEvent.setup().click(await screen.findByText("Human task"));
     expect(await screen.findByText(/proposes 2 changes/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument();
+  });
+
+  it("task_detail_proposal_buttons_disable_while_busy", async () => {
+    const user = userEvent.setup();
+    const t = task({ id: 5, title: "Human task" });
+    mocked.getTask.mockResolvedValue({
+      ...detail(t),
+      proposals: [mkProposal({ id: 7, task_id: 5, version: 3 })],
+    });
+    let release!: () => void;
+    mocked.approveProposal.mockReturnValue(new Promise((r) => { release = () => r(t); }));
+    render(<TaskDetail taskId={5} version={0} />);
+    const approve = await screen.findByRole("button", { name: "Approve" });
+    await user.click(approve);
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Reject" })).toBeDisabled();
+    // A second click while in flight does nothing.
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(mocked.approveProposal).toHaveBeenCalledTimes(1);
+    expect(mocked.approveProposal).toHaveBeenCalledWith(7, 3);
+    release();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    expect(mocked.approveProposal).toHaveBeenCalledTimes(1);
   });
 });

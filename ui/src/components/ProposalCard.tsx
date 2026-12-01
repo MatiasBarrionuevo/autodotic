@@ -142,7 +142,7 @@ export default function ProposalCard({ task, proposal, hasCheck, onApprove, onRe
         <p key={h} className="hint">{h}</p>
       ))}
       {stale.length > 0 && (
-        <p className="hint" role="alert">Changed since proposed: {stale.join(", ")}</p>
+        <p className="hint" role="alert">Changed since proposed: {stale.map((f) => LABELS[f]).join(", ")}</p>
       )}
       <div className="actions">
         {stale.length === 0 && (

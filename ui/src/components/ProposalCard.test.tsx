@@ -35,11 +35,11 @@ describe("ProposalCard", () => {
   it("stale_card_has_no_approve", () => {
     render(
       <ProposalCard task={task}
-        proposal={mkProposal({ stale_fields: ["title", "notes"] })}
+        proposal={mkProposal({ stale_fields: ["title", "due_at", "remind_at"] })}
         hasCheck={false} onApprove={() => {}} onReject={() => {}} />,
     );
     expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
-    expect(screen.getByText("Changed since proposed: title, notes")).toBeInTheDocument();
+    expect(screen.getByText("Changed since proposed: title, due, remind")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Reject" })).toBeInTheDocument();
   });
 

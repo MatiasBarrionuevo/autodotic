@@ -30,6 +30,8 @@ export default function TaskDetail({ taskId, version, onDeleted }: Props) {
   const [running, setRunning] = useState(false);
   const [runsVersion, setRunsVersion] = useState(0);
   const [launchers, setLaunchers] = useState<LauncherDto[] | null>(null);
+  // A proposal approve/reject is in flight (guards double clicks).
+  const [busy, setBusy] = useState(false);
 
   // Only the most recent load may touch state, so a slow response for a
   // previously selected task can't render under the current selection.
@@ -88,6 +90,16 @@ export default function TaskDetail({ taskId, version, onDeleted }: Props) {
     }
   }
 
+  async function proposalAction(fn: () => Promise<unknown>) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await checkAction(fn);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function runNow(checkId: number) {
     setRunning(true);
     try {
@@ -134,8 +146,9 @@ export default function TaskDetail({ taskId, version, onDeleted }: Props) {
               task={task}
               proposal={p}
               hasCheck={check !== null}
-              onApprove={(id, v) => void checkAction(() => api.approveProposal(id, v))}
-              onReject={(id) => void checkAction(() => api.rejectProposal(id))}
+              disabled={busy}
+              onApprove={(id, v) => void proposalAction(() => api.approveProposal(id, v))}
+              onReject={(id) => void proposalAction(() => api.rejectProposal(id))}
             />
           ))}
         </div>

@@ -139,7 +139,7 @@ export interface ProposalDto {
   updated_at: string;
   decided_at: string | null;
   notified: boolean;
-  stale_fields: string[];
+  stale_fields: ProposalField[];
 }
 
 export interface PendingProposalDto {
