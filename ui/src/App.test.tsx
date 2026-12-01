@@ -102,6 +102,33 @@ describe("tasks UI", () => {
       expect(mocked.createTask).toHaveBeenCalledWith({ title: "Buy milk" }),
     );
     await waitFor(() => expect(input).toHaveValue(""));
+    expect(await screen.findByRole("status")).toHaveTextContent("Added “Buy milk”");
+  });
+
+  it("active_views_group_overdue_first", async () => {
+    mocked.listTasks.mockResolvedValue([
+      task({ id: 1, title: "later", due_at: iso(new Date("2026-12-05T09:00:00")) }),
+      task({ id: 2, title: "late", due_at: iso(new Date("2026-11-20T09:00:00")) }),
+      task({ id: 3, title: "someday" }),
+    ]);
+    render(<App />);
+    const overdue = await screen.findByRole("region", { name: "Overdue" });
+    expect(within(overdue).getByText("late")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Upcoming" })).getByText("later")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "No due date" })).getByText("someday")).toBeInTheDocument();
+  });
+
+  it("escape_closes_the_open_task", async () => {
+    const user = userEvent.setup();
+    const t = task({ id: 3, title: "Close me" });
+    mocked.listTasks.mockResolvedValue([t]);
+    mocked.getTask.mockResolvedValue(detail(t));
+    render(<App />);
+    await user.click(await screen.findByText("Close me"));
+    await screen.findByRole("region", { name: "Task detail" });
+    await user.click(document.body);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("region", { name: "Task detail" })).not.toBeInTheDocument();
   });
 
   it("today_tab_shows_only_due_today", async () => {
@@ -140,7 +167,8 @@ describe("tasks UI", () => {
 
     await user.click(await screen.findByText("Review PR"));
     const pane = await screen.findByRole("region", { name: "Task detail" });
-    await user.click(within(pane).getByRole("button", { name: "Toggle agent policy" }));
+    expect(within(pane).getByRole("radio", { name: "Human-only" })).toHaveAttribute("aria-checked", "true");
+    await user.click(within(pane).getByRole("radio", { name: "Agent-ok" }));
 
     await waitFor(() =>
       expect(mocked.updateTask).toHaveBeenCalledWith(7, { agent_policy: "agent_ok" }),
@@ -517,7 +545,17 @@ describe("approvals badge", () => {
       { task: t2, has_check: false, proposal: mkProposal({ id: 3, task_id: 2 }) },
     ]);
     render(<App />);
-    expect(await screen.findByText("⚠ 2 to approve")).toBeInTheDocument();
+    expect(await screen.findByLabelText("2 waiting")).toBeInTheDocument();
+  });
+
+  it("rows_say_what_waits_for_you", async () => {
+    const t1 = task({ id: 1, title: "a" });
+    mocked.listTasks.mockResolvedValue([t1]);
+    mocked.listOpenProposals.mockResolvedValue([
+      { task: t1, has_check: false, proposal: mkProposal({ id: 1, task_id: 1, agent: "codex" }) },
+    ]);
+    render(<App />);
+    expect(await screen.findByText("codex proposes 1 change")).toBeInTheDocument();
   });
 
   it("task_detail_shows_proposal_banner", async () => {

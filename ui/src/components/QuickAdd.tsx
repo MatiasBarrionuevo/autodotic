@@ -1,8 +1,9 @@
 import { forwardRef, useState } from "react";
 import * as api from "../api";
+import type { Task } from "../types";
 
 /** Creates a task from a title; the input is cleared once it is saved. */
-const QuickAdd = forwardRef<HTMLInputElement, { onCreated?: () => void }>(
+const QuickAdd = forwardRef<HTMLInputElement, { onCreated?: (task: Task) => void }>(
   function QuickAdd({ onCreated }, ref) {
     const [title, setTitle] = useState("");
     const [error, setError] = useState<string | null>(null);
@@ -12,10 +13,10 @@ const QuickAdd = forwardRef<HTMLInputElement, { onCreated?: () => void }>(
       const trimmed = title.trim();
       if (!trimmed) return;
       try {
-        await api.createTask({ title: trimmed });
+        const created = await api.createTask({ title: trimmed });
         setTitle("");
         setError(null);
-        onCreated?.();
+        onCreated?.(created);
       } catch (err) {
         setError(String(err));
       }
@@ -23,10 +24,11 @@ const QuickAdd = forwardRef<HTMLInputElement, { onCreated?: () => void }>(
 
     return (
       <form className="quick-add" onSubmit={submit}>
+        <span className="plus" aria-hidden="true">+</span>
         <input
           ref={ref}
           aria-label="Quick add"
-          placeholder="Add a task…"
+          placeholder="Add a task and press Enter"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
         />

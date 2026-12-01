@@ -101,19 +101,23 @@ export default function Approvals({ version, onOpenTask, onChanged }: Props) {
 
   return (
     <main className="approvals-view">
-      <h2>Approvals</h2>
+      <header className="view-head">
+        <h2>Approvals</h2>
+        <p className="view-hint">Changes agents asked for. Nothing here takes effect until you approve it.</p>
+      </header>
       {error && <p className="error">{error}</p>}
       {notice && <p className="hint" role="status">{notice}</p>}
-      {empty && <p className="muted">Nothing waiting for approval.</p>}
+      {empty && <p className="empty">You're all caught up. Agent requests will show up here.</p>}
       {proposals.length > 0 && (
         <section aria-label="Proposed edits">
-          <h3>Proposed edits</h3>
+          <h3 className="section-title">Proposed edits</h3>
+          <p className="panel-hint">Edits to tasks that only you can change. Approving applies them as if you made them.</p>
           {[...byAgent.entries()].map(([agent, group]) => {
             const n = group.filter((p) => p.proposal.stale_fields.length === 0).length;
             return (
-              <div key={agent} role="group" aria-label={`Proposals from ${agent}`}>
-                <h4>
-                  {agent}{" "}
+              <div key={agent} role="group" aria-label={`Proposals from ${agent}`} className="agent-group">
+                <h4 className="agent-group-head">
+                  <span>From <span className="agent-name">{agent}</span></span>
                   <button disabled={n === 0 || busy} onClick={() => void approveAll(group)}>
                     Approve all ({n})
                   </button>
@@ -135,12 +139,18 @@ export default function Approvals({ version, onOpenTask, onChanged }: Props) {
           })}
         </section>
       )}
+      {items && items.length > 0 && (
+        <>
+          <h3 className="section-title">Checks to approve</h3>
+          <p className="panel-hint">Commands an agent wants to run on a schedule. They never run until you approve this exact command.</p>
+        </>
+      )}
       {items?.map(({ task, check }) => (
         <article key={check.id} className="approval-card">
           <h3>
             <button className="link" onClick={() => onOpenTask(task.id)}>{task.title}</button>
           </h3>
-          <p>Proposed by <strong>{actorName(check.proposed_by)}</strong></p>
+          <p className="muted">Proposed by <span className="agent-name">{actorName(check.proposed_by)}</span></p>
           {editing === check.id ? (
             <CheckEditor
               taskId={task.id}
@@ -156,7 +166,9 @@ export default function Approvals({ version, onOpenTask, onChanged }: Props) {
             <>
               <CheckDetails check={check} launchers={launchers} />
               {/* The hash is that of the exact check object rendered above. */}
+              <div className="actions">
               <button
+                className="primary"
                 disabled={!handoffResolved(check, launchers)}
                 onClick={() => void act(() => api.approveCheck(check.id, check.current_hash))}
               >
@@ -164,6 +176,7 @@ export default function Approvals({ version, onOpenTask, onChanged }: Props) {
               </button>
               <button onClick={() => setEditing(check.id)}>Edit</button>
               <button onClick={() => void act(() => api.rejectCheck(check.id))}>Reject</button>
+              </div>
             </>
           )}
         </article>

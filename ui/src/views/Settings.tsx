@@ -68,7 +68,10 @@ export default function Settings({ version, onChanged, onOpenTask }: Props) {
 
   return (
     <main className="settings-view">
-      <h2>Settings</h2>
+      <header className="view-head">
+        <h2>Settings</h2>
+        <p className="view-hint">How the app runs and how agents connect to it.</p>
+      </header>
       {error && <p className="error">{error}</p>}
       <label>
         MCP port

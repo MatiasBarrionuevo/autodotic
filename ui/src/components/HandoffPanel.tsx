@@ -104,13 +104,17 @@ export default function HandoffPanel({ task, check, launchers, onChanged }: Prop
 
   return (
     <div className="handoff-panel">
-      <h3>Hand-off</h3>
+      <h3>Hand off to an agent</h3>
+      <p className="panel-hint">
+        Makes the task Agent-ok and starts an agent with one of your launchers, now or at a set time.
+      </p>
       {error && <p className="error">{error}</p>}
       {!hasLaunchers && <p className="muted">{NO_LAUNCHER}</p>}
 
       {live && task.agent_policy === "human_only" && (
-        <div className="handoff-flip">
-          <label>
+        <div className="handoff-row handoff-flip">
+          <span className="row-label">Now</span>
+          <label className="inline">
             <input type="checkbox" checked={willLaunch} disabled={!hasLaunchers}
               onChange={(e) => setLaunchAgent(e.target.checked)} />
             launch agent
@@ -131,15 +135,16 @@ export default function HandoffPanel({ task, check, launchers, onChanged }: Prop
       )}
 
       {!live ? null : state === "scheduled" ? (
-        <p>
+        <p className="handoff-status">
           Hands off at {task.handoff.at ? formatDateTime(task.handoff.at) : "?"} to{" "}
           <strong>{nameOf(task.handoff.launcher_id)}</strong>{" "}
           <button onClick={() => void act(() => api.cancelHandoff(task.id))}>Cancel hand-off</button>
         </p>
       ) : (
-        <div className="handoff-at">
-          <label>
-            Hand off at
+        <div className="handoff-row handoff-at">
+          <span className="row-label">Later</span>
+          <label className="inline">
+            <span className="sr-only">Hand off at</span>
             <input ref={atRef} type="datetime-local" disabled={!hasLaunchers}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {

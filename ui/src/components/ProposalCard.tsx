@@ -60,11 +60,16 @@ export function lineDiff(before: string, after: string): DiffLine[] {
   return out;
 }
 
+const STATUS_WORD: Record<string, string> = {
+  open: "Open", in_progress: "In progress", done: "Done", cancelled: "Cancelled",
+};
+
 const isDate = (f: ProposalField) => f === "due_at" || f === "remind_at";
 
 function show(field: ProposalField, v: unknown): string {
   if (v === null || v === undefined || v === "") return "(none)";
   if (isDate(field)) return formatDateTime(String(v));
+  if (field === "status") return STATUS_WORD[String(v)] ?? String(v);
   if (field === "tags") return Array.isArray(v) && v.length ? v.join(", ") : "(none)";
   return String(v);
 }
@@ -101,16 +106,18 @@ export default function ProposalCard({ task, proposal, hasCheck, onApprove, onRe
   const n = fields.length;
   return (
     <article className="approval-card proposal-card">
-      <h3>
-        {onOpenTask ? (
-          <button className="link" onClick={() => onOpenTask(task.id)}>{task.title}</button>
-        ) : (
-          task.title
-        )}{" "}
-        <span className="muted">
-          #{task.id} · {n} {n === 1 ? "change" : "changes"} · {timeAgo(proposal.updated_at)}
-        </span>
-      </h3>
+      {onOpenTask ? (
+        <h3 className="card-title">
+          <button className="link" onClick={() => onOpenTask(task.id)}>{task.title}</button>{" "}
+          <span className="muted card-meta">
+            {n} {n === 1 ? "change" : "changes"}, {timeAgo(proposal.updated_at)}
+          </span>
+        </h3>
+      ) : (
+        <p className="muted card-meta">
+          {n} {n === 1 ? "change" : "changes"}, proposed {timeAgo(proposal.updated_at)}
+        </p>
+      )}
       <dl className="proposal-fields">
         {fields.map((f) => {
           const c = proposal.changes[f]!;
@@ -129,7 +136,7 @@ export default function ProposalCard({ task, proposal, hasCheck, onApprove, onRe
                 ) : (
                   <>
                     <span className="diff-del">{show(f, c.base)}</span>
-                    {" → "}
+                    <span className="arrow" aria-hidden="true"> → </span>
                     <span className="diff-add">{show(f, c.value)}</span>
                   </>
                 )}
@@ -146,7 +153,7 @@ export default function ProposalCard({ task, proposal, hasCheck, onApprove, onRe
       )}
       <div className="actions">
         {stale.length === 0 && (
-          <button disabled={disabled} onClick={() => onApprove(proposal.id, proposal.version)}>Approve</button>
+          <button className="primary" disabled={disabled} onClick={() => onApprove(proposal.id, proposal.version)}>Approve</button>
         )}
         <ConfirmButton
           disabled={disabled}

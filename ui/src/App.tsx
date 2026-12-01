@@ -1,23 +1,38 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "./api";
 import Approvals from "./views/Approvals";
 import Settings from "./views/Settings";
 import QuickAdd from "./components/QuickAdd";
-import type { Task, TaskListItem } from "./types";
+import type { PendingCheckDto, PendingProposalDto, Task, TaskListItem } from "./types";
 import TaskDetail from "./views/TaskDetail";
-import TaskList, { type Tab } from "./views/TaskList";
+import TaskList, { filterTasks, TAB_HINT, TABS, type PendingInfo, type Tab } from "./views/TaskList";
 import "./styles.css";
 
 type View = "tasks" | "approvals" | "settings";
 
+/** Per task: which agents propose how many changes, and whether a check awaits approval. */
+function pendingByTask(checks: PendingCheckDto[], proposals: PendingProposalDto[]): Map<number, PendingInfo> {
+  const m = new Map<number, PendingInfo>();
+  const get = (id: number) => {
+    if (!m.has(id)) m.set(id, { edits: [], checkPending: false });
+    return m.get(id)!;
+  };
+  for (const c of checks) get(c.task.id).checkPending = true;
+  for (const p of proposals) {
+    get(p.task.id).edits.push({ agent: p.proposal.agent, changes: Object.keys(p.proposal.changes).length });
+  }
+  return m;
+}
+
 export default function App() {
   const [view, setView] = useState<View>("tasks");
-  const [tab, setTab] = useState<Tab>("Inbox");
+  const [tab, setTab] = useState<Tab>("Open");
   const [tasks, setTasks] = useState<TaskListItem[]>([]);
-  const [pendingCount, setPendingCount] = useState(0);
+  const [pending, setPending] = useState<Map<number, PendingInfo>>(new Map());
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [version, setVersion] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [added, setAdded] = useState<Task | null>(null);
   const quickAddRef = useRef<HTMLInputElement>(null);
 
   const refresh = useCallback(async () => {
@@ -28,10 +43,7 @@ export default function App() {
         api.listOpenProposals(),
       ]);
       setTasks(all);
-      // One task with a pending check and proposals counts once.
-      setPendingCount(
-        new Set([...checks.map((c) => c.task.id), ...proposals.map((p) => p.task.id)]).size,
-      );
+      setPending(pendingByTask(checks, proposals));
       setVersion((v) => v + 1);
       setError(null);
     } catch (e) {
@@ -57,6 +69,17 @@ export default function App() {
     };
   }, [refresh]);
 
+  // Esc closes the open task (unless the user is typing in a field).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (e.key !== "Escape" || el?.closest("input, textarea, select")) return;
+      setSelectedId(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   async function toggleDone(t: Task) {
     try {
       await api.updateTask(t.id, { status: t.status === "done" ? "open" : "done" });
@@ -66,67 +89,115 @@ export default function App() {
     }
   }
 
+  const counts = useMemo(() => {
+    const now = new Date();
+    return Object.fromEntries(TABS.map((t) => [t, filterTasks(tasks, t, now).length])) as Record<Tab, number>;
+  }, [tasks]);
+  // One task with a pending check and proposals counts once.
+  const approvalCount = pending.size;
+
+  const openTask = (id: number) => {
+    setSelectedId(id);
+    setView("tasks");
+  };
+  const addedVisible = added && filterTasks(tasks, tab).some((t) => t.id === added.id);
+
   return (
     <div className="app">
-      <header>
-        <h1>AuTo-DoTic</h1>
-        <nav>
-          <button onClick={() => setView("tasks")}>Tasks</button>
-          {pendingCount > 0 && (
-            <button className="approve-badge" onClick={() => setView("approvals")}>
-              ⚠ {pendingCount} to approve
-            </button>
-          )}
-          <button onClick={() => setView("settings")}>Settings</button>
-        </nav>
-      </header>
-      {error && <p className="error">{error}</p>}
-      {view === "tasks" && (
-        <main className="tasks-view">
-          <QuickAdd ref={quickAddRef} onCreated={() => void refresh()} />
-          <div className="panes">
-            <TaskList
-              tasks={tasks}
-              tab={tab}
-              onTab={setTab}
-              selectedId={selectedId}
-              onSelect={setSelectedId}
-              onToggleDone={toggleDone}
-            />
+      <aside className="rail">
+        <h1 className="brand">AuTo-DoTic</h1>
+        <button
+          className={`rail-item approvals-item${approvalCount > 0 ? " has-pending" : ""}`}
+          aria-current={view === "approvals" ? "page" : undefined}
+          onClick={() => setView("approvals")}
+        >
+          <span>Approvals</span>
+          <span className="rail-count" aria-label={`${approvalCount} waiting`}>{approvalCount || ""}</span>
+        </button>
+        <div role="tablist" aria-label="Task views" aria-orientation="vertical" className="rail-group">
+          {TABS.map((name) => {
+            const active = view === "tasks" && name === tab;
+            return (
+              <button
+                key={name}
+                role="tab"
+                aria-selected={active}
+                className="rail-item"
+                onClick={() => {
+                  setTab(name);
+                  setView("tasks");
+                }}
+              >
+                <span>{name}</span>
+                <span className="rail-count" aria-hidden="true">{counts[name] || ""}</span>
+              </button>
+            );
+          })}
+        </div>
+        <div className="legend" aria-label="Row edge legend">
+          <p><span className="swatch human-only" aria-hidden="true" />Human-only</p>
+          <p><span className="swatch agent-ok" aria-hidden="true" />Agent-ok</p>
+        </div>
+        <button
+          className="rail-item settings-item"
+          aria-current={view === "settings" ? "page" : undefined}
+          onClick={() => setView("settings")}
+        >
+          Settings
+        </button>
+      </aside>
+
+      <div className="stage">
+        {error && <p className="error banner" role="alert">{error}</p>}
+        {view === "tasks" && (
+          <main className={selectedId === null ? "tasks-view" : "tasks-view has-detail"}>
+            <div className="list-pane">
+              <header className="view-head">
+                <h2>{tab}</h2>
+                <p className="view-hint">{TAB_HINT[tab]}</p>
+              </header>
+              <QuickAdd ref={quickAddRef} onCreated={(t) => {
+                setAdded(t ?? null);
+                void refresh();
+              }} />
+              {added && (
+                <p className="added" role="status">
+                  Added “{added.title}”{addedVisible ? "." : " to Open."}{" "}
+                  <button className="link" onClick={() => openTask(added.id)}>Open it</button>{" "}
+                  <button className="link quiet" aria-label="Dismiss" onClick={() => setAdded(null)}>Dismiss</button>
+                </p>
+              )}
+              <TaskList
+                tasks={tasks}
+                tab={tab}
+                pending={pending}
+                selectedId={selectedId}
+                onSelect={setSelectedId}
+                onToggleDone={toggleDone}
+              />
+            </div>
             {selectedId !== null && (
               <TaskDetail
                 key={selectedId}
                 taskId={selectedId}
                 version={version}
+                onClose={() => setSelectedId(null)}
+                onChanged={() => void refresh()}
                 onDeleted={() => {
                   setSelectedId(null);
                   void refresh();
                 }}
               />
             )}
-          </div>
-        </main>
-      )}
-      {view === "approvals" && (
-        <Approvals
-          version={version}
-          onChanged={() => void refresh()}
-          onOpenTask={(id) => {
-            setSelectedId(id);
-            setView("tasks");
-          }}
-        />
-      )}
-      {view === "settings" && (
-        <Settings
-          version={version}
-          onChanged={() => void refresh()}
-          onOpenTask={(id) => {
-            setSelectedId(id);
-            setView("tasks");
-          }}
-        />
-      )}
+          </main>
+        )}
+        {view === "approvals" && (
+          <Approvals version={version} onChanged={() => void refresh()} onOpenTask={openTask} />
+        )}
+        {view === "settings" && (
+          <Settings version={version} onChanged={() => void refresh()} onOpenTask={openTask} />
+        )}
+      </div>
     </div>
   );
 }

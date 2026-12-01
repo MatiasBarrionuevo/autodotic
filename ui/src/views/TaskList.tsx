@@ -1,17 +1,41 @@
-import { endOfLocalDay, formatDateTime } from "../dates";
-import OriginBadge from "../components/OriginBadge";
-import PolicyBadge from "../components/PolicyBadge";
+import { endOfLocalDay, formatDateTime, formatRelative, formatShort, isOverdue } from "../dates";
+import { actorName } from "../components/ActivityList";
 import type { Task, TaskListItem } from "../types";
 
-export const TABS = ["Inbox", "Today", "Agent-ok", "In progress", "Done", "Cancelled"] as const;
+export const TABS = ["Open", "Today", "In progress", "Agent-ok", "Done", "Cancelled"] as const;
 export type Tab = (typeof TABS)[number];
+
+/** One line under each view's title: what the list is showing. */
+export const TAB_HINT: Record<Tab, string> = {
+  Open: "Everything not done or cancelled.",
+  Today: "Due by the end of today, including overdue.",
+  "In progress": "Tasks someone is working on right now.",
+  "Agent-ok": "Open tasks agents are allowed to pick up.",
+  Done: "Finished tasks.",
+  Cancelled: "Tasks you dropped. Open one to reopen it.",
+};
+
+const EMPTY: Record<Tab, string> = {
+  Open: "Nothing open. Add a task above.",
+  Today: "Nothing due today.",
+  "In progress": "No one is working on a task right now.",
+  "Agent-ok": "No tasks are open to agents. Open a task and set it to Agent-ok.",
+  Done: "Nothing finished yet.",
+  Cancelled: "Nothing cancelled.",
+};
+
+/** What is waiting for a human decision on a task. */
+export interface PendingInfo {
+  edits: { agent: string; changes: number }[];
+  checkPending: boolean;
+}
 
 const isActive = (t: Task) => t.status !== "done" && t.status !== "cancelled";
 
 export function filterTasks<T extends Task>(tasks: T[], tab: Tab, now: Date = new Date()): T[] {
   switch (tab) {
-    case "Inbox":
-      return tasks.filter((t) => t.status === "open");
+    case "Open":
+      return tasks.filter(isActive);
     case "Today": {
       const end = endOfLocalDay(now).getTime();
       return tasks.filter((t) => isActive(t) && t.due_at !== null && new Date(t.due_at).getTime() <= end);
@@ -27,66 +51,116 @@ export function filterTasks<T extends Task>(tasks: T[], tab: Tab, now: Date = ne
   }
 }
 
+type Group = { name: string; items: TaskListItem[] };
+
+/** Active views are grouped by when they are due; earliest first. */
+function groupByDue(tasks: TaskListItem[], now: Date): Group[] {
+  const end = endOfLocalDay(now).getTime();
+  const at = (t: TaskListItem) => new Date(t.due_at!).getTime();
+  const dated = tasks.filter((t) => t.due_at !== null).sort((a, b) => at(a) - at(b));
+  const groups: Group[] = [
+    { name: "Overdue", items: dated.filter((t) => isOverdue(t.due_at, now)) },
+    { name: "Due today", items: dated.filter((t) => !isOverdue(t.due_at, now) && at(t) <= end) },
+    { name: "Upcoming", items: dated.filter((t) => at(t) > end) },
+    { name: "No due date", items: tasks.filter((t) => t.due_at === null) },
+  ];
+  return groups.filter((g) => g.items.length > 0);
+}
+
 interface Props {
   tasks: TaskListItem[];
   tab: Tab;
-  onTab: (tab: Tab) => void;
+  pending: Map<number, PendingInfo>;
   selectedId: number | null;
   onSelect: (id: number) => void;
   onToggleDone: (task: Task) => void;
+  now?: Date;
 }
 
-export default function TaskList({
-  tasks,
-  tab,
-  onTab,
-  selectedId,
-  onSelect,
-  onToggleDone,
-}: Props) {
-  const visible = filterTasks(tasks, tab);
+export default function TaskList({ tasks, tab, pending, selectedId, onSelect, onToggleDone, now = new Date() }: Props) {
+  const visible = filterTasks(tasks, tab, now);
+  const grouped = tab !== "Done" && tab !== "Cancelled";
+  const groups: Group[] = grouped ? groupByDue(visible, now) : [{ name: "", items: visible }];
+
+  if (visible.length === 0) return <p className="empty">{EMPTY[tab]}</p>;
   return (
     <div className="task-list">
-      <div role="tablist" className="tabs">
-        {TABS.map((name) => (
-          <button
-            key={name}
-            role="tab"
-            aria-selected={name === tab}
-            className={name === tab ? "active" : ""}
-            onClick={() => onTab(name)}
-          >
-            {name}
-          </button>
-        ))}
-      </div>
-      {visible.length === 0 ? (
-        <p className="muted empty">Nothing here.</p>
-      ) : (
-        <ul>
-          {visible.map((t) => (
-            <li key={t.id} className={t.id === selectedId ? "row selected" : "row"}>
-              <input
-                type="checkbox"
-                aria-label={`Mark "${t.title}" done`}
-                checked={t.status === "done"}
-                onChange={() => onToggleDone(t)}
-              />
-              <button className="title" onClick={() => onSelect(t.id)}>
-                {t.title}
-              </button>
-              {t.due_at && <span className="due">{formatDateTime(t.due_at)}</span>}
-              <PolicyBadge policy={t.agent_policy} />
-              <OriginBadge actor={t.created_by} />
-              {t.has_check && (
-                <span className="check-marker" title="Has a check">
-                  ⏱
-                </span>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
+      {groups.map((g) => (
+        <section key={g.name} aria-label={g.name || tab} className={g.name === "Overdue" ? "group overdue" : "group"}>
+          {g.name && (
+            <h3 className="group-title">
+              {g.name} <span className="count">{g.items.length}</span>
+            </h3>
+          )}
+          <ul>
+            {g.items.map((t) => (
+              <Row key={t.id} task={t} pending={pending.get(t.id)} selected={t.id === selectedId}
+                onSelect={onSelect} onToggleDone={onToggleDone} now={now} />
+            ))}
+          </ul>
+        </section>
+      ))}
     </div>
+  );
+}
+
+function Row({ task: t, pending, selected, onSelect, onToggleDone, now }: {
+  task: TaskListItem;
+  pending: PendingInfo | undefined;
+  selected: boolean;
+  onSelect: (id: number) => void;
+  onToggleDone: (task: Task) => void;
+  now: Date;
+}) {
+  const done = t.status === "done";
+  const overdue = isActive(t) && isOverdue(t.due_at, now);
+  const notes: React.ReactNode[] = [];
+  for (const e of pending?.edits ?? []) {
+    notes.push(
+      <span key={`p-${e.agent}`} className="needs-you">
+        {e.agent} proposes {e.changes} {e.changes === 1 ? "change" : "changes"}
+      </span>,
+    );
+  }
+  if (pending?.checkPending) notes.push(<span key="cp" className="needs-you">Check waiting for approval</span>);
+  if (t.claim) {
+    notes.push(
+      <span key="claim" className="agent">
+        {t.claim.agent} is working on it, claim ends {formatRelative(t.claim.lease_expires_at, now)}
+      </span>,
+    );
+  } else if (t.status === "in_progress") {
+    notes.push(<span key="ip">In progress</span>);
+  }
+  if (t.handoff.state === "scheduled" && t.handoff.at) {
+    notes.push(<span key="ho" className="agent">Hand-off to an agent: {formatShort(t.handoff.at, now)}</span>);
+  }
+  if (t.created_by !== "human") notes.push(<span key="by">Added by {actorName(t.created_by)}</span>);
+  if (t.has_check) notes.push(<span key="ck" title="Has a check">Has a check</span>);
+  if (t.project) notes.push(<span key="pj">{t.project}</span>);
+
+  const cls = ["row", t.agent_policy === "agent_ok" ? "agent-ok" : "human-only", selected && "selected", done && "done"]
+    .filter(Boolean)
+    .join(" ");
+  return (
+    <li className={cls}>
+      <input
+        type="checkbox"
+        className="done-box"
+        aria-label={`Mark "${t.title}" done`}
+        checked={done}
+        disabled={t.status === "cancelled"}
+        onChange={() => onToggleDone(t)}
+      />
+      <button className="row-main" aria-current={selected || undefined} onClick={() => onSelect(t.id)}>
+        <span className="title">{t.title}</span>
+        {notes.length > 0 && <span className="row-notes">{notes}</span>}
+      </button>
+      {t.due_at && (
+        <time className={overdue ? "due overdue" : "due"} dateTime={t.due_at} title={`Due ${formatDateTime(t.due_at)}`}>
+          {formatShort(t.due_at, now)}
+        </time>
+      )}
+    </li>
   );
 }

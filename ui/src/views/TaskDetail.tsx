@@ -6,11 +6,9 @@ import CheckDetails, { handoffResolved } from "../components/CheckDetails";
 import ConfirmButton from "../components/ConfirmButton";
 import CheckRuns from "../components/CheckRuns";
 import HandoffPanel from "../components/HandoffPanel";
-import OriginBadge from "../components/OriginBadge";
 import ProposalCard from "../components/ProposalCard";
-import PolicyBadge from "../components/PolicyBadge";
-import { formatDateTime, fromLocalInput, toLocalInput } from "../dates";
-import type { LauncherDto, Task, TaskDetailDto, TaskPatch } from "../types";
+import { formatDateTime, formatRelative, formatShort, fromLocalInput, toLocalInput } from "../dates";
+import type { AgentPolicy, LauncherDto, Task, TaskDetailDto, TaskPatch } from "../types";
 
 interface Props {
   taskId: number;
@@ -18,12 +16,16 @@ interface Props {
   version: number;
   /** Called after the task was deleted (the parent clears the selection). */
   onDeleted?: () => void;
+  /** Closes the detail pane. */
+  onClose?: () => void;
+  /** Called after this pane changed the task, so lists and counts refresh. */
+  onChanged?: () => void;
 }
 
 const parseTags = (s: string) =>
   s.split(",").map((t) => t.trim()).filter(Boolean);
 
-export default function TaskDetail({ taskId, version, onDeleted }: Props) {
+export default function TaskDetail({ taskId, version, onDeleted, onClose, onChanged }: Props) {
   const [detail, setDetail] = useState<TaskDetailDto | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editingCheck, setEditingCheck] = useState(false);
@@ -66,6 +68,7 @@ export default function TaskDetail({ taskId, version, onDeleted }: Props) {
     try {
       await api.updateTask(taskId, patch);
       await load();
+      onChanged?.();
     } catch (e) {
       setError(String(e));
     }
@@ -130,14 +133,26 @@ export default function TaskDetail({ taskId, version, onDeleted }: Props) {
   const proposals = detail.proposals ?? [];
   const byAgent = new Map<string, number>();
   for (const p of proposals) byAgent.set(p.agent, (byAgent.get(p.agent) ?? 0) + Object.keys(p.changes).length);
+  const live = task.status === "open" || task.status === "in_progress";
   return (
     <section aria-label="Task detail" className="detail">
-      {error && <p className="error">{error}</p>}
+      <div className="detail-top">
+        <span className={`status-chip ${task.status}`}>{STATUS_LABEL[task.status]}</span>
+        <span className="muted">
+          {task.created_by === "human" ? "Added by you" : <>Added by <span className="agent-name">{actorName(task.created_by)}</span></>}
+          {" "}{formatShort(task.created_at)}
+        </span>
+        {onClose && (
+          <button className="icon close" aria-label="Close task" title="Close (Esc)" onClick={onClose}>×</button>
+        )}
+      </div>
+      {error && <p className="error" role="alert">{error}</p>}
+
       {proposals.length > 0 && (
         <div className="proposal-banner">
           {[...byAgent.entries()].map(([agent, n]) => (
-            <p key={agent} className="hint">
-              <strong>{agent}</strong> proposes {n} {n === 1 ? "change" : "changes"}
+            <p key={agent} className="banner-title">
+              <strong>{agent}</strong> proposes {n} {n === 1 ? "change" : "changes"}. Nothing changes until you approve.
             </p>
           ))}
           {proposals.map((p) => (
@@ -153,17 +168,145 @@ export default function TaskDetail({ taskId, version, onDeleted }: Props) {
           ))}
         </div>
       )}
+
       {/* key remounts the fields when the stored value changes underneath */}
-      <TextField key={`title-${task.updated_at}`} label="Title" value={task.title}
-        onCommit={(v) => v.trim() && v !== task.title && save({ title: v.trim() })} />
-      <div className="meta">
-        <PolicyBadge policy={task.agent_policy} onToggle={(agent_policy) => save({ agent_policy })} />
-        <OriginBadge actor={task.created_by} />
-        {check && (
-          <span className={`badge check ${check.approval}`}>⏱ check: {check.approval}</span>
-        )}
+      <label className="title-input">
+        <span className="sr-only">Title</span>
+        <textarea key={`title-${task.updated_at}`} defaultValue={task.title} rows={1} spellCheck={false}
+          ref={autoGrow} onInput={(e) => autoGrow(e.currentTarget)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              e.currentTarget.blur();
+            }
+          }}
+          onBlur={(e) => {
+            const v = e.target.value.replace(/\s*\n\s*/g, " ");
+            if (v.trim() && v !== task.title) void save({ title: v.trim() });
+          }} />
+      </label>
+
+      {task.status !== "cancelled" && (
+        <div className="primary-actions">
+          {task.status === "done" ? (
+            <button onClick={() => void save({ status: "open" })}>Mark not done</button>
+          ) : (
+            <button className="primary" onClick={() => void save({ status: "done" })}>Mark done</button>
+          )}
+        </div>
+      )}
+
+      <PolicyControl policy={task.agent_policy} disabled={!live} onChange={(agent_policy) => save({ agent_policy })} />
+      {task.claim && (
+        <p className="claim">
+          <span className="agent-name">{task.claim.agent}</span> is working on it. Its claim ends{" "}
+          {formatRelative(task.claim.lease_expires_at)} ({formatDateTime(task.claim.lease_expires_at)}).
+        </p>
+      )}
+
+      <div className="fields">
+        <label className="notes-field">
+          <span>Notes</span>
+          <textarea key={`notes-${task.updated_at}`} defaultValue={task.notes} placeholder="Add notes"
+            onBlur={(e) => e.target.value !== task.notes && save({ notes: e.target.value })} />
+        </label>
+        <DateField key={`due-${task.updated_at}`} label="Due" iso={task.due_at}
+          onCommit={(due_at) => save({ due_at })} />
+        <DateField key={`remind-${task.updated_at}`} label="Remind" iso={task.remind_at}
+          onCommit={(remind_at) => save({ remind_at })} />
+        <TextField key={`project-${task.updated_at}`} label="Project" value={task.project ?? ""}
+          onCommit={(v) => v.trim() !== (task.project ?? "") && save({ project: v.trim() || null })} />
+        <TextField key={`tags-${task.updated_at}`} label="Tags (comma separated)" value={task.tags.join(", ")}
+          onCommit={(v) => v !== task.tags.join(", ") && save({ tags: parseTags(v) })} />
+        <Source task={task} />
       </div>
-      <div className="actions">
+
+      <section className="panel" aria-labelledby={`check-h-${taskId}`}>
+        <header className="panel-head">
+          <h3 id={`check-h-${taskId}`}>Check</h3>
+          {check && <span className={`chip ${chipClass(check)}`}>{chipLabel(check)}</span>}
+        </header>
+        <p className="panel-hint">Runs a command on a schedule and notifies you when its output matches.</p>
+        {editingCheck ? (
+          // Not keyed by hash: a change underneath must not silently swap the
+          // form's contents; CheckEditor flags it and blocks Save instead.
+          <CheckEditor
+            taskId={taskId}
+            check={check}
+            onSaved={() => { setEditingCheck(false); void load(); }}
+            onCancel={() => setEditingCheck(false)}
+          />
+        ) : (
+          <>
+            {check && (
+              <>
+                {check.def.command === null && <p className="muted">Reminder only</p>}
+                <CheckDetails check={check} launchers={launchers} commandTestId="check-summary-command" />
+                <div className="actions">
+                  {check.approval !== "approved" && (
+                    // The hash is that of the exact check rendered above.
+                    <button
+                      className="primary"
+                      disabled={!handoffResolved(check, launchers)}
+                      onClick={() => void checkAction(() => api.approveCheck(check.id, check.current_hash))}
+                    >
+                      Approve
+                    </button>
+                  )}
+                  {check.approval === "pending" && (
+                    <button onClick={() => void checkAction(() => api.rejectCheck(check.id))}>Reject</button>
+                  )}
+                  {check.approval === "approved" && !check.paused && !isStopped(check) && (
+                    <button disabled={running} onClick={() => void runNow(check.id)}>
+                      {running ? "Running…" : "Run now"}
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+            <div className="actions">
+              <button onClick={() => setEditingCheck(true)}>{check ? "Edit check" : "Add check"}</button>
+              {check && (
+                <ConfirmButton
+                  className="danger"
+                  label="Remove check"
+                  question="Remove this check and its run history?"
+                  confirmLabel="Yes, remove"
+                  onConfirm={() => removeCheck(check.id)}
+                />
+              )}
+            </div>
+          </>
+        )}
+        {check && <CheckRuns checkId={check.id} version={version + runsVersion} />}
+      </section>
+
+      <section className="panel">
+        <HandoffPanel task={task} check={check} launchers={launchers ?? []} onChanged={() => void load()} />
+      </section>
+
+      <section className="panel" aria-labelledby={`comments-h-${taskId}`}>
+        <h3 id={`comments-h-${taskId}`}>Comments</h3>
+        {comments.length > 0 && (
+          <ul className="comments">
+            {comments.map((c) => (
+              <li key={c.id}>
+                <span className={c.author === "human" ? "who" : "who agent-name"}>{actorName(c.author)}</span>{" "}
+                <span className="muted">{formatDateTime(c.created_at)}</span>
+                <div className="comment-text">{c.text}</div>
+              </li>
+            ))}
+          </ul>
+        )}
+        <CommentForm onAdd={async (text) => { await api.addComment(taskId, text); await load(); }} />
+      </section>
+
+      <details className="panel history">
+        <summary><h3>History</h3></summary>
+        <ActivityList entries={activity} />
+      </details>
+
+      <div className="danger-zone">
         {task.status === "cancelled" ? (
           <button onClick={() => void save({ status: "open" })}>Reopen task</button>
         ) : (
@@ -177,104 +320,67 @@ export default function TaskDetail({ taskId, version, onDeleted }: Props) {
           onConfirm={deleteTask}
         />
       </div>
-      <label>
-        Notes
-        <textarea key={`notes-${task.updated_at}`} defaultValue={task.notes}
-          onBlur={(e) => e.target.value !== task.notes && save({ notes: e.target.value })} />
-      </label>
-      <DateField key={`due-${task.updated_at}`} label="Due" iso={task.due_at}
-        onCommit={(due_at) => save({ due_at })} />
-      <DateField key={`remind-${task.updated_at}`} label="Remind" iso={task.remind_at}
-        onCommit={(remind_at) => save({ remind_at })} />
-      <TextField key={`project-${task.updated_at}`} label="Project" value={task.project ?? ""}
-        onCommit={(v) => v.trim() !== (task.project ?? "") && save({ project: v.trim() || null })} />
-      <TextField key={`tags-${task.updated_at}`} label="Tags (comma separated)" value={task.tags.join(", ")}
-        onCommit={(v) => v !== task.tags.join(", ") && save({ tags: parseTags(v) })} />
-      <Source task={task} />
-      {task.claim && (
-        <p>
-          Claimed by <strong>{task.claim.agent}</strong>, lease expires{" "}
-          {formatDateTime(task.claim.lease_expires_at)}
-        </p>
-      )}
-      <HandoffPanel task={task} check={check} launchers={launchers ?? []} onChanged={() => void load()} />
-      <h3>Check</h3>
-      {editingCheck ? (
-        // Not keyed by hash: a change underneath must not silently swap the
-        // form's contents; CheckEditor flags it and blocks Save instead.
-        <CheckEditor
-          taskId={taskId}
-          check={check}
-          onSaved={() => { setEditingCheck(false); void load(); }}
-          onCancel={() => setEditingCheck(false)}
-        />
-      ) : (
-        <>
-          {check && (
-            <>
-              <p className="muted">
-                <span className={`chip ${chipClass(check)}`}>{chipLabel(check)}</span>{" "}
-                {check.def.command === null && "Reminder only"}
-              </p>
-              <CheckDetails check={check} launchers={launchers} commandTestId="check-summary-command" />
-              <div className="actions">
-                {check.approval !== "approved" && (
-                  // The hash is that of the exact check rendered above.
-                  <button
-                    disabled={!handoffResolved(check, launchers)}
-                    onClick={() => void checkAction(() => api.approveCheck(check.id, check.current_hash))}
-                  >
-                    Approve
-                  </button>
-                )}
-                {check.approval === "pending" && (
-                  <button onClick={() => void checkAction(() => api.rejectCheck(check.id))}>Reject</button>
-                )}
-                {check.approval === "approved" && !check.paused && !isStopped(check) && (
-                  <button disabled={running} onClick={() => void runNow(check.id)}>
-                    {running ? "Running…" : "Run now"}
-                  </button>
-                )}
-              </div>
-            </>
-          )}
-          <div className="actions">
-            <button onClick={() => setEditingCheck(true)}>{check ? "Edit check" : "Add check"}</button>
-            {check && (
-              <ConfirmButton
-                className="danger"
-                label="Remove check"
-                question="Remove this check and its run history?"
-                confirmLabel="Yes, remove"
-                onConfirm={() => removeCheck(check.id)}
-              />
-            )}
-          </div>
-        </>
-      )}
-      {check && <CheckRuns checkId={check.id} version={version + runsVersion} />}
-      <h3>Comments</h3>
-      <ul className="comments">
-        {comments.map((c) => (
-          <li key={c.id}>
-            <strong>{actorName(c.author)}</strong>{" "}
-            <span className="muted">{formatDateTime(c.created_at)}</span>
-            <div>{c.text}</div>
-          </li>
-        ))}
-      </ul>
-      <CommentForm onAdd={async (text) => { await api.addComment(taskId, text); await load(); }} />
-      <h3>History</h3>
-      <ActivityList entries={activity} />
     </section>
   );
+}
+
+const STATUS_LABEL: Record<Task["status"], string> = {
+  open: "Open",
+  in_progress: "In progress",
+  done: "Done",
+  cancelled: "Cancelled",
+};
+
+const POLICY_HINT: Record<AgentPolicy, string> = {
+  human_only: "Only you can change or complete it. Agents can propose edits for you to approve.",
+  agent_ok: "Agents can claim it, work on it and mark it done.",
+};
+
+/** Who may act on the task. Two radio buttons so the current choice is always visible. */
+function PolicyControl({ policy, disabled, onChange }: {
+  policy: AgentPolicy;
+  disabled?: boolean;
+  onChange: (p: AgentPolicy) => void;
+}) {
+  const opt = (value: AgentPolicy, label: string) => (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={policy === value}
+      disabled={disabled}
+      className={`seg ${value}`}
+      onClick={() => policy !== value && onChange(value)}
+    >
+      {label}
+    </button>
+  );
+  return (
+    <div className="policy">
+      <div className="policy-row">
+        <span className="field-label" id="policy-label">Who can work on it</span>
+        <div className="segmented" role="radiogroup" aria-labelledby="policy-label">
+          {opt("human_only", "Human-only")}
+          {opt("agent_ok", "Agent-ok")}
+        </div>
+      </div>
+      <p className="policy-hint">{POLICY_HINT[policy]}</p>
+    </div>
+  );
+}
+
+/** Grows a textarea to fit its content (the title wraps instead of being cut off). */
+function autoGrow(el: HTMLTextAreaElement | null) {
+  if (!el) return;
+  el.style.height = "auto";
+  el.style.height = `${el.scrollHeight}px`;
 }
 
 function TextField({ label, value, onCommit }: { label: string; value: string; onCommit: (v: string) => void }) {
   return (
     <label>
-      {label}
-      <input defaultValue={value} onBlur={(e) => onCommit(e.target.value)} />
+      <span>{label}</span>
+      <input defaultValue={value} onBlur={(e) => onCommit(e.target.value)}
+        onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
     </label>
   );
 }
@@ -329,14 +435,15 @@ function Source({ task }: { task: Task }) {
   const s = task.source;
   if (!s || !(s.repo_path || s.branch || s.session_url || s.note)) return null;
   return (
-    <dl className="source">
-      <dt>Source</dt>
-      <dd>
-        {[s.repo_path, s.branch && `branch ${s.branch}`, s.session_url, s.note]
-          .filter(Boolean)
-          .join(" · ")}
-      </dd>
-    </dl>
+    <div className="source">
+      <span className="field-label">Came from</span>
+      <dl>
+        {s.repo_path && <><dt>Repository</dt><dd className="mono">{s.repo_path}</dd></>}
+        {s.branch && <><dt>Branch</dt><dd className="mono">{s.branch}</dd></>}
+        {s.session_url && <><dt>Session</dt><dd>{s.session_url}</dd></>}
+        {s.note && <><dt>Note</dt><dd>{s.note}</dd></>}
+      </dl>
+    </div>
   );
 }
 
@@ -357,7 +464,7 @@ function CommentForm({ onAdd }: { onAdd: (text: string) => Promise<void> }) {
         }
       }}
     >
-      <input aria-label="Add comment" placeholder="Add a comment…" value={text}
+      <input aria-label="Add comment" placeholder="Write a comment and press Enter" value={text}
         onChange={(e) => setText(e.target.value)} />
       {error && <p className="error">{error}</p>}
     </form>
