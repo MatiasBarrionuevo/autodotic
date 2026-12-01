@@ -679,7 +679,8 @@ impl Service {
 
     /// Clears a due reminder and returns the task, or `None` if it is no
     /// longer due. The activity entry is logged
-    /// as `Actor::System` (the app itself, not the user).
+    /// as `Actor::System` (the app itself, not the user). Open proposals that
+    /// don't propose a reminder follow the cleared value, so they don't go stale.
     pub fn fire_reminder(&self, task_id: i64) -> Result<Option<Task>> {
         let now = self.clock.now();
         self.store.tx(|tx| {
@@ -694,6 +695,7 @@ impl Service {
             t.remind_at = None;
             t.updated_at = now;
             db::update_task(tx, &t)?;
+            proposals::follow_fired_reminder(tx, &before, &t)?;
             log(
                 tx,
                 &Actor::System,

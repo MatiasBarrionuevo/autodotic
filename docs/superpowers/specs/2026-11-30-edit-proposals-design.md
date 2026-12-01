@@ -67,7 +67,7 @@ For an agent caller:
 One open proposal per (task_id, agent). Each new call:
 - For each field in the call: if the field isn't in the proposal yet, record `base` = the task's current value and `value` = the new value. If it is already there, replace `value` and keep `base`.
 - If `value == base` after merging, drop the field. If no fields are left, the proposal closes as `withdrawn` (logged).
-- Bump the proposal's `version`.
+- Bump the proposal's `version`, but only if its changes or snapshot actually changed (an identical retry keeps the version the human is looking at).
 - **Stale rebase:** if a field in the call is stale (the task's current value ≠ `base`), its `base` is reset to the current value. The agent has evidently seen the current task. Stale fields not in the call stay stale.
 
 Different agents have separate proposals. "Agent" means the token name (`Actor::Agent`). Several sessions sharing one token therefore merge into one proposal. Because `get_task` shows each session the shared draft, a later session builds on it rather than blindly overwriting it.
@@ -75,7 +75,7 @@ Different agents have separate proposals. "Agent" means the token name (`Actor::
 **Re-proposing after a rejection:** if a call would open a proposal whose values exactly equal the caller's most recently rejected proposal on that task, it fails with "You proposed exactly this and it was rejected at …; add a comment instead." Different values open a new proposal normally.
 
 ### 6.3 Staleness
-A proposal is **stale** if any proposable field of the task (title, notes, due_at, remind_at, project, tags, status) has changed since the proposal was last opened or rebased. This covers fields the proposal doesn't touch, so that approving agent A's proposal makes agent B's proposal on the same task stale: Matias reviewed B against a task that no longer exists. To implement this, the proposal stores a snapshot of all proposable fields (`base_snapshot`), alongside the per-field `base` used for the diff. Staleness is computed on read, not stored. A stale proposal can't be approved, only rejected, or the agent can rebase it with its next call: any call on a stale proposal refreshes `base_snapshot` and the per-field `base` of every field it holds to the current values. The UI shows which fields changed underneath.
+A proposal is **stale** if any proposable field of the task (title, notes, due_at, remind_at, project, tags, status) has changed since the proposal was last opened or rebased. This covers fields the proposal doesn't touch, so that approving agent A's proposal makes agent B's proposal on the same task stale: Matias reviewed B against a task that no longer exists. To implement this, the proposal stores a snapshot of all proposable fields (`base_snapshot`), alongside the per-field `base` used for the diff. Staleness is computed on read, not stored. A stale proposal can't be approved, only rejected, or the agent can rebase it with its next call: a call on a stale proposal rebases the fields it contains (per-field `base` and snapshot) and refreshes the snapshot of the fields the proposal does not hold; stale fields the proposal holds but the call doesn't touch keep their old `base` and snapshot value and stay stale (6.2). A fired reminder clears `remind_at` as the system, not the human: open proposals that don't hold `remind_at` follow the cleared value and don't go stale; proposals that hold it do. The UI shows which fields changed underneath.
 
 **Proposals close when the task leaves their scope** (`rejected`, with a reason; logged):
 - task cancelled → `task_cancelled`
@@ -83,7 +83,7 @@ A proposal is **stale** if any proposable field of the task (title, notes, due_a
 - task deleted → removed by cascade.
 
 ### 6.4 Approve / reject / withdraw
-- `approve_proposal(id, version)`, human only. Fails if `version` ≠ the current version (the agent changed it since render) or the proposal is stale. Otherwise it applies the values through `update_task` as `Actor::Human` in one transaction, marks the proposal `approved`, and logs it.
+- `approve_proposal(id, version)`, human only. Fails if `version` ≠ the current version (the agent changed it since render) or the proposal is stale. Otherwise it applies the values through `update_task` as `Actor::Human` in one transaction, marks the proposal `approved`, and logs it. A stored value that no longer parses as its field's type fails the approval (fail closed) and leaves the proposal open.
 - `reject_proposal(id)`, human only.
 - `approve_all(agent, versions: [(id, version)])`, human only. It approves each proposal independently, each in its own transaction. Stale or version-mismatched ones are skipped and returned to the UI as "skipped: changed since you looked".
 - `withdraw_proposal(task_id)`, new MCP tool. The agent withdraws its own open proposal on that task.

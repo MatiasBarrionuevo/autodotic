@@ -419,7 +419,16 @@ fn fired_reminder_makes_proposal_stale() {
     let mut n = nt("work");
     n.remind_at = Some(t0() + Duration::hours(1));
     let id = env.svc.create_task(H, n).unwrap().id;
-    let v = proposed(env.svc.edit_task(&agent("cc"), id, notes("n")));
+    // The proposal moves the reminder; the firing changes it underneath.
+    let later = Some(t0() + Duration::hours(5));
+    let v = proposed(env.svc.edit_task(
+        &agent("cc"),
+        id,
+        TaskPatch {
+            remind_at: Some(later),
+            ..Default::default()
+        },
+    ));
     env.clock.advance(Duration::hours(2));
     assert!(env.svc.fire_reminder(id).unwrap().is_some());
     is_invalid(
@@ -429,12 +438,76 @@ fn fired_reminder_makes_proposal_stale() {
     );
     let views = open_proposals(&env, id);
     assert_eq!(views[0].stale_fields, [ProposalField::RemindAt]);
-    // The agent's next call rebases it.
-    let v = proposed(env.svc.edit_task(&agent("cc"), id, notes("n2")));
+    // The agent's next call that includes remind_at rebases it.
+    let v = proposed(env.svc.edit_task(
+        &agent("cc"),
+        id,
+        TaskPatch {
+            remind_at: Some(later),
+            ..Default::default()
+        },
+    ));
     assert!(v.stale_fields.is_empty());
     env.svc
         .approve_proposal(H, v.proposal.id, v.proposal.version)
         .unwrap();
+}
+
+#[test]
+fn fired_reminder_does_not_stale_unrelated_proposal() {
+    let env = setup();
+    let mut n = nt("work");
+    n.remind_at = Some(t0() + Duration::hours(1));
+    let id = env.svc.create_task(H, n).unwrap().id;
+    let v = proposed(env.svc.edit_task(&agent("cc"), id, notes("n")));
+    env.clock.advance(Duration::hours(2));
+    assert!(env.svc.fire_reminder(id).unwrap().is_some());
+    let views = open_proposals(&env, id);
+    assert!(
+        views[0].stale_fields.is_empty(),
+        "{:?}",
+        views[0].stale_fields
+    );
+    assert_eq!(views[0].proposal.version, v.proposal.version);
+    let t = env
+        .svc
+        .approve_proposal(H, v.proposal.id, v.proposal.version)
+        .unwrap();
+    assert_eq!(t.notes, "n");
+    assert_eq!(t.remind_at, None);
+}
+
+#[test]
+fn noop_merge_keeps_version_and_logs_nothing() {
+    let env = setup();
+    let id = human_only_task(&env);
+    let a = agent("cc");
+    let v1 = proposed(env.svc.complete_or_propose(&a, id));
+    env.clock.advance(Duration::minutes(1));
+    let v2 = proposed(env.svc.complete_or_propose(&a, id));
+    assert_eq!(v2.proposal.version, v1.proposal.version);
+    assert_eq!(v2.proposal.updated_at, v1.proposal.updated_at);
+    assert_eq!(actions(&env, id), ["created", "proposal_opened"]);
+    env.svc
+        .approve_proposal(H, v1.proposal.id, v1.proposal.version)
+        .unwrap();
+}
+
+#[test]
+fn approve_with_corrupt_value_fails_closed_and_stays_open() {
+    let env = setup();
+    let id = human_only_task(&env);
+    let v = proposed(env.svc.edit_task(&agent("cc"), id, notes("n")));
+    let mut p = v.proposal.clone();
+    p.changes.get_mut(&ProposalField::Notes).unwrap().value = json!(42);
+    env.store
+        .tx(|tx| dotic_core::store::proposals::update_proposal(tx, &p))
+        .unwrap();
+    is_invalid(env.svc.approve_proposal(H, p.id, p.version), "notes");
+    let views = open_proposals(&env, id);
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].proposal.state, ProposalState::Open);
+    assert_eq!(env.svc.get_task(H, id).unwrap().task.notes, "");
 }
 
 #[test]

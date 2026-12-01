@@ -3,6 +3,7 @@
 
 use crate::model::{Status, Task};
 use crate::service::TaskPatch;
+use crate::{Error, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -39,6 +40,19 @@ impl ProposalField {
         ProposalField::Tags,
         ProposalField::Status,
     ];
+
+    /// The field's wire name (`due_at`, ...).
+    pub fn name(self) -> &'static str {
+        match self {
+            ProposalField::Title => "title",
+            ProposalField::Notes => "notes",
+            ProposalField::DueAt => "due_at",
+            ProposalField::RemindAt => "remind_at",
+            ProposalField::Project => "project",
+            ProposalField::Tags => "tags",
+            ProposalField::Status => "status",
+        }
+    }
 }
 
 /// The fields of a task an agent may propose changes to.
@@ -67,6 +81,19 @@ impl ProposableFields {
             project: t.project.clone(),
             tags: t.tags.clone(),
             status: t.status,
+        }
+    }
+
+    /// Sets field `f` to `from`'s value.
+    pub fn copy_field(&mut self, from: &Self, f: ProposalField) {
+        match f {
+            ProposalField::Title => self.title = from.title.clone(),
+            ProposalField::Notes => self.notes = from.notes.clone(),
+            ProposalField::DueAt => self.due_at = from.due_at,
+            ProposalField::RemindAt => self.remind_at = from.remind_at,
+            ProposalField::Project => self.project = from.project.clone(),
+            ProposalField::Tags => self.tags = from.tags.clone(),
+            ProposalField::Status => self.status = from.status,
         }
     }
 
@@ -140,12 +167,22 @@ pub fn stale_fields(p: &Proposal, current: &ProposableFields) -> Vec<ProposalFie
         .collect()
 }
 
-/// Fold `req` into `p`. The caller sets timestamps.
+/// Fold `req` into `p`. The caller sets timestamps. `version` is bumped only
+/// when `changes` or `base_snapshot` actually changed.
+///
+/// On a stale proposal every field rebases to `current` (snapshot, and `base`
+/// if held), except a stale field the proposal holds that `req` doesn't touch:
+/// it keeps its old base and snapshot value, so it stays stale.
 pub fn merge(p: &mut Proposal, current: &ProposableFields, req: BTreeMap<ProposalField, Value>) {
-    if !stale_fields(p, current).is_empty() {
-        p.base_snapshot = current.clone();
-        for (f, c) in p.changes.iter_mut() {
-            c.base = current.get(*f);
+    let before = (p.changes.clone(), p.base_snapshot.clone());
+    let stale = stale_fields(p, current);
+    for f in stale {
+        if p.changes.contains_key(&f) && !req.contains_key(&f) {
+            continue;
+        }
+        p.base_snapshot.copy_field(current, f);
+        if let Some(c) = p.changes.get_mut(&f) {
+            c.base = current.get(f);
         }
     }
     for (f, value) in req {
@@ -163,28 +200,39 @@ pub fn merge(p: &mut Proposal, current: &ProposableFields, req: BTreeMap<Proposa
         }
     }
     p.changes.retain(|_, c| c.value != c.base);
-    p.version += 1;
+    if (&p.changes, &p.base_snapshot) != (&before.0, &before.1) {
+        p.version += 1;
+    }
 }
 
-/// The proposal's values as a patch. A value that no longer deserializes into its
-/// field's type is skipped; values are produced by `requested_changes`, so this
-/// only happens with corrupted data.
-pub fn to_patch(p: &Proposal) -> TaskPatch {
-    fn val<T: serde::de::DeserializeOwned>(p: &Proposal, f: ProposalField) -> Option<T> {
+/// The proposal's values as a patch. Fails closed: a value that no longer
+/// deserializes into its field's type (corrupted data) is an error, never
+/// silently skipped.
+pub fn to_patch(p: &Proposal) -> Result<TaskPatch> {
+    fn val<T: serde::de::DeserializeOwned>(p: &Proposal, f: ProposalField) -> Result<Option<T>> {
         p.changes
             .get(&f)
-            .and_then(|c| serde_json::from_value(c.value.clone()).ok())
+            .map(|c| {
+                serde_json::from_value(c.value.clone()).map_err(|e| {
+                    Error::Invalid(format!(
+                        "proposal #{} has an invalid value for {}: {e}",
+                        p.id,
+                        f.name()
+                    ))
+                })
+            })
+            .transpose()
     }
-    TaskPatch {
-        title: val(p, ProposalField::Title),
-        notes: val(p, ProposalField::Notes),
-        due_at: val(p, ProposalField::DueAt),
-        remind_at: val(p, ProposalField::RemindAt),
-        project: val(p, ProposalField::Project),
-        tags: val(p, ProposalField::Tags),
-        status: val(p, ProposalField::Status),
+    Ok(TaskPatch {
+        title: val(p, ProposalField::Title)?,
+        notes: val(p, ProposalField::Notes)?,
+        due_at: val(p, ProposalField::DueAt)?,
+        remind_at: val(p, ProposalField::RemindAt)?,
+        project: val(p, ProposalField::Project)?,
+        tags: val(p, ProposalField::Tags)?,
+        status: val(p, ProposalField::Status)?,
         ..Default::default()
-    }
+    })
 }
 
 /// True when both proposals propose the same values per field (bases ignored).

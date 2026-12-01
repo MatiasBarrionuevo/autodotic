@@ -1039,7 +1039,7 @@ async fn update_human_only_returns_pending_text() {
     assert_eq!(texts.len(), 2);
     assert!(texts[0].starts_with(PENDING), "{}", texts[0]);
     assert!(
-        texts[0].ends_with("now contains: title, notes."),
+        texts[0].ends_with("now contains: title \u{2192} \"new\", notes (edited)."),
         "{}",
         texts[0]
     );
@@ -1051,6 +1051,46 @@ async fn update_human_only_returns_pending_text() {
 }
 
 #[tokio::test]
+async fn pending_text_lists_proposed_values() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let id = env
+        .svc
+        .create_task(
+            &Actor::Human,
+            service::NewTask {
+                title: "t".into(),
+                notes: String::new(),
+                due_at: Some(Utc.with_ymd_and_hms(2026, 12, 1, 10, 0, 0).unwrap()),
+                remind_at: None,
+                project: None,
+                tags: vec![],
+                source: None,
+                agent_policy: Some(AgentPolicy::HumanOnly),
+            },
+        )
+        .unwrap()
+        .id;
+    let (err, texts) = c
+        .call_all(
+            "update_task",
+            json!({"task_id": id, "due_at": null, "remind_at": "2026-12-02T08:30:00Z",
+                   "project": "web", "tags": ["a", "b"]}),
+        )
+        .await;
+    assert!(!err, "{texts:?}");
+    assert!(texts[0].starts_with(PENDING), "{}", texts[0]);
+    assert!(
+        texts[0].ends_with(
+            "now contains: due_at \u{2192} none, remind_at \u{2192} 2026-12-02T08:30:00Z, \
+             project \u{2192} \"web\", tags \u{2192} [\"a\",\"b\"]."
+        ),
+        "{}",
+        texts[0]
+    );
+}
+
+#[tokio::test]
 async fn complete_human_only_returns_pending_text() {
     let env = start().await;
     let mut c = connected(&env).await;
@@ -1059,7 +1099,11 @@ async fn complete_human_only_returns_pending_text() {
     assert!(!err, "{texts:?}");
     assert_eq!(texts.len(), 2);
     assert!(texts[0].starts_with(PENDING), "{}", texts[0]);
-    assert!(texts[0].ends_with("now contains: status."), "{}", texts[0]);
+    assert!(
+        texts[0].ends_with("now contains: status \u{2192} done."),
+        "{}",
+        texts[0]
+    );
     let t = env.svc.get_task(&Actor::Human, id).unwrap().task;
     assert_eq!(t.status, Status::Open);
 }

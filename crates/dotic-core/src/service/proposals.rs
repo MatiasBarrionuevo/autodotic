@@ -123,6 +123,24 @@ pub(crate) fn close_open_proposals(
     Ok(())
 }
 
+/// After a reminder fired (remind_at cleared by the system, not the human),
+/// moves the `remind_at` snapshot of open proposals that don't propose a
+/// reminder along, so the firing alone doesn't make them stale. Proposals that
+/// hold `remind_at` stay stale: the reminder they edit is gone. No version
+/// bump: the proposed values are unchanged.
+pub(crate) fn follow_fired_reminder(tx: &Transaction, before: &Task, after: &Task) -> Result<()> {
+    for mut p in pdb::list_open_for_task(tx, after.id)? {
+        if p.changes.contains_key(&ProposalField::RemindAt)
+            || p.base_snapshot.remind_at != before.remind_at
+        {
+            continue;
+        }
+        p.base_snapshot.remind_at = after.remind_at;
+        pdb::update_proposal(tx, &p)?;
+    }
+    Ok(())
+}
+
 /// For calls that don't target one task (and so can't go through `authorize`).
 fn require_human(actor: &Actor) -> Result<()> {
     match actor {
@@ -144,10 +162,7 @@ fn ensure_open(p: &Proposal) -> Result<()> {
 fn field_names(fields: &[ProposalField]) -> String {
     fields
         .iter()
-        .map(|f| match serde_json::to_value(f) {
-            Ok(serde_json::Value::String(s)) => s,
-            _ => format!("{f:?}"),
-        })
+        .map(|f| f.name())
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -167,6 +182,11 @@ fn propose(
     if let Some(mut p) = pdb::get_open(tx, task.id, agent)? {
         let before = p.clone();
         merge(&mut p, &current, req);
+        if p.version == before.version {
+            // Nothing changed (e.g. an identical retry): keep the version the
+            // human may be looking at, and log nothing.
+            return Ok(EditOutcome::Proposed(ProposalView::new(p, task)));
+        }
         p.updated_at = now;
         let action = if p.changes.is_empty() {
             p.state = ProposalState::Withdrawn;
@@ -324,7 +344,7 @@ impl Service {
                     field_names(&stale)
                 )));
             }
-            let t = update_in_tx(tx, &Actor::Human, task.id, to_patch(&p), now)?;
+            let t = update_in_tx(tx, &Actor::Human, task.id, to_patch(&p)?, now)?;
             close(
                 tx,
                 &Actor::Human,

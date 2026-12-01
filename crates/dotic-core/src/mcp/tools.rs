@@ -5,7 +5,7 @@
 
 use crate::checks::{ApprovalState, Check, CheckDef, StopReason};
 pub use crate::error::error_text;
-use crate::proposals::{Proposal, ProposalState};
+use crate::proposals::{Proposal, ProposalField, ProposalState};
 use crate::service::{EditOutcome, NewTask, ProposalView, Service, TaskDetail, TaskPatch};
 use crate::{
     ActivityEntry, Actor, AgentPolicy, Comment, Error, HandoffState, SourceContext, Status, Task,
@@ -346,6 +346,23 @@ impl AgentTaskView {
     }
 }
 
+/// One field of a proposal for the status line: `status → done`,
+/// `title → "Fix login"`, `due_at → 2026-12-01T10:00:00Z`, `project → none`,
+/// `notes (edited)`.
+fn proposed_value_text(f: ProposalField, v: &serde_json::Value) -> String {
+    use serde_json::Value;
+    let shown = match (f, v) {
+        (ProposalField::Notes, _) => return "notes (edited)".into(),
+        (_, Value::Null) => "none".into(),
+        (
+            ProposalField::Status | ProposalField::DueAt | ProposalField::RemindAt,
+            Value::String(s),
+        ) => s.clone(),
+        _ => v.to_string(),
+    };
+    format!("{} \u{2192} {shown}", f.name())
+}
+
 /// Result texts for an edit: the task JSON when applied, otherwise a
 /// plain-language status line (never "done") followed by the proposal JSON.
 fn outcome_texts(outcome: EditOutcome) -> crate::Result<Vec<String>> {
@@ -361,9 +378,8 @@ fn outcome_texts(outcome: EditOutcome) -> crate::Result<Vec<String>> {
             } else {
                 let fields: Vec<String> = p
                     .changes
-                    .keys()
-                    .filter_map(|f| serde_json::to_value(f).ok())
-                    .filter_map(|v| v.as_str().map(String::from))
+                    .iter()
+                    .map(|(f, c)| proposed_value_text(*f, &c.value))
                     .collect();
                 format!(
                     "Pending human approval \u{2014} NOT applied yet. Proposal #{} now contains: {}.",

@@ -117,7 +117,15 @@ fn merge_rebases_stale_snapshot() {
     t.notes = "human edited notes".into();
     t.title = "renamed by human".into();
     let now = ProposableFields::of(&t);
-    merge(&mut p, &now, req(&[(ProposalField::Tags, json!(["a"]))]));
+    // The call holds notes: notes rebases; title (not held) refreshes.
+    merge(
+        &mut p,
+        &now,
+        req(&[
+            (ProposalField::Notes, json!("newer notes")),
+            (ProposalField::Tags, json!(["a"])),
+        ]),
+    );
     assert!(stale_fields(&p, &now).is_empty());
     assert_eq!(p.base_snapshot, now);
     assert_eq!(
@@ -125,6 +133,91 @@ fn merge_rebases_stale_snapshot() {
         json!("human edited notes")
     );
     assert_eq!(p.changes[&ProposalField::Tags].base, json!([]));
+}
+
+#[test]
+fn merge_refreshes_unheld_fields_but_held_stale_absent_stays() {
+    let cur = ProposableFields::of(&task());
+    let mut p = proposal(&cur);
+    merge(
+        &mut p,
+        &cur,
+        req(&[(ProposalField::Notes, json!("new notes"))]),
+    );
+    let mut t = task();
+    t.notes = "human edited notes".into();
+    t.title = "renamed by human".into();
+    let now = ProposableFields::of(&t);
+    merge(&mut p, &now, req(&[(ProposalField::Tags, json!(["a"]))]));
+    assert_eq!(stale_fields(&p, &now), vec![ProposalField::Notes]);
+    assert_eq!(p.base_snapshot.title, "renamed by human");
+    assert_eq!(p.base_snapshot.notes, "old notes");
+    assert_eq!(p.changes[&ProposalField::Notes].base, json!("old notes"));
+    assert_eq!(p.changes[&ProposalField::Tags].base, json!([]));
+}
+
+#[test]
+fn stale_held_field_absent_from_call_stays_stale() {
+    let mut t = task();
+    t.notes = "A".into();
+    let cur = ProposableFields::of(&t);
+    let mut p = proposal(&cur);
+    merge(
+        &mut p,
+        &cur,
+        req(&[(ProposalField::Notes, json!("A+result"))]),
+    );
+    t.notes = "A+mine".into();
+    let now = ProposableFields::of(&t);
+    assert_eq!(stale_fields(&p, &now), vec![ProposalField::Notes]);
+    merge(
+        &mut p,
+        &now,
+        req(&[(ProposalField::Title, json!("renamed"))]),
+    );
+    assert_eq!(stale_fields(&p, &now), vec![ProposalField::Notes]);
+    assert_eq!(p.changes[&ProposalField::Notes].base, json!("A"));
+    assert_eq!(p.changes[&ProposalField::Notes].value, json!("A+result"));
+    assert_eq!(p.changes[&ProposalField::Title].base, json!("write docs"));
+}
+
+#[test]
+fn noop_merge_keeps_version() {
+    let cur = ProposableFields::of(&task());
+    let mut p = proposal(&cur);
+    merge(&mut p, &cur, req(&[(ProposalField::Status, json!("done"))]));
+    assert_eq!(p.version, 2);
+    merge(&mut p, &cur, req(&[(ProposalField::Status, json!("done"))]));
+    assert_eq!(p.version, 2, "identical retry must not bump the version");
+    merge(&mut p, &cur, req(&[]));
+    assert_eq!(p.version, 2);
+    // A stale proposal whose only stale field is held and absent: no-op too.
+    let mut t = task();
+    t.status = Status::InProgress;
+    let now = ProposableFields::of(&t);
+    merge(&mut p, &now, req(&[]));
+    assert_eq!(p.version, 2);
+    // A real change still bumps.
+    merge(&mut p, &cur, req(&[(ProposalField::Title, json!("x"))]));
+    assert_eq!(p.version, 3);
+}
+
+#[test]
+fn to_patch_fails_closed_on_bad_value() {
+    let cur = ProposableFields::of(&task());
+    let mut p = proposal(&cur);
+    merge(&mut p, &cur, req(&[(ProposalField::Title, json!("t"))]));
+    p.changes.insert(
+        ProposalField::DueAt,
+        FieldChange {
+            base: json!(null),
+            value: json!("not a date"),
+        },
+    );
+    match to_patch(&p) {
+        Err(Error::Invalid(m)) => assert!(m.contains("due_at"), "{m}"),
+        other => panic!("expected Invalid, got {other:?}"),
+    }
 }
 
 #[test]
@@ -151,7 +244,7 @@ fn to_patch_roundtrip() {
     p.base_snapshot = cur2.clone();
     merge(&mut p, &cur2, r.clone());
     assert_eq!(p.changes.len(), 7);
-    let patch = to_patch(&p);
+    let patch = to_patch(&p).unwrap();
     assert_eq!(patch.due_at, Some(Some(due)));
     assert_eq!(patch.remind_at, Some(None));
     assert_eq!(patch.status, Some(Status::InProgress));
