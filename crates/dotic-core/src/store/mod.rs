@@ -1,5 +1,6 @@
 pub mod checks;
 pub mod launchers;
+pub mod proposals;
 pub mod tasks;
 pub mod tokens;
 
@@ -17,6 +18,7 @@ fn migrations() -> Migrations<'static> {
         M::up(include_str!("../../migrations/003_checks.sql")),
         M::up(include_str!("../../migrations/004_notified.sql")),
         M::up(include_str!("../../migrations/005_handoff.sql")),
+        M::up(include_str!("../../migrations/006_edit_proposals.sql")),
     ])
 }
 
