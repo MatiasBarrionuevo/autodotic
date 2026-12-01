@@ -7,6 +7,7 @@ import ConfirmButton from "../components/ConfirmButton";
 import CheckRuns from "../components/CheckRuns";
 import HandoffPanel from "../components/HandoffPanel";
 import OriginBadge from "../components/OriginBadge";
+import ProposalCard from "../components/ProposalCard";
 import PolicyBadge from "../components/PolicyBadge";
 import { formatDateTime, fromLocalInput, toLocalInput } from "../dates";
 import type { LauncherDto, Task, TaskDetailDto, TaskPatch } from "../types";
@@ -114,9 +115,31 @@ export default function TaskDetail({ taskId, version, onDeleted }: Props) {
   if (!detail) return <section aria-label="Task detail" className="detail" />;
 
   const { task, comments, activity, check } = detail;
+  const proposals = detail.proposals ?? [];
+  const byAgent = new Map<string, number>();
+  for (const p of proposals) byAgent.set(p.agent, (byAgent.get(p.agent) ?? 0) + Object.keys(p.changes).length);
   return (
     <section aria-label="Task detail" className="detail">
       {error && <p className="error">{error}</p>}
+      {proposals.length > 0 && (
+        <div className="proposal-banner">
+          {[...byAgent.entries()].map(([agent, n]) => (
+            <p key={agent} className="hint">
+              <strong>{agent}</strong> proposes {n} {n === 1 ? "change" : "changes"}
+            </p>
+          ))}
+          {proposals.map((p) => (
+            <ProposalCard
+              key={p.id}
+              task={task}
+              proposal={p}
+              hasCheck={check !== null}
+              onApprove={(id, v) => void checkAction(() => api.approveProposal(id, v))}
+              onReject={(id) => void checkAction(() => api.rejectProposal(id))}
+            />
+          ))}
+        </div>
+      )}
       {/* key remounts the fields when the stored value changes underneath */}
       <TextField key={`title-${task.updated_at}`} label="Title" value={task.title}
         onCommit={(v) => v.trim() && v !== task.title && save({ title: v.trim() })} />

@@ -55,3 +55,11 @@ mark.hidden-char { background: #ffd60a; color: #000; border-radius: 3px; padding
 .date-field { display: flex; gap: 0.4rem; align-items: flex-end; flex-wrap: wrap; }
 /* Inline "are you sure?" (window.confirm doesn't work in the macOS webview). */
 .confirm-inline { display: inline-flex; gap: 0.4rem; align-items: center; flex-wrap: wrap; }
+
+.proposal-fields { margin: .25rem 0; }
+.proposal-field { display: flex; gap: .5rem; }
+.proposal-field dt { min-width: 4.5rem; font-weight: 600; }
+.proposal-field dd { margin: 0; }
+.diff { margin: 0; white-space: pre-wrap; font-family: inherit; }
+.diff-add { color: #2e7d32; }
+.diff-del { color: #c62828; }

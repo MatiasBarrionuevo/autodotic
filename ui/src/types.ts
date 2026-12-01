@@ -118,8 +118,44 @@ export interface CheckDto {
   current_hash: string;
 }
 
+export type ProposalField =
+  | "title" | "notes" | "due_at" | "remind_at" | "project" | "tags" | "status";
+
+export interface ProposalChange {
+  base: unknown;
+  value: unknown;
+}
+
+export interface ProposalDto {
+  id: number;
+  task_id: number;
+  agent: string;
+  changes: Partial<Record<ProposalField, ProposalChange>>;
+  base_snapshot: Record<string, unknown>;
+  version: number;
+  state: "open" | "approved" | "rejected" | "withdrawn";
+  reason: string | null;
+  created_at: string;
+  updated_at: string;
+  decided_at: string | null;
+  notified: boolean;
+  stale_fields: string[];
+}
+
+export interface PendingProposalDto {
+  task: Task;
+  proposal: ProposalDto;
+  has_check: boolean;
+}
+
+export interface ApproveAllResult {
+  approved: number[];
+  skipped: { id: number; reason: string }[];
+}
+
 export interface TaskDetailDto {
   task: Task;
+  proposals?: ProposalDto[];
   comments: Comment[];
   activity: ActivityEntry[];
   check: CheckDto | null;

@@ -14,6 +14,8 @@ import type {
   Settings,
   TokenDto,
   PendingCheckDto,
+  PendingProposalDto,
+  ApproveAllResult,
   Task,
   TaskDetailDto,
   TaskFilter,
@@ -38,6 +40,13 @@ export const deleteTask = (id: number) => invoke<void>("delete_task", { id });
 export const addComment = (id: number, text: string) =>
   invoke<Comment>("add_comment", { id, text });
 export const listPendingChecks = () => invoke<PendingCheckDto[]>("list_pending_checks");
+
+export const listOpenProposals = () => invoke<PendingProposalDto[]>("list_open_proposals");
+export const approveProposal = (id: number, version: number) =>
+  invoke<Task>("approve_proposal", { id, version });
+export const rejectProposal = (id: number) => invoke<void>("reject_proposal", { id });
+export const approveAllProposals = (items: [number, number][]) =>
+  invoke<ApproveAllResult>("approve_all_proposals", { items });
 
 export const setCheck = (taskId: number, def: CheckDef) =>
   invoke<CheckDto>("set_check", { taskId, def });

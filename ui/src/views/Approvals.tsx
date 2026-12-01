@@ -3,7 +3,8 @@ import * as api from "../api";
 import { actorName } from "../components/ActivityList";
 import CheckEditor from "../components/CheckEditor";
 import CheckDetails, { handoffResolved } from "../components/CheckDetails";
-import type { LauncherDto, PendingCheckDto } from "../types";
+import ProposalCard from "../components/ProposalCard";
+import type { LauncherDto, PendingCheckDto, PendingProposalDto } from "../types";
 
 interface Props {
   /** Bumped by the parent when data changed elsewhere. */
@@ -15,14 +16,17 @@ interface Props {
 
 export default function Approvals({ version, onOpenTask, onChanged }: Props) {
   const [items, setItems] = useState<PendingCheckDto[] | null>(null);
+  const [proposals, setProposals] = useState<PendingProposalDto[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [editing, setEditing] = useState<number | null>(null);
   const [launchers, setLaunchers] = useState<LauncherDto[] | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const [pending, ls] = await Promise.all([
+      const [pending, props, ls] = await Promise.all([
         api.listPendingChecks(),
+        api.listOpenProposals(),
         api.listLaunchers().catch((e) => {
           setError(String(e));
           return null;
@@ -30,6 +34,7 @@ export default function Approvals({ version, onOpenTask, onChanged }: Props) {
       ]);
       setLaunchers(ls);
       setItems(pending);
+      setProposals(props);
     } catch (e) {
       setError(String(e));
     }
@@ -50,11 +55,69 @@ export default function Approvals({ version, onOpenTask, onChanged }: Props) {
     }
   }
 
+  async function approveAll(group: PendingProposalDto[]) {
+    const items: [number, number][] = group
+      .filter((p) => p.proposal.stale_fields.length === 0)
+      .map((p) => [p.proposal.id, p.proposal.version]);
+    try {
+      const r = await api.approveAllProposals(items);
+      setError(null);
+      const titles = new Map(group.map((p) => [p.proposal.id, p.task.title]));
+      setNotice(
+        r.skipped.length
+          ? r.skipped
+              .map((s) => `Skipped "${titles.get(s.id) ?? `#${s.id}`}": ${s.reason}`)
+              .join("; ")
+          : null,
+      );
+      await load();
+      onChanged();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  const byAgent = new Map<string, PendingProposalDto[]>();
+  for (const p of proposals) {
+    byAgent.set(p.proposal.agent, [...(byAgent.get(p.proposal.agent) ?? []), p]);
+  }
+  const empty = items && items.length === 0 && proposals.length === 0;
+
   return (
     <main className="approvals-view">
       <h2>Approvals</h2>
       {error && <p className="error">{error}</p>}
-      {items && items.length === 0 && <p className="muted">Nothing waiting for approval.</p>}
+      {notice && <p className="hint" role="status">{notice}</p>}
+      {empty && <p className="muted">Nothing waiting for approval.</p>}
+      {proposals.length > 0 && (
+        <section aria-label="Proposed edits">
+          <h3>Proposed edits</h3>
+          {[...byAgent.entries()].map(([agent, group]) => {
+            const n = group.filter((p) => p.proposal.stale_fields.length === 0).length;
+            return (
+              <div key={agent} role="group" aria-label={`Proposals from ${agent}`}>
+                <h4>
+                  {agent}{" "}
+                  <button disabled={n === 0} onClick={() => void approveAll(group)}>
+                    Approve all ({n})
+                  </button>
+                </h4>
+                {group.map(({ task, proposal, has_check }) => (
+                  <ProposalCard
+                    key={proposal.id}
+                    task={task}
+                    proposal={proposal}
+                    hasCheck={has_check}
+                    onOpenTask={onOpenTask}
+                    onApprove={(id, v) => void act(() => api.approveProposal(id, v))}
+                    onReject={(id) => void act(() => api.rejectProposal(id))}
+                  />
+                ))}
+              </div>
+            );
+          })}
+        </section>
+      )}
       {items?.map(({ task, check }) => (
         <article key={check.id} className="approval-card">
           <h3>

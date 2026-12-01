@@ -14,7 +14,7 @@ export default function App() {
   const [view, setView] = useState<View>("tasks");
   const [tab, setTab] = useState<Tab>("Inbox");
   const [tasks, setTasks] = useState<TaskListItem[]>([]);
-  const [pending, setPending] = useState<Task[]>([]);
+  const [pendingCount, setPendingCount] = useState(0);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [version, setVersion] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -22,9 +22,16 @@ export default function App() {
 
   const refresh = useCallback(async () => {
     try {
-      const [all, checks] = await Promise.all([api.listTasks(), api.listPendingChecks()]);
+      const [all, checks, proposals] = await Promise.all([
+        api.listTasks(),
+        api.listPendingChecks(),
+        api.listOpenProposals(),
+      ]);
       setTasks(all);
-      setPending(checks.map((c) => c.task));
+      // One task with a pending check and proposals counts once.
+      setPendingCount(
+        new Set([...checks.map((c) => c.task.id), ...proposals.map((p) => p.task.id)]).size,
+      );
       setVersion((v) => v + 1);
       setError(null);
     } catch (e) {
@@ -65,9 +72,9 @@ export default function App() {
         <h1>AuTo-DoTic</h1>
         <nav>
           <button onClick={() => setView("tasks")}>Tasks</button>
-          {pending.length > 0 && (
+          {pendingCount > 0 && (
             <button className="approve-badge" onClick={() => setView("approvals")}>
-              ⚠ {pending.length} to approve
+              ⚠ {pendingCount} to approve
             </button>
           )}
           <button onClick={() => setView("settings")}>Settings</button>

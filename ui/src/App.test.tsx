@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "./api";
 import App from "./App";
 import TaskDetail from "./views/TaskDetail";
-import { mkCheck } from "./fixtures";
+import { mkCheck, mkProposal } from "./fixtures";
 import type { CheckDto, Task, TaskDetailDto, TaskListItem } from "./types";
 
 vi.mock("./api", () => ({
@@ -20,6 +20,7 @@ vi.mock("./api", () => ({
   rejectCheck: vi.fn(),
   addComment: vi.fn(),
   listPendingChecks: vi.fn(),
+  listOpenProposals: vi.fn(),
   getSettings: vi.fn(),
   listLaunchers: vi.fn(),
   listLaunchRuns: vi.fn(),
@@ -73,6 +74,7 @@ beforeEach(() => {
   listeners.dataChanged = undefined;
   mocked.listTasks.mockResolvedValue([]);
   mocked.listPendingChecks.mockResolvedValue([]);
+  mocked.listOpenProposals.mockResolvedValue([]);
   mocked.getTask.mockImplementation(async (id) =>
     detail(task({ id, title: `task ${id}` })),
   );
@@ -499,5 +501,34 @@ describe("TaskDetail check approval", () => {
     const calls = mocked.getCheckRuns.mock.calls.length;
     await user.click(screen.getByRole("button", { name: "Refresh runs" }));
     await waitFor(() => expect(mocked.getCheckRuns.mock.calls.length).toBe(calls + 1));
+  });
+});
+
+describe("approvals badge", () => {
+  it("badge_counts_distinct_tasks", async () => {
+    const t1 = task({ id: 1, title: "a" });
+    const t2 = task({ id: 2, title: "b" });
+    mocked.listPendingChecks.mockResolvedValue([{ task: t1, check: mkCheck({ task_id: 1 }) }]);
+    mocked.listOpenProposals.mockResolvedValue([
+      { task: t1, has_check: true, proposal: mkProposal({ id: 1, task_id: 1 }) },
+      { task: t1, has_check: true, proposal: mkProposal({ id: 2, task_id: 1, agent: "codex" }) },
+      { task: t2, has_check: false, proposal: mkProposal({ id: 3, task_id: 2 }) },
+    ]);
+    render(<App />);
+    expect(await screen.findByText("⚠ 2 to approve")).toBeInTheDocument();
+  });
+
+  it("task_detail_shows_proposal_banner", async () => {
+    const t = task({ id: 5, title: "Human task" });
+    mocked.listTasks.mockResolvedValue([t]);
+    mocked.getTask.mockResolvedValue({
+      ...detail(t),
+      proposals: [mkProposal({ task_id: 5, changes: {
+        title: { base: "Human task", value: "New" }, status: { base: "open", value: "done" } } })],
+    });
+    render(<App />);
+    await userEvent.setup().click(await screen.findByText("Human task"));
+    expect(await screen.findByText(/proposes 2 changes/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument();
   });
 });

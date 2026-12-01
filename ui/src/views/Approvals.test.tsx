@@ -2,11 +2,15 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../api";
-import { mkCheck, mkLauncher, mkTask } from "../fixtures";
+import { mkCheck, mkLauncher, mkProposal, mkTask } from "../fixtures";
 import Approvals from "./Approvals";
 
 vi.mock("../api", () => ({
   listPendingChecks: vi.fn(),
+  listOpenProposals: vi.fn(),
+  approveProposal: vi.fn(),
+  rejectProposal: vi.fn(),
+  approveAllProposals: vi.fn(),
   approveCheck: vi.fn(),
   rejectCheck: vi.fn(),
   setCheck: vi.fn(),
@@ -21,6 +25,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   mocked.listLaunchers.mockResolvedValue([]);
   mocked.listPendingChecks.mockResolvedValue([{ task: t, check }]);
+  mocked.listOpenProposals.mockResolvedValue([]);
 });
 
 describe("Approvals", () => {
@@ -140,5 +145,47 @@ describe("Approvals", () => {
     mocked.listLaunchers.mockRejectedValue("db locked");
     render(<Approvals version={0} onOpenTask={() => {}} onChanged={() => {}} />);
     expect(await screen.findByRole("button", { name: "Approve" })).toBeEnabled();
+  });
+
+  it("groups_by_agent_and_approve_all_sends_non_stale", async () => {
+    const user = userEvent.setup();
+    const t2 = mkTask({ id: 2, title: "Update auth docs" });
+    const t3 = mkTask({ id: 3, title: "Stale one" });
+    const t4 = mkTask({ id: 4, title: "Other agent task" });
+    mocked.listPendingChecks.mockResolvedValue([]);
+    mocked.listOpenProposals.mockResolvedValue([
+      { task: t, has_check: false, proposal: mkProposal({ id: 10, task_id: 1, version: 2 }) },
+      { task: t2, has_check: false, proposal: mkProposal({ id: 11, task_id: 2, version: 5 }) },
+      { task: t3, has_check: false,
+        proposal: mkProposal({ id: 12, task_id: 3, stale_fields: ["notes"] }) },
+      { task: t4, has_check: false,
+        proposal: mkProposal({ id: 13, task_id: 4, agent: "codex" }) },
+    ]);
+    mocked.approveAllProposals.mockResolvedValue({
+      approved: [10],
+      skipped: [{ id: 11, reason: "changed since you looked" }],
+    });
+    render(<Approvals version={0} onOpenTask={() => {}} onChanged={() => {}} />);
+    const group = await screen.findByRole("group", { name: "Proposals from claude-code" });
+    expect(screen.getByRole("group", { name: "Proposals from codex" })).toBeInTheDocument();
+    await user.click(within(group).getByRole("button", { name: "Approve all (2)" }));
+    await waitFor(() =>
+      expect(mocked.approveAllProposals).toHaveBeenCalledWith([[10, 2], [11, 5]]),
+    );
+    expect(await screen.findByText(/changed since you looked/)).toBeInTheDocument();
+  });
+
+  it("proposal_reject_needs_confirmation", async () => {
+    const user = userEvent.setup();
+    mocked.listPendingChecks.mockResolvedValue([]);
+    mocked.listOpenProposals.mockResolvedValue([
+      { task: t, has_check: false, proposal: mkProposal({ id: 10 }) },
+    ]);
+    mocked.rejectProposal.mockResolvedValue(undefined);
+    render(<Approvals version={0} onOpenTask={() => {}} onChanged={() => {}} />);
+    await user.click(await screen.findByRole("button", { name: "Reject" }));
+    expect(mocked.rejectProposal).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Yes, reject" }));
+    await waitFor(() => expect(mocked.rejectProposal).toHaveBeenCalledWith(10));
   });
 });

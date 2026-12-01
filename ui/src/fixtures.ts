@@ -1,4 +1,4 @@
-import type { CheckDto, LauncherDto, Task } from "./types";
+import type { CheckDto, LauncherDto, ProposalDto, Task } from "./types";
 
 export const NOW_ISO = "2026-11-28T10:00:00.000Z";
 
@@ -58,6 +58,25 @@ export function mkLauncher(over: Partial<LauncherDto> = {}): LauncherDto {
     created_at: NOW_ISO,
     updated_at: NOW_ISO,
     used_by: [],
+    ...over,
+  };
+}
+
+export function mkProposal(over: Partial<ProposalDto> = {}): ProposalDto {
+  return {
+    id: 1,
+    task_id: 1,
+    agent: "claude-code",
+    changes: { status: { base: "open", value: "done" } },
+    base_snapshot: {},
+    version: 1,
+    state: "open",
+    reason: null,
+    created_at: NOW_ISO,
+    updated_at: NOW_ISO,
+    decided_at: null,
+    notified: false,
+    stale_fields: [],
     ...over,
   };
 }
