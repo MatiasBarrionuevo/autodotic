@@ -4,6 +4,7 @@
 //! from tool arguments.
 
 use crate::checks::{ApprovalState, Check, CheckDef, StopReason};
+pub use crate::error::error_text;
 use crate::service::{NewTask, Service, TaskDetail, TaskPatch};
 use crate::{
     ActivityEntry, Actor, AgentPolicy, Comment, Error, HandoffState, SourceContext, Status, Task,
@@ -325,16 +326,6 @@ impl AgentTaskView {
                 .collect(),
             check: d.check.map(|c| AgentCheckView::new(c, names)),
         }
-    }
-}
-
-/// The text agents see for a failed call; database details are not leaked.
-pub fn error_text(e: &Error) -> String {
-    match e {
-        Error::Forbidden(m) => format!("Not allowed: {m}"),
-        Error::NotFound => "Not found".into(),
-        Error::Invalid(m) => format!("Invalid: {m}"),
-        Error::Db(_) | Error::Io(_) => "Internal error".into(),
     }
 }
 

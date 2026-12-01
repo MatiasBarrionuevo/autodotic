@@ -264,17 +264,13 @@ fn approve_applies_as_human_with_side_effects() {
         .set_handoff(H, id, t0() + Duration::hours(3), None)
         .unwrap();
     // A stray claim on a human-only task (not reachable through the service).
-    env.store
-        .tx(|tx| {
-            let mut t = db::get_task(tx, id)?.unwrap();
-            t.claim = Some(Claim {
-                agent: "other".into(),
-                claimed_at: t0(),
-                lease_expires_at: t0() + Duration::hours(2),
-            });
-            db::update_task(tx, &t)
+    set_directly(&env, id, |t| {
+        t.claim = Some(Claim {
+            agent: "other".into(),
+            claimed_at: t0(),
+            lease_expires_at: t0() + Duration::hours(2),
         })
-        .unwrap();
+    });
     let a = agent("cc");
     proposed(env.svc.edit_task(&a, id, notes("done it")));
     let v = proposed(env.svc.complete_or_propose(&a, id));
@@ -330,6 +326,75 @@ fn agents_cannot_approve_reject_or_list() {
         assert!(matches!(r, Err(Error::Forbidden(_))), "{r:?}");
     }
     assert_eq!(open_proposals(&env, id).len(), 1);
+}
+
+#[test]
+fn system_cannot_approve_reject_or_list() {
+    let env = setup();
+    let id = human_only_task(&env);
+    let v = proposed(env.svc.edit_task(&agent("cc"), id, notes("n")));
+    let s = &Actor::System;
+    for r in [
+        env.svc.approve_proposal(s, v.proposal.id, 1).map(|_| ()),
+        env.svc.reject_proposal(s, v.proposal.id).map(|_| ()),
+        env.svc.approve_all(s, &[(v.proposal.id, 1)]).map(|_| ()),
+        env.svc.list_open_proposals(s).map(|_| ()),
+    ] {
+        assert!(matches!(r, Err(Error::Forbidden(_))), "{r:?}");
+    }
+    assert_eq!(open_proposals(&env, id).len(), 1);
+    assert_eq!(env.svc.get_task(H, id).unwrap().task.notes, "");
+}
+
+#[test]
+fn approve_all_reports_other_errors_with_error_text() {
+    let env = setup();
+    let id = human_only_task(&env);
+    let p = proposed(env.svc.edit_task(&agent("cc"), id, notes("n"))).proposal;
+    env.svc.reject_proposal(H, p.id).unwrap();
+    let r = env
+        .svc
+        .approve_all(H, &[(p.id, p.version), (9999, 1)])
+        .unwrap();
+    assert!(r.approved.is_empty());
+    assert_eq!(
+        r.skipped,
+        [
+            (p.id, format!("Invalid: proposal #{} is not open", p.id)),
+            (9999, "Not found".to_string()),
+        ]
+    );
+}
+
+/// Bypasses the service (and so its close hooks), e.g. to leave a proposal
+/// open on a task that left the proposal scope.
+fn set_directly(env: &Env, id: i64, f: impl FnOnce(&mut Task)) {
+    env.store
+        .tx(|tx| {
+            let mut t = db::get_task(tx, id)?.unwrap();
+            f(&mut t);
+            db::update_task(tx, &t)
+        })
+        .unwrap();
+}
+
+#[test]
+fn approve_refused_when_task_left_proposal_scope() {
+    let env = setup();
+    let leave: [fn(&mut Task); 2] = [
+        |t| t.agent_policy = AgentPolicy::AgentOk,
+        |t| t.status = Status::Cancelled,
+    ];
+    for f in leave {
+        let id = human_only_task(&env);
+        let p = proposed(env.svc.edit_task(&agent("cc"), id, notes("n"))).proposal;
+        set_directly(&env, id, f);
+        is_invalid(
+            env.svc.approve_proposal(H, p.id, p.version),
+            "no longer human-only",
+        );
+        assert_eq!(env.svc.get_task(H, id).unwrap().task.notes, "");
+    }
 }
 
 #[test]
@@ -442,14 +507,8 @@ fn approve_all_skips_stale() {
     assert_eq!(
         r.skipped,
         [
-            (
-                py.id,
-                "Invalid: task changed since proposed: title".to_string()
-            ),
-            (
-                pz.id,
-                "Invalid: proposal changed since you looked".to_string()
-            ),
+            (py.id, "changed since you looked".to_string()),
+            (pz.id, "changed since you looked".to_string()),
         ]
     );
     assert_eq!(env.svc.get_task(H, x).unwrap().task.notes, "x");

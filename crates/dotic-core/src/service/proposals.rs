@@ -2,7 +2,7 @@
 //! queued for the human, who approves them (applied as the human) or rejects them.
 
 use super::{load, update_in_tx, Service, TaskPatch};
-use crate::mcp::tools::error_text;
+use crate::error::error_text;
 use crate::perms::{authorize, Action};
 use crate::proposals::{
     merge, requested_changes, same_values, stale_fields, to_patch, ProposableFields, Proposal,
@@ -121,6 +121,17 @@ pub(crate) fn close_open_proposals(
         )?;
     }
     Ok(())
+}
+
+/// For calls that don't target one task (and so can't go through `authorize`).
+fn require_human(actor: &Actor) -> Result<()> {
+    match actor {
+        Actor::Human => Ok(()),
+        Actor::Agent(_) => Err(Error::Forbidden("agents cannot approve proposals".into())),
+        Actor::System => Err(Error::Forbidden(
+            "the system actor cannot perform actions".into(),
+        )),
+    }
 }
 
 fn ensure_open(p: &Proposal) -> Result<()> {
@@ -277,18 +288,38 @@ impl Service {
     /// Human only: applies the proposal the human reviewed (at `version`) as
     /// the human, with the usual update side effects.
     pub fn approve_proposal(&self, actor: &Actor, id: i64, version: i64) -> Result<Task> {
+        self.approve_checked(actor, id, version)?
+            .map_err(Error::Invalid)
+    }
+
+    /// `approve_proposal`, with "changed since you looked" refusals (version
+    /// mismatch or stale) kept apart from other errors as `Ok(Err(message))`.
+    /// Nothing is written on a refusal.
+    fn approve_checked(
+        &self,
+        actor: &Actor,
+        id: i64,
+        version: i64,
+    ) -> Result<std::result::Result<Task, String>> {
         let now = self.clock.now();
         self.store.tx(|tx| {
             let p = load_proposal(tx, id)?;
             let task = load(tx, p.task_id)?;
             authorize(actor, Some(&task), &Action::ApproveProposal, now)?;
             ensure_open(&p)?;
+            // The close hooks should have closed it already; never apply on
+            // top of a task an agent may now edit directly.
+            if task.agent_policy != AgentPolicy::HumanOnly || task.status == Status::Cancelled {
+                return Err(Error::Invalid(
+                    "task is no longer human-only and open; this proposal can't be approved".into(),
+                ));
+            }
             if p.version != version {
-                return Err(Error::Invalid("proposal changed since you looked".into()));
+                return Ok(Err("proposal changed since you looked".into()));
             }
             let stale = stale_fields(&p, &ProposableFields::of(&task));
             if !stale.is_empty() {
-                return Err(Error::Invalid(format!(
+                return Ok(Err(format!(
                     "task changed since proposed: {}",
                     field_names(&stale)
                 )));
@@ -303,7 +334,7 @@ impl Service {
                 "proposal_approved",
                 now,
             )?;
-            Ok(t)
+            Ok(Ok(t))
         })
     }
 
@@ -330,13 +361,12 @@ impl Service {
     /// Human only: approves each `(id, version)` in its own transaction; the
     /// ones that fail are skipped with the reason.
     pub fn approve_all(&self, actor: &Actor, items: &[(i64, i64)]) -> Result<ApproveAllResult> {
-        if let Actor::Agent(_) = actor {
-            return Err(Error::Forbidden("agents cannot approve proposals".into()));
-        }
+        require_human(actor)?;
         let mut out = ApproveAllResult::default();
         for &(id, version) in items {
-            match self.approve_proposal(actor, id, version) {
-                Ok(_) => out.approved.push(id),
+            match self.approve_checked(actor, id, version) {
+                Ok(Ok(_)) => out.approved.push(id),
+                Ok(Err(_)) => out.skipped.push((id, "changed since you looked".into())),
                 Err(e) => out.skipped.push((id, error_text(&e))),
             }
         }
@@ -368,9 +398,7 @@ impl Service {
     /// Human only: every open proposal, oldest first, with its task and
     /// whether the task has a check.
     pub fn list_open_proposals(&self, actor: &Actor) -> Result<Vec<(Task, ProposalView, bool)>> {
-        if let Actor::Agent(_) = actor {
-            return Err(Error::Forbidden("agents cannot approve proposals".into()));
-        }
+        require_human(actor)?;
         self.store.tx(|tx| {
             let with_checks = cdb::task_ids_with_checks(tx)?;
             pdb::list_open(tx)?
