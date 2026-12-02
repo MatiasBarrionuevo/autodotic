@@ -671,26 +671,15 @@ pub async fn remove_workspace(
     id: i64,
     force: bool,
 ) -> CmdResult<()> {
-    let w = state
-        .service
-        .workspace_for_removal(&HUMAN, id)
-        .map_err(err)?;
-    let git = ShellGit::new();
-    let path = Path::new(&w.path);
-    if !force && path.exists() {
-        match workspace::unsaved_work(&git, path).await {
-            Ok(Some(reason)) => return Err(format!("unsaved: {reason}")),
-            Ok(None) => {}
-            Err(e) => return Err(format!("couldn't check for unsaved work: {e}")),
-        }
-    }
-    workspace::remove_worktree(&git, Path::new(&w.repo_path), path, force).await?;
-    // Re-checks "no launch running" inside its transaction.
-    state
-        .service
-        .remove_workspace_manually(&HUMAN, id)
-        .map_err(err)?;
+    // The scheduler holds the workspace's cleanup slot for the whole removal,
+    // so a launch that fires meanwhile waits instead of running in a deleted
+    // folder.
+    let result = state
+        .scheduler
+        .remove_workspace_manually(&HUMAN, id, force)
+        .await;
     publish_change(&app);
+    result?;
     Ok(())
 }
 

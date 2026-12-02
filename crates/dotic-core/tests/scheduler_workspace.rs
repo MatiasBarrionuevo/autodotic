@@ -710,3 +710,92 @@ async fn launch_waits_for_cleanup_removing_its_worktree() {
         .iter()
         .any(|(_, a)| a == "workspace_removed"));
 }
+
+#[tokio::test]
+async fn manual_remove_makes_a_racing_launch_wait_and_recreate() {
+    let gate = GatedGit::new(is_worktree_remove);
+    let env = setup_git(
+        "race-manual",
+        None,
+        FakeRunner::with_exit_codes(&[0, 0]),
+        gate.clone(),
+    );
+    let id = task(&env);
+    env.sched.launch(ticket(&env, id)).await;
+    let ws = env
+        .svc
+        .live_workspace(id, env.repo.to_str().unwrap())
+        .unwrap()
+        .unwrap();
+    let dir = wt(&env, id);
+    assert!(dir.exists());
+
+    // The (open) task's manual Remove pauses just before `git worktree remove`.
+    gate.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    let sched = env.sched.clone();
+    let remove = tokio::spawn(async move {
+        sched
+            .remove_workspace_manually(&Actor::Human, ws.id, false)
+            .await
+    });
+    gate.paused.notified().await;
+    // A second Remove is refused while the first holds the slot.
+    let e = env
+        .sched
+        .remove_workspace_manually(&Actor::Human, ws.id, false)
+        .await
+        .unwrap_err();
+    assert!(e.contains("being cleaned up"), "{e}");
+    // A hand-off fires meanwhile; its launch must wait for the removal.
+    let sched = env.sched.clone();
+    let t = ticket(&env, id);
+    let launch = tokio::spawn(async move { sched.launch(t).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(env.runner.calls(), 1, "the launch waits for the removal");
+
+    gate.resume.notify_one();
+    // The launch started meanwhile, so the service refuses to mark it removed.
+    let e = remove.await.unwrap().unwrap_err();
+    assert!(e.contains("a launch is still running"), "{e}");
+    launch.await.unwrap();
+
+    assert_eq!(env.runner.calls(), 2);
+    assert!(dir.exists(), "re-created for the new launch");
+    assert!(sh(&env.repo, &["worktree", "list"]).contains(dir.to_str().unwrap()));
+    assert_eq!(env.runner.dirs().last().unwrap(), &Some(dir.clone()));
+    let live = env
+        .svc
+        .live_workspace(id, env.repo.to_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(runs(&env, id)[0].workspace_id, Some(live.id));
+    assert!(!activity(&env, id)
+        .iter()
+        .any(|(_, a)| a == "workspace_removed"));
+}
+
+#[tokio::test]
+async fn manual_remove_without_race_removes_folder_and_row() {
+    let gate = GatedGit::new(is_worktree_remove);
+    let env = setup_git("manual-ok", None, FakeRunner::with_exit_codes(&[0]), gate);
+    let id = task(&env);
+    env.sched.launch(ticket(&env, id)).await;
+    let ws = env
+        .svc
+        .live_workspace(id, env.repo.to_str().unwrap())
+        .unwrap()
+        .unwrap();
+    env.sched
+        .remove_workspace_manually(&Actor::Human, ws.id, false)
+        .await
+        .unwrap();
+    assert!(!wt(&env, id).exists());
+    assert!(env
+        .svc
+        .live_workspace(id, env.repo.to_str().unwrap())
+        .unwrap()
+        .is_none());
+    assert!(activity(&env, id)
+        .iter()
+        .any(|(a, n)| *a == Actor::Human && n == "workspace_removed"));
+}

@@ -644,6 +644,48 @@ impl Scheduler {
             .map_err(|e| e.to_string())
     }
 
+    /// The user's manual Remove. Holds the workspace's `cleaning` slot for the
+    /// whole operation, so a launch that fires meanwhile waits in
+    /// `prepare_workspace` and then re-reads the row (re-creating the folder
+    /// if need be): the folder is never removed under a running agent.
+    pub async fn remove_workspace_manually(
+        &self,
+        actor: &Actor,
+        id: i64,
+        force: bool,
+    ) -> std::result::Result<(), String> {
+        let Some((git, _)) = &self.workspaces else {
+            return Err("workspaces are not configured".into());
+        };
+        if !self
+            .cleaning
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(id)
+        {
+            return Err("this workspace is being cleaned up; try again".into());
+        }
+        let _guard = RunningGuard(&self.cleaning, id);
+        let w = self
+            .service
+            .workspace_for_removal(actor, id)
+            .map_err(|e| e.to_string())?;
+        let git = git.as_ref();
+        let path = Path::new(&w.path);
+        if !force && path.exists() {
+            match workspace::unsaved_work(git, path).await {
+                Ok(Some(reason)) => return Err(format!("unsaved: {reason}")),
+                Ok(None) => {}
+                Err(e) => return Err(format!("couldn't check for unsaved work: {e}")),
+            }
+        }
+        workspace::remove_worktree(git, Path::new(&w.repo_path), path, force).await?;
+        // Re-checks "no launch running" inside its transaction.
+        self.service
+            .remove_workspace_manually(actor, id)
+            .map_err(|e| e.to_string())
+    }
+
     /// Waits until no cleanup is working on workspace `id`. False if the
     /// launch was cancelled meanwhile.
     async fn wait_for_cleanup(&self, id: i64, cancel: &CancellationToken) -> bool {
