@@ -88,7 +88,7 @@ A task has at most one armed hand-off. When one fires, any other on the task is
 disarmed.
 
 A **launcher** is the shell command that starts the agent. You write it and
-approve it in Settings; agents can see launchers but never create or edit them.
+approve it in the Projects tab; agents can see launchers but never create or edit them.
 Only `{id}` is replaced, with the task's number (plus the app-managed
 `{session_id}`, `{add_dirs}` and `{mcp_config}`). Task titles, notes and
 anything an agent wrote never reach the shell. Any other `{` or `}` is literal,
@@ -98,11 +98,17 @@ enable a launcher. Three starters are included, all disabled after upgrade, and
 they live under Projects → General:
 
 - `read-only`: `Read,Grep,Glob` plus the AuTo-DoTic tools.
-- `code`: also `Write`, `Edit`, `git` and `gh pr`, to push a branch and open a
-  draft PR.
+- `code`: `Read, Write, Edit, Grep, Glob, Bash(git:*), Bash(gh pr create:*),
+  Bash(gh pr view:*)` plus the AuTo-DoTic tools, to push a branch and open a
+  draft PR. `Bash(git:*)` allows any git subcommand (for example
+  `push --force`); edit the launcher if you want it narrower.
 - `code + tests`: like `code`, plus your test command. It contains the marker
   `<your test command>`; replace it (copy the launcher into a project and edit
   the copy) before it can be enabled.
+
+All three starters need a repo: a hand-off of a task whose project has no repo
+is refused ("#N has no project repo; launcher 'X' needs one"), so set up a
+project with a repo first (see below).
 
 Launches get the AuTo-DoTic MCP server from the app itself through
 `{mcp_config}`, with a per-run token, so nothing needs installing for launches.
@@ -112,14 +118,18 @@ sessions.
 ### Projects and worktrees
 
 The Projects tab holds a project per codebase: its repos (path and base branch,
-for example `main`) and its own launchers. Each hand-off for a repo-backed
-launcher runs in its own git worktree under `<app data dir>/worktrees`, so your
+for example `main`) and its own launchers. Each hand-off for a task in a
+project with a repo (whichever launcher, General ones included) runs in its own git worktree under `<app data dir>/worktrees`, so your
 checkout is never touched. An optional per-project setup command (for example
 `pnpm install --frozen-lockfile`) runs in the worktree before the agent starts.
-Launchers under General have no project and no worktree.
+A General launcher only runs outside a worktree when the task has no project
+repo; it then uses its own working directory, as before.
 
 On a task with an agent launch, the Agent work panel has Read (the transcript)
-and Continue in Terminal (resume the session there). When the task is marked
+and Continue in Terminal (resume the session there). Continue shows only while
+the task is open or in progress and its worktree exists; it is disabled while a
+launch is running and hidden once the task is done or cancelled (Read stays).
+When the task is marked
 done or cancelled the worktree is removed automatically on the next tick; it is
 kept, with a "Kept..." note, if it has unpushed commits or uncommitted changes.
 
@@ -200,11 +210,14 @@ End-to-end check with a real agent (not automated):
 6. Approve it: you get one notification within about 75 seconds and no repeat on
    the following runs.
 7. Ask the agent to change the command: the check goes back to Pending and runs stop.
-8. Review the launchers under Projects → General and tick "Enabled" on `code`
+8. Projects tab: create project "London" with your repo, base `main`, and setup
+   command `pnpm install --frozen-lockfile`. Then review the launchers under
+   General and tick "Enabled" on `code`
    first (step 9 needs `gh`); the first launcher you enable becomes the default.
    Then review and enable `read-only` too (step 11). Nothing needs installing
-   for launches.
-9. Create a task "List my open PRs and comment them here" (human-only), tick
+   for launches. Put the tasks in steps 9-11 in project London, since the
+   starters need a repo.
+9. Create a task in London, "List my open PRs and comment them here" (human-only), tick
    "launch agent", pick `code` and press "Make agent-ok". The agent runs,
    comments, completes the task, and you get a notification.
 10. Arm a time hand-off on another task 2 minutes out. It fires once, at that time.
@@ -224,15 +237,15 @@ End-to-end check with a real agent (not automated):
 15. Reject that card, then have the agent resend the identical proposal: it is
     refused with "add a comment instead". A different proposal opens a new card.
 
-16. Projects tab: create project "London" with your repo, base `main`, and setup
-    command `pnpm install --frozen-lockfile`.
-17. Copy `code + tests` into London, replace `<your test command>`, and enable it.
-18. Hand off a test task to it. A worktree appears under
+16. Copy `code + tests` into London, replace `<your test command>`, and enable it.
+17. Hand off a test task to it. A worktree appears under
     `<app data dir>/worktrees`, and your checkout's branch and status stay
     unchanged.
-19. In the task's Agent work panel, press Read to see the transcript, then
-    Continue in Terminal to resume the session.
-20. Mark the task done: Continue disappears and the worktree is removed on the
+18. In the task's Agent work panel, press Read to see the transcript, then (while
+    the task is still open and no launch is running) Continue in Terminal to
+    resume the session. The `code` prompt completes the task, so Continue may
+    already be gone; Read still works.
+19. Mark an open task done: Continue disappears and the worktree is removed on the
     next tick, or stays with "Kept..." if it has unpushed commits.
 
 ## Layout
