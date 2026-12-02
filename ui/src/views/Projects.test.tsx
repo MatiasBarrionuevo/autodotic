@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../api";
@@ -69,6 +69,46 @@ describe("Projects", () => {
     );
     await screen.findByText("Saved.");
     expect(onChanged).toHaveBeenCalled();
+  });
+
+  it("keeps the Saved. notice and shows the saved values after the reload", async () => {
+    const launcher = mkLauncher({ id: 5, name: "code (London)", project_id: 1 });
+    mocked.listLaunchers.mockResolvedValue([launcher]);
+    const saved = mkProject({
+      id: 1, name: "London", repo_path: "/Users/me/code/my-app", default_launcher_id: 5,
+      updated_at: "2026-12-02T10:00:00Z",
+    });
+    mocked.updateProject.mockImplementation(async () => {
+      mocked.listProjects.mockResolvedValue([saved]);
+      return saved;
+    });
+    render(<Projects version={0} onChanged={() => {}} />);
+    const select = await screen.findByLabelText("Default launcher");
+    await screen.findByRole("option", { name: "code (London)" });
+    await userEvent.selectOptions(select, "5");
+    await userEvent.click(screen.getByRole("button", { name: "Save project" }));
+    expect(await screen.findByText("Saved.")).toBeInTheDocument();
+    await waitFor(() => expect(mocked.listProjects).toHaveBeenCalledTimes(2));
+    expect(screen.getByText("Saved.")).toBeInTheDocument();
+    expect((screen.getByLabelText("Default launcher") as HTMLSelectElement).value).toBe("5");
+  });
+
+  it("a reload updates an untouched form but never clobbers unsaved edits", async () => {
+    const { rerender } = render(<Projects version={0} onChanged={() => {}} />);
+    await screen.findByDisplayValue("/Users/me/code/my-app");
+    mocked.listProjects.mockResolvedValue([
+      mkProject({ id: 1, name: "London", repo_path: "/elsewhere", updated_at: "2026-12-02T10:00:00Z" }),
+    ]);
+    rerender(<Projects version={1} onChanged={() => {}} />);
+    await screen.findByDisplayValue("/elsewhere");
+    await userEvent.type(screen.getByLabelText("Setup command"), "make");
+    mocked.listProjects.mockResolvedValue([
+      mkProject({ id: 1, name: "London", repo_path: "/third", updated_at: "2026-12-02T11:00:00Z" }),
+    ]);
+    rerender(<Projects version={2} onChanged={() => {}} />);
+    await waitFor(() => expect(mocked.listProjects).toHaveBeenCalledTimes(3));
+    expect(screen.getByLabelText("Setup command")).toHaveValue("make");
+    expect(screen.getByLabelText("Repo path")).toHaveValue("/elsewhere");
   });
 
   it("launcher_copy_to_project", async () => {

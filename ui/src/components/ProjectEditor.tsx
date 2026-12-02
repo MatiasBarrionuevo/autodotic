@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as api from "../api";
 import type { LauncherDto, Project, ProjectInput } from "../types";
 import ConfirmButton from "./ConfirmButton";
@@ -39,6 +39,28 @@ export default function ProjectEditor({ project, initialName = "", launchers = [
   const [def, setDef] = useState(project?.default_launcher_id != null ? String(project.default_launcher_id) : "");
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  // Unsaved edits: a reload of the project must never overwrite them.
+  const dirty = useRef(false);
+
+  // The editor stays mounted across reloads; an untouched form follows the
+  // project as stored (e.g. the canonical repo path after a save).
+  useEffect(() => {
+    if (!project || dirty.current) return;
+    setName(project.name);
+    setRepo(project.repo_path ?? "");
+    setBase(project.base_branch ?? "");
+    setDirs(project.extra_dirs.join("\n"));
+    setSetup(project.setup_command ?? "");
+    setTimeout_(String(project.setup_timeout_secs));
+    setDef(project.default_launcher_id != null ? String(project.default_launcher_id) : "");
+  }, [project]);
+
+  /** Wraps a field setter: editing marks the form dirty and clears "Saved.". */
+  const edit = (set: (v: string) => void) => (v: string) => {
+    dirty.current = true;
+    setSaved(false);
+    set(v);
+  };
 
   const timeoutBad = timeout.trim() !== "" && !(Number(timeout) > 0);
   const canSave = name.trim() !== "" && !timeoutBad;
@@ -65,44 +87,47 @@ export default function ProjectEditor({ project, initialName = "", launchers = [
         const input = toInput({ name, repo, base, dirs, setup, timeout, def });
         void run(
           () => (project ? api.updateProject(project.id, input) : api.createProject(input)),
-          onSaved,
+          () => {
+            dirty.current = false;
+            onSaved();
+          },
           true,
         );
       }}
     >
       <label>
         Project name
-        <input aria-label="Project name" value={name} onChange={(e) => setName(e.target.value)} />
+        <input aria-label="Project name" value={name} onChange={(e) => edit(setName)(e.target.value)} />
       </label>
       <label>
         Repo path
         <input aria-label="Repo path" className="mono" placeholder="/absolute/path/to/repo (optional)"
-          value={repo} onChange={(e) => setRepo(e.target.value)} />
+          value={repo} onChange={(e) => edit(setRepo)(e.target.value)} />
       </label>
       <label>
         Base branch
         <input aria-label="Base branch" placeholder="remote default" value={base}
-          onChange={(e) => setBase(e.target.value)} />
+          onChange={(e) => edit(setBase)(e.target.value)} />
       </label>
       <label>
         Extra folders (one per line)
         <textarea aria-label="Extra folders" className="mono" rows={2} value={dirs}
-          onChange={(e) => setDirs(e.target.value)} />
+          onChange={(e) => edit(setDirs)(e.target.value)} />
       </label>
       <label>
         Setup command
         <input aria-label="Setup command" className="mono" placeholder="e.g. pnpm install --frozen-lockfile"
-          value={setup} onChange={(e) => setSetup(e.target.value)} />
+          value={setup} onChange={(e) => edit(setSetup)(e.target.value)} />
       </label>
       <label>
         Setup timeout (seconds)
         <input aria-label="Setup timeout (seconds)" inputMode="numeric" placeholder="600" value={timeout}
-          onChange={(e) => setTimeout_(e.target.value)} />
+          onChange={(e) => edit(setTimeout_)(e.target.value)} />
       </label>
       {project && (
         <label>
           Default launcher
-          <select aria-label="Default launcher" value={def} onChange={(e) => setDef(e.target.value)}>
+          <select aria-label="Default launcher" value={def} onChange={(e) => edit(setDef)(e.target.value)}>
             <option value="">Use the app default</option>
             {launchers.map((l) => (
               <option key={l.id} value={l.id}>{l.name}</option>

@@ -60,7 +60,7 @@ export default function Projects({ version, onChanged, onOpenTask }: Props) {
         <section key={p.id} className="project-card" aria-label={`Project ${p.name}`}>
           <h3>{p.name}</h3>
           <ProjectEditor
-            key={`${p.id}-${p.updated_at}`}
+            key={p.id}
             project={p}
             launchers={launchers.filter((l) => l.project_id === p.id)}
             onSaved={changed}
