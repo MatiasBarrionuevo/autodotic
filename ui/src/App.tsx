@@ -215,6 +215,7 @@ export default function App() {
                 version={version}
                 onClose={() => setSelectedId(null)}
                 onChanged={() => void refresh()}
+                onOpenProjects={() => setView("projects")}
                 onDeleted={() => {
                   setSelectedId(null);
                   void refresh();

@@ -1,24 +1,19 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import * as api from "../api";
 import { formatDateTime, fromLocalInput } from "../dates";
-import type { CheckDto, LaunchRun, LauncherDto, Task } from "../types";
+import type { CheckDto, LauncherDto, Task } from "../types";
 
 interface Props {
   task: Task;
   check: CheckDto | null;
   launchers: LauncherDto[];
+  /** The task's project; its launchers and the General ones are offered. */
+  projectId?: number | null;
   /** Called after a successful change so the parent reloads. */
   onChanged?: () => void;
 }
 
 const NO_LAUNCHER = "Add a launcher in Settings";
-
-function outcome(r: LaunchRun): string {
-  if (r.interrupted) return "interrupted";
-  if (r.output === null) return "running";
-  if (r.output.timed_out) return "timed out";
-  return `exit ${r.output.exit_code ?? "?"}`;
-}
 
 /** A hand-off is armed for a check when it names a launcher, hasn't stopped
  * and hasn't been rejected. */
@@ -29,8 +24,10 @@ function armedCheckLauncher(check: CheckDto | null): number | null {
   return id;
 }
 
-export default function HandoffPanel({ task, check, launchers, onChanged }: Props) {
-  const enabled = launchers.filter((l) => l.enabled);
+export default function HandoffPanel({ task, check, launchers, projectId = null, onChanged }: Props) {
+  const enabled = launchers.filter(
+    (l) => l.enabled && (l.project_id === null || l.project_id === projectId),
+  );
   const hasLaunchers = enabled.length > 0;
   const defaultId = (enabled.find((l) => l.is_default) ?? enabled[0])?.id;
   const nameOf = (id: number | null) =>
@@ -42,25 +39,11 @@ export default function HandoffPanel({ task, check, launchers, onChanged }: Prop
   const [atLauncher, setAtLauncher] = useState<string>("");
   const [hint, setHint] = useState<string | null>(null);
   const atRef = useRef<HTMLInputElement>(null);
-  const [lastRun, setLastRun] = useState<LaunchRun | null>(null);
 
   const state = task.handoff.state;
   // A done or cancelled task can't be armed, flipped or launched again.
   const live = task.status === "open" || task.status === "in_progress";
   const wantsRun = state === "fired" || state === "failed" || state === "incomplete";
-  useEffect(() => {
-    if (!wantsRun) {
-      setLastRun(null);
-      return;
-    }
-    let live = true;
-    api.listLaunchRuns({ taskId: task.id, limit: 1 })
-      .then((r) => live && setLastRun(r[0] ?? null))
-      .catch(() => live && setLastRun(null));
-    return () => {
-      live = false;
-    };
-  }, [wantsRun, task.id, state, task.handoff.handed_off_at]);
 
   async function act(fn: () => Promise<unknown>) {
     try {
@@ -177,15 +160,7 @@ export default function HandoffPanel({ task, check, launchers, onChanged }: Prop
             {state === "failed" && "Launch failed"}
             {state === "incomplete" && "Agent finished without completing the task"}
             {task.handoff.handed_off_at && ` · ${formatDateTime(task.handoff.handed_off_at)}`}
-            {lastRun && ` · ${lastRun.launcher_name} · ${outcome(lastRun)}`}
           </p>
-          {lastRun?.output && (lastRun.output.stdout || lastRun.output.stderr) && (
-            <details>
-              <summary>Output</summary>
-              {lastRun.output.stdout && <pre className="mono">{lastRun.output.stdout}</pre>}
-              {lastRun.output.stderr && <pre className="mono">{lastRun.output.stderr}</pre>}
-            </details>
-          )}
           {live && (state === "failed" || state === "incomplete") && (
             <button
               onClick={() => void act(() => api.handOffNow(task.id, task.handoff.launcher_id))}

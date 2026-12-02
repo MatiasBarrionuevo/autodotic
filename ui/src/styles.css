@@ -383,3 +383,32 @@ pre.diff .diff-del { text-decoration: none; }
 .quick-jump .qj-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
 .quick-jump .qj-status { font-size: 12px; color: var(--muted); }
 .quick-jump .qj-empty { margin: 0; padding: 10px 14px; border-top: 1px solid var(--line); color: var(--muted); }
+
+/* Agent work panel and transcript overlay. */
+.agent-work { display: flex; flex-direction: column; gap: 6px; }
+.agent-work dl { margin: 4px 0; }
+.agent-work dd > div + div { margin-top: 2px; }
+.aw-workspace { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.aw-kept { flex-basis: 100%; color: var(--needs); background: var(--needs-tint); border-left: 3px solid var(--needs-edge); padding: 2px 8px; border-radius: 3px; }
+.aw-launches ul { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.aw-run { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.aw-run > span:first-child { flex: 1; min-width: 0; }
+.aw-run button:not(:disabled) { color: var(--agent); }
+.transcript-backdrop {
+  position: fixed; inset: 0; z-index: 60; background: rgb(0 0 0 / .35);
+  display: flex; justify-content: center; align-items: center;
+}
+.transcript {
+  width: min(760px, 92vw); max-height: 85vh; display: flex; flex-direction: column;
+  background: var(--surface); border: 1px solid var(--line-strong); border-radius: 10px;
+  box-shadow: 0 12px 32px rgb(0 0 0 / .25); overflow: hidden;
+}
+.transcript-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.transcript-body { overflow-y: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; }
+.transcript-body p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tx-user { background: var(--you-tint); border-left: 3px solid var(--you); padding: 6px 10px; border-radius: 4px; }
+.tx-assistant { background: var(--agent-tint); border-left: 3px solid var(--agent); padding: 6px 10px; border-radius: 4px; }
+.tx-tool { font-size: 12px; }
+.tx-toggle { border: none; background: none; padding: 2px 0; text-align: left; max-width: 100%; }
+.tx-tool pre { margin: 4px 0 0; max-height: 240px; overflow: auto; }
+.tx-error .tx-toggle { color: var(--late); }

@@ -144,8 +144,7 @@ describe("HandoffPanel", () => {
       handoff: { at: null, launcher_id: 1, state: "failed", handed_off_at: NOW_ISO, project: null },
     });
     render(<HandoffPanel task={t} check={null} launchers={launchers} />);
-    expect(await screen.findByText(/exit 2/)).toBeInTheDocument();
-    expect(screen.getByText(/boom/)).toBeInTheDocument();
+    expect(screen.getByText(/Launch failed/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Launch again" }));
     await waitFor(() => expect(mocked.handOffNow).toHaveBeenCalledWith(5, 1));
   });
@@ -158,7 +157,6 @@ describe("HandoffPanel", () => {
       handoff: { at: null, launcher_id: 3, state: "incomplete", handed_off_at: NOW_ISO, project: null },
     });
     render(<HandoffPanel task={t} check={null} launchers={launchers} />);
-    expect(await screen.findByText(/interrupted/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Launch again" }));
     expect(await screen.findByText("launcher is disabled")).toBeInTheDocument();
     expect(mocked.handOffNow).toHaveBeenCalledTimes(1);
@@ -172,7 +170,7 @@ describe("HandoffPanel", () => {
       handoff: { at: null, launcher_id: 1, state: "fired", handed_off_at: NOW_ISO, project: null },
     });
     render(<HandoffPanel task={t} check={null} launchers={launchers} />);
-    expect(await screen.findByText(/exit 0/)).toBeInTheDocument();
+    expect(screen.getByText(/Handed off/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Launch again" })).not.toBeInTheDocument();
   });
 
@@ -192,6 +190,35 @@ describe("HandoffPanel", () => {
     expect(within(sel).getByText("claude")).toBeInTheDocument();
   });
 
+  it("handoff_panel_offers_project_and_general_launchers_only", () => {
+    const scoped = [
+      mkLauncher({ id: 1, name: "general", project_id: null }),
+      mkLauncher({ id: 2, name: "london-code", project_id: 10 }),
+      mkLauncher({ id: 3, name: "paris-code", project_id: 11 }),
+    ];
+    const { unmount } = render(<HandoffPanel task={humanTask} check={null} launchers={scoped} projectId={10} />);
+    const sel = screen.getByLabelText("Launcher for hand-off");
+    expect(within(sel).getByText("general")).toBeInTheDocument();
+    expect(within(sel).getByText("london-code")).toBeInTheDocument();
+    expect(within(sel).queryByText("paris-code")).not.toBeInTheDocument();
+    unmount();
+    render(<HandoffPanel task={humanTask} check={null} launchers={scoped} projectId={null} />);
+    const sel2 = screen.getByLabelText("Launcher for hand-off");
+    expect(within(sel2).getByText("general")).toBeInTheDocument();
+    expect(within(sel2).queryByText("london-code")).not.toBeInTheDocument();
+  });
+
+  it("does not show a last-run line (the Agent work panel lists runs)", () => {
+    const t = mkTask({
+      id: 5, title: "t", agent_policy: "agent_ok",
+      handoff: { at: null, launcher_id: 1, state: "failed", handed_off_at: NOW_ISO, project: null },
+    });
+    render(<HandoffPanel task={t} check={null} launchers={launchers} />);
+    expect(screen.getByRole("button", { name: "Launch again" })).toBeInTheDocument();
+    expect(mocked.listLaunchRuns).not.toHaveBeenCalled();
+    expect(screen.queryByText(/exit 2/)).not.toBeInTheDocument();
+  });
+
   it("hides arming, flip and Launch again on a finished task", async () => {
     mocked.listLaunchRuns.mockResolvedValue([run()]);
     for (const status of ["done", "cancelled"] as const) {
@@ -204,7 +231,6 @@ describe("HandoffPanel", () => {
         <HandoffPanel task={t} launchers={launchers}
           check={mkCheck({ approval: "approved", paused: true, def })} />,
       );
-      expect(await screen.findByText(/exit 2/)).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Launch again" })).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Make agent-ok" })).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Save hand-off" })).not.toBeInTheDocument();

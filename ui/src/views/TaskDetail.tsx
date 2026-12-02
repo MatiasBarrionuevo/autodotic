@@ -6,10 +6,11 @@ import CheckEditor, { chipClass, chipLabel, isStopped } from "../components/Chec
 import CheckDetails, { handoffResolved } from "../components/CheckDetails";
 import ConfirmButton from "../components/ConfirmButton";
 import CheckRuns from "../components/CheckRuns";
+import AgentWorkPanel from "../components/AgentWorkPanel";
 import HandoffPanel from "../components/HandoffPanel";
 import ProposalCard from "../components/ProposalCard";
 import { formatDateTime, formatRelative, formatShort, fromLocalInput, toLocalInput } from "../dates";
-import type { AgentPolicy, LauncherDto, Task, TaskDetailDto, TaskPatch } from "../types";
+import type { AgentPolicy, LauncherDto, Project, TaskDetailDto, TaskPatch } from "../types";
 
 interface Props {
   taskId: number;
@@ -21,18 +22,21 @@ interface Props {
   onClose?: () => void;
   /** Called after this pane changed the task, so lists and counts refresh. */
   onChanged?: () => void;
+  /** Opens the Projects view. */
+  onOpenProjects?: () => void;
 }
 
 const parseTags = (s: string) =>
   s.split(",").map((t) => t.trim()).filter(Boolean);
 
-export default function TaskDetail({ taskId, version, onDeleted, onClose, onChanged }: Props) {
+export default function TaskDetail({ taskId, version, onDeleted, onClose, onChanged, onOpenProjects }: Props) {
   const [detail, setDetail] = useState<TaskDetailDto | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editingCheck, setEditingCheck] = useState(false);
   const [running, setRunning] = useState(false);
   const [runsVersion, setRunsVersion] = useState(0);
   const [launchers, setLaunchers] = useState<LauncherDto[] | null>(null);
+  const [projects, setProjects] = useState<Project[]>([]);
   // A proposal approve/reject is in flight (guards double clicks).
   const [busy, setBusy] = useState(false);
 
@@ -60,6 +64,16 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
     api.listLaunchers()
       .then((l) => live && setLaunchers(l))
       .catch(() => live && setLaunchers(null));
+    return () => {
+      live = false;
+    };
+  }, [version]);
+
+  useEffect(() => {
+    let live = true;
+    api.listProjects()
+      .then((p) => live && setProjects(p))
+      .catch(() => live && setProjects([]));
     return () => {
       live = false;
     };
@@ -220,7 +234,6 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
           onCommit={(v) => v.trim() !== (task.project ?? "") && save({ project: v.trim() || null })} />
         <TextField key={`tags-${task.updated_at}`} label="Tags (comma separated)" value={task.tags.join(", ")}
           onCommit={(v) => v !== task.tags.join(", ") && save({ tags: parseTags(v) })} />
-        <Source task={task} />
       </div>
 
       <section className="panel" aria-labelledby={`check-h-${taskId}`}>
@@ -284,8 +297,13 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
       </section>
 
       <section className="panel">
-        <HandoffPanel task={task} check={check} launchers={launchers ?? []} onChanged={() => void load()} />
+        <HandoffPanel task={task} check={check} launchers={launchers ?? []}
+          projectId={task.project ? (projects.find((p) => p.name === task.project)?.id ?? null) : null}
+          onChanged={() => void load()} />
       </section>
+
+      <AgentWorkPanel task={task} projects={projects} onOpenProjects={onOpenProjects}
+        reloadKey={`${version}|${task.updated_at}|${task.status}|${task.handoff.state}|${task.handoff.handed_off_at}`} />
 
       <section className="panel" aria-labelledby={`comments-h-${taskId}`}>
         <h3 id={`comments-h-${taskId}`}>Comments</h3>
@@ -422,22 +440,6 @@ function DateField({ label, iso, onCommit }: { label: string; iso: string | null
         <button aria-label={`Clear ${label}`} onClick={() => onCommit(null)}>Clear</button>
       )}
       {hint && <span className="error">{hint}</span>}
-    </div>
-  );
-}
-
-function Source({ task }: { task: Task }) {
-  const s = task.source;
-  if (!s || !(s.repo_path || s.branch || s.session_url || s.note)) return null;
-  return (
-    <div className="source">
-      <span className="field-label">Came from</span>
-      <dl>
-        {s.repo_path && <><dt>Repository</dt><dd className="mono">{s.repo_path}</dd></>}
-        {s.branch && <><dt>Branch</dt><dd className="mono">{s.branch}</dd></>}
-        {s.session_url && <><dt>Session</dt><dd>{s.session_url}</dd></>}
-        {s.note && <><dt>Note</dt><dd>{s.note}</dd></>}
-      </dl>
     </div>
   );
 }
