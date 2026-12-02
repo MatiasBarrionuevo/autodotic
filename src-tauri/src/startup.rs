@@ -371,7 +371,7 @@ mod tests {
             format!("MCP server couldn't start: port {port} is in use")
         );
         // The core itself still works.
-        assert_eq!(core.service.data_fingerprint().unwrap(), (0, 0));
+        assert_eq!(core.service.data_fingerprint().unwrap(), (0, 0, 0));
     }
 
     #[tokio::test]

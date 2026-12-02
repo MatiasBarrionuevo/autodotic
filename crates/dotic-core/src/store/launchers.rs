@@ -186,6 +186,12 @@ pub fn set_launch_run_command(tx: &Transaction, id: i64, command: &str) -> Resul
     Ok(())
 }
 
+/// How many launch runs have ended (the UI refreshes when one does).
+pub fn finished_run_count(tx: &Transaction) -> Result<i64> {
+    let sql = "SELECT COUNT(*) FROM launch_runs WHERE ended_at IS NOT NULL";
+    Ok(tx.query_row(sql, [], |r| r.get(0))?)
+}
+
 pub fn finish_launch_run(
     tx: &Transaction,
     id: i64,

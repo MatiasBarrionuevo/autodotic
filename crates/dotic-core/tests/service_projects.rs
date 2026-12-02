@@ -679,3 +679,22 @@ fn delete_task_succeeds_after_its_workspace_was_removed() {
     assert!(env.store.tx(|tx| wdb::get_workspace(tx, ws)).unwrap().is_none());
     assert!(matches!(env.svc.get_task(&h, task), Err(Error::NotFound)));
 }
+
+#[test]
+fn data_fingerprint_changes_when_a_launch_run_finishes() {
+    let env = setup();
+    let (task, _ws, run) = with_run(&env, false, Some(SESSION));
+    // The agent completed the task before its process exited.
+    env.svc.complete_task(&Actor::Human, task).unwrap();
+    let before = env.svc.data_fingerprint().unwrap();
+    let out = dotic_core::checks::RunOutput {
+        exit_code: Some(0),
+        stdout: String::new(),
+        stderr: String::new(),
+        timed_out: false,
+        truncated: false,
+    };
+    let outcome = env.svc.finish_launch(run, out, false).unwrap();
+    assert!(matches!(outcome, LaunchOutcome::Completed), "{outcome:?}");
+    assert_ne!(env.svc.data_fingerprint().unwrap(), before);
+}

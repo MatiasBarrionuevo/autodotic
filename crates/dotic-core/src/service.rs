@@ -7,6 +7,7 @@ use crate::checks::{
 use crate::perms::{authorize, authorize_due_change, Action, EditField};
 use crate::proposals::Proposal;
 use crate::store::checks as cdb;
+use crate::store::launchers as ldb;
 use crate::store::proposals as pdb;
 use crate::store::tasks as db;
 use crate::store::workspaces as wdb;
@@ -20,6 +21,10 @@ use std::sync::Arc;
 
 /// How long a claim lasts without activity from the claiming agent.
 pub const CLAIM_LEASE: Duration = Duration::hours(2);
+
+/// `(max activity id, max check run id, finished launch runs)`: see
+/// [`Service::data_fingerprint`].
+pub type DataFingerprint = (i64, i64, i64);
 
 /// Upper bound on runs returned by one `get_check_runs` call.
 pub const MAX_CHECK_RUNS: usize = 200;
@@ -551,10 +556,16 @@ impl Service {
     }
 
     /// Cheap change detector for UI refresh: changes whenever a mutation is
-    /// logged or a check run is recorded (by anyone: UI, MCP or scheduler).
-    pub fn data_fingerprint(&self) -> Result<(i64, i64)> {
-        self.store
-            .tx(|tx| Ok((db::max_activity_id(tx)?, cdb::max_run_id(tx)?)))
+    /// logged, a check run is recorded or a launch run ends (by anyone: UI,
+    /// MCP or scheduler; a launch can end without logging anything).
+    pub fn data_fingerprint(&self) -> Result<DataFingerprint> {
+        self.store.tx(|tx| {
+            Ok((
+                db::max_activity_id(tx)?,
+                cdb::max_run_id(tx)?,
+                ldb::finished_run_count(tx)?,
+            ))
+        })
     }
 
     /// The service clock's current time (the scheduler schedules from this).

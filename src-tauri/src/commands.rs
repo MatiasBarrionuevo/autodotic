@@ -35,7 +35,7 @@ pub struct AppState {
     pub settings: Mutex<Settings>,
     pub settings_path: PathBuf,
     /// Last published data fingerprint; the poller emits when it moves.
-    pub fingerprint: Mutex<Option<(i64, i64)>>,
+    pub fingerprint: Mutex<Option<dotic_core::service::DataFingerprint>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
