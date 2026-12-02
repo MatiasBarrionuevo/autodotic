@@ -28,7 +28,7 @@ mod handoff;
 pub(crate) use handoff::refusal_reason;
 pub use handoff::{
     failure_reason, CheckHandoff, HandoffTicket, LaunchMcp, LaunchOutcome, LauncherInput,
-    WorkspacePlan,
+    LauncherScope, WorkspacePlan,
 };
 mod projects;
 pub use projects::ProjectInput;

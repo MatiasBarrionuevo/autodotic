@@ -250,6 +250,7 @@ async fn lists_all_tools() {
             "get_check_runs",
             "get_task",
             "list_launchers",
+            "list_projects",
             "list_tasks",
             "propose_check",
             "release_task",
@@ -1188,4 +1189,238 @@ async fn update_task_rejects_status_done() {
         "{rendered}"
     );
     assert!(rendered.contains("unknown variant `done`"), "{rendered}");
+}
+
+fn mk_project(env: &Env, name: &str, repo: Option<&str>) -> i64 {
+    env.svc
+        .create_project(
+            &Actor::Human,
+            service::ProjectInput {
+                name: name.into(),
+                repo_path: repo.map(String::from),
+                base_branch: repo.map(|_| "main".to_string()),
+                extra_dirs: vec![],
+                setup_command: None,
+                setup_timeout_secs: None,
+                default_launcher_id: None,
+            },
+        )
+        .unwrap()
+        .id
+}
+
+fn mk_launcher(env: &Env, name: &str, project_id: Option<i64>, command: &str) -> i64 {
+    env.svc
+        .create_launcher(
+            &Actor::Human,
+            service::LauncherInput {
+                project_id,
+                needs_repo: project_id.is_some(),
+                name: name.into(),
+                command: command.into(),
+                working_dir: None,
+                timeout_secs: None,
+                enabled: true,
+            },
+        )
+        .unwrap()
+        .id
+}
+
+fn task_in(env: &Env, project: Option<&str>) -> i64 {
+    env.svc
+        .create_task(
+            &Actor::Human,
+            service::NewTask {
+                title: "t".into(),
+                notes: String::new(),
+                due_at: None,
+                remind_at: None,
+                project: project.map(String::from),
+                tags: vec![],
+                source: None,
+                agent_policy: Some(AgentPolicy::AgentOk),
+            },
+        )
+        .unwrap()
+        .id
+}
+
+#[tokio::test]
+async fn list_projects_visible_to_agents() {
+    let env = start().await;
+    let a = mk_project(&env, "alpha", Some(env_repo()));
+    mk_project(&env, "beta", None);
+    mk_launcher(&env, "alpha-only", Some(a), "echo {id}");
+    let mut c = connected(&env).await;
+    let (err, text) = c.call("list_projects", json!({})).await;
+    assert!(!err, "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    let alpha = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "alpha")
+        .unwrap();
+    assert_eq!(alpha["base_branch"], "main");
+    assert!(alpha["repo_path"].is_string());
+    assert_eq!(alpha["launchers"], json!(["alpha-only"]));
+    let beta = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "beta")
+        .unwrap();
+    assert!(beta["repo_path"].is_null() && beta["base_branch"].is_null());
+    assert_eq!(beta["launchers"], json!([]));
+}
+
+fn env_repo() -> &'static str {
+    env!("CARGO_MANIFEST_DIR")
+}
+
+#[tokio::test]
+async fn list_launchers_filtered_by_task() {
+    let env = start().await;
+    let a = mk_project(&env, "alpha", None);
+    let b = mk_project(&env, "beta", None);
+    mk_launcher(&env, "gen", None, "echo {id}");
+    mk_launcher(&env, "in-a", Some(a), "echo {id}");
+    mk_launcher(&env, "in-b", Some(b), "echo {id}");
+    let ta = task_in(&env, Some("alpha"));
+    let tn = task_in(&env, None);
+    let mut c = connected(&env).await;
+    let names = |text: &str| -> Vec<String> {
+        let v: Value = serde_json::from_str(text).unwrap();
+        let mut n: Vec<String> = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["name"].as_str().unwrap().to_string())
+            .collect();
+        n.sort();
+        n
+    };
+    let (err, text) = c.call("list_launchers", json!({"task_id": ta})).await;
+    assert!(!err, "{text}");
+    assert_eq!(names(&text), ["gen", "in-a"]);
+    let v: Value = serde_json::from_str(&text).unwrap();
+    let in_a = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["name"] == "in-a")
+        .unwrap();
+    assert_eq!(in_a["project"], "alpha");
+    assert_eq!(in_a["needs_repo"], true);
+    let gen = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["name"] == "gen")
+        .unwrap();
+    assert!(gen["project"].is_null());
+    assert_eq!(gen["needs_repo"], false);
+    let (_, text) = c.call("list_launchers", json!({"task_id": tn})).await;
+    assert_eq!(names(&text), ["gen"]);
+    let (_, text) = c.call("list_launchers", json!({"project": "beta"})).await;
+    assert_eq!(names(&text), ["gen", "in-b"]);
+    let (_, text) = c.call("list_launchers", json!({})).await;
+    assert_eq!(names(&text), ["gen", "in-a", "in-b"]);
+    let (err, text) = c
+        .call("list_launchers", json!({"task_id": ta, "project": "alpha"}))
+        .await;
+    assert!(err && text.contains("not both"), "{text}");
+    let (err, text) = c.call("list_launchers", json!({"project": "nope"})).await;
+    assert!(err && text.contains("unknown project"), "{text}");
+    let msg = c
+        .rpc_msg(
+            "tools/call",
+            json!({"name": "list_launchers", "arguments": {"bogus": 1}}),
+        )
+        .await;
+    assert!(msg.to_string().contains("unknown field `bogus`"), "{msg}");
+}
+
+#[tokio::test]
+async fn handoff_launcher_name_resolves_within_task_project() {
+    let env = start().await;
+    let a = mk_project(&env, "alpha", None);
+    let b = mk_project(&env, "beta", None);
+    let xa = mk_launcher(&env, "x", Some(a), "echo a {id}");
+    let xb = mk_launcher(&env, "x", Some(b), "echo b {id}");
+    let tb = task_in(&env, Some("beta"));
+    let mut c = connected(&env).await;
+    let (err, text) = c
+        .call(
+            "propose_check",
+            json!({"task_id": tb, "check": handoff_check(), "handoff_launcher": "x"}),
+        )
+        .await;
+    assert!(!err, "{text}");
+    let stored = env.svc.get_task(&Actor::Human, tb).unwrap().check.unwrap();
+    assert_eq!(stored.def.handoff_launcher_id, Some(xb));
+    assert_ne!(stored.def.handoff_launcher_id, Some(xa));
+    // A launcher of another project is not reachable.
+    mk_launcher(&env, "only-a", Some(a), "echo {id}");
+    let (err, text) = c
+        .call(
+            "propose_check",
+            json!({"task_id": tb, "check": handoff_check(), "handoff_launcher": "only-a"}),
+        )
+        .await;
+    assert!(
+        err && text.contains("unknown or disabled launcher"),
+        "{text}"
+    );
+    // Inline check on create_task resolves in the named project.
+    let (err, text) = c
+        .call(
+            "create_task",
+            json!({"title": "n", "project": "alpha", "check": handoff_check(), "handoff_launcher": "x"}),
+        )
+        .await;
+    assert!(!err, "{text}");
+    let first: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
+    let _ = first;
+    // Without a project only General launchers resolve.
+    let (err, text) = c
+        .call(
+            "create_task",
+            json!({"title": "n2", "check": handoff_check(), "handoff_launcher": "x"}),
+        )
+        .await;
+    assert!(
+        err && text.contains("unknown or disabled launcher"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn agent_cannot_reach_project_mutations() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let r = c.rpc("tools/list", json!({})).await;
+    for t in r["tools"].as_array().unwrap() {
+        let n = t["name"].as_str().unwrap();
+        for bad in [
+            "create_project",
+            "update_project",
+            "delete_project",
+            "create_launcher",
+            "update_launcher",
+            "delete_launcher",
+            "copy_launcher",
+        ] {
+            assert_ne!(n, bad);
+        }
+    }
+    let msg = c
+        .rpc_msg(
+            "tools/call",
+            json!({"name": "create_project", "arguments": {"name": "x"}}),
+        )
+        .await;
+    let rejected = msg.get("error").is_some() || msg["result"]["isError"].as_bool() == Some(true);
+    assert!(rejected, "{msg}");
 }

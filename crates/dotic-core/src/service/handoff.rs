@@ -207,7 +207,6 @@ pub(crate) fn usable_for_task(tx: &Transaction, t: &Task, id: i64) -> Result<Lau
     Ok(l)
 }
 
-#[allow(dead_code)] // used by the launch tasks that follow
 pub(crate) fn launcher_by_name_for_task(
     tx: &Transaction,
     t: &Task,
@@ -696,7 +695,72 @@ pub(crate) fn armed_launcher_users(tx: &Transaction, launcher_id: i64) -> Result
     Ok(out)
 }
 
+/// Which launchers a read of the launcher list covers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LauncherScope {
+    /// Every launcher, whatever its project.
+    All,
+    /// The launchers usable for this task: its project's plus the General ones.
+    Task(i64),
+    /// The named project's launchers plus the General ones; `None` (no
+    /// project) means the General ones only.
+    Project(Option<String>),
+}
+
 impl Service {
+    /// Launchers (enabled or not) within `scope`.
+    pub fn launchers_in_scope(
+        &self,
+        actor: &Actor,
+        scope: &LauncherScope,
+    ) -> Result<Vec<Launcher>> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            authorize(actor, None, &Action::Read, now)?;
+            match scope {
+                LauncherScope::All => ldb::list_launchers(tx),
+                LauncherScope::Task(id) => launchers_for_task(tx, &load(tx, *id)?),
+                LauncherScope::Project(name) => {
+                    let pid = match name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+                        Some(n) => Some(
+                            pdb::get_project_by_name(tx, n)?
+                                .ok_or_else(|| Error::Invalid(format!("unknown project: {n}")))?
+                                .id,
+                        ),
+                        None => None,
+                    };
+                    Ok(ldb::list_launchers(tx)?
+                        .into_iter()
+                        .filter(|l| l.project_id.is_none() || l.project_id == pid)
+                        .collect())
+                }
+            }
+        })
+    }
+
+    /// The enabled launcher called `name` within `scope`.
+    pub fn resolve_launcher_name(
+        &self,
+        actor: &Actor,
+        scope: &LauncherScope,
+        name: &str,
+    ) -> Result<Launcher> {
+        let now = self.clock.now();
+        let found = match scope {
+            LauncherScope::Task(id) => self.store.tx(|tx| {
+                authorize(actor, None, &Action::Read, now)?;
+                launcher_by_name_for_task(tx, &load(tx, *id)?, name)
+            })?,
+            _ => self
+                .launchers_in_scope(actor, scope)?
+                .into_iter()
+                .find(|l| l.name == name),
+        };
+        found
+            .filter(|l| l.enabled)
+            .ok_or_else(|| Error::Invalid(format!("unknown or disabled launcher: {name}")))
+    }
+
     pub fn list_launchers(&self, actor: &Actor) -> Result<Vec<Launcher>> {
         let now = self.clock.now();
         self.store.tx(|tx| {

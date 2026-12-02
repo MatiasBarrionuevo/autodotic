@@ -6,7 +6,9 @@
 use crate::checks::{ApprovalState, Check, CheckDef, StopReason};
 pub use crate::error::error_text;
 use crate::proposals::{Proposal, ProposalField, ProposalState};
-use crate::service::{EditOutcome, NewTask, ProposalView, Service, TaskDetail, TaskPatch};
+use crate::service::{
+    EditOutcome, LauncherScope, NewTask, ProposalView, Service, TaskDetail, TaskPatch,
+};
 use crate::{
     ActivityEntry, Actor, AgentPolicy, Comment, Error, HandoffState, SourceContext, Status, Task,
     TaskFilter,
@@ -52,6 +54,18 @@ pub struct ListTasksArgs {
     /// Only tasks due before this RFC 3339 time.
     #[serde(default)]
     pub due_before: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+// Unknown arguments are an error, not silently ignored.
+#[serde(deny_unknown_fields)]
+pub struct ListLaunchersArgs {
+    /// Only launchers usable for this task (its project's plus General).
+    #[serde(default)]
+    pub task_id: Option<i64>,
+    /// Only this project's launchers plus the General ones.
+    #[serde(default)]
+    pub project: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -196,13 +210,14 @@ impl AgentCheckView {
     }
 }
 
-/// Points `check` at the enabled launcher named `name` (if any). Agents name
-/// launchers; a raw `handoff_launcher_id` is refused.
+/// Points `check` at the enabled launcher named `name` (if any), looked up in
+/// `scope`. Agents name launchers; a raw `handoff_launcher_id` is refused.
 fn resolve_handoff_launcher(
     svc: &Service,
     actor: &Actor,
     check: &mut CheckDef,
     name: Option<String>,
+    scope: &LauncherScope,
 ) -> crate::Result<()> {
     if check.handoff_launcher_id.is_some() {
         return Err(Error::Invalid(
@@ -210,11 +225,7 @@ fn resolve_handoff_launcher(
         ));
     }
     if let Some(name) = name {
-        let launcher = svc
-            .list_launchers(actor)?
-            .into_iter()
-            .find(|l| l.enabled && l.name == name)
-            .ok_or_else(|| Error::Invalid(format!("unknown or disabled launcher: {name}")))?;
+        let launcher = svc.resolve_launcher_name(actor, scope, &name)?;
         check.handoff_launcher_id = Some(launcher.id);
     }
     Ok(())
@@ -504,10 +515,12 @@ impl DoticTools {
         };
         let check = a.check;
         let handoff_launcher = a.handoff_launcher;
+        // The task doesn't exist yet: its project is the one named here.
+        let scope = LauncherScope::Project(input.project.clone());
         run_texts(&parts, move |actor| {
             let check = match (check, handoff_launcher) {
                 (Some(mut def), name) => {
-                    resolve_handoff_launcher(&svc, actor, &mut def, name)?;
+                    resolve_handoff_launcher(&svc, actor, &mut def, name, &scope)?;
                     Some(def)
                 }
                 (None, Some(_)) => {
@@ -630,7 +643,8 @@ impl DoticTools {
         let svc = self.service.clone();
         run(&parts, move |actor| {
             let mut check = a.check;
-            resolve_handoff_launcher(&svc, actor, &mut check, a.handoff_launcher)?;
+            let scope = LauncherScope::Task(a.task_id);
+            resolve_handoff_launcher(&svc, actor, &mut check, a.handoff_launcher, &scope)?;
             let c = svc.set_check(actor, a.task_id, check)?;
             Ok(AgentCheckView::new(c, &launcher_names(&svc, actor)?))
         })
@@ -638,18 +652,65 @@ impl DoticTools {
     }
 
     #[tool(
-        description = "List the enabled launchers (name, is_default, command) that a hand-off check can name in propose_check or create_task."
+        description = "Projects Matias set up. Set a task's `project` to one of these names; hand-offs of that task can use its launchers and the General ones."
     )]
-    async fn list_launchers(&self, Extension(parts): Extension<Parts>) -> ToolResult {
+    async fn list_projects(&self, Extension(parts): Extension<Parts>) -> ToolResult {
         let svc = self.service.clone();
         run(&parts, move |actor| {
+            let launchers = svc.list_launchers(actor)?;
             Ok(svc
-                .list_launchers(actor)?
+                .list_projects(actor)?
+                .into_iter()
+                .map(|p| {
+                    let names: Vec<&str> = launchers
+                        .iter()
+                        .filter(|l| l.enabled && l.project_id == Some(p.id))
+                        .map(|l| l.name.as_str())
+                        .collect();
+                    serde_json::json!({
+                        "name": p.name, "repo_path": p.repo_path,
+                        "base_branch": p.base_branch, "launchers": names
+                    })
+                })
+                .collect::<Vec<_>>())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "List the enabled launchers (name, is_default, command, project, needs_repo) that a hand-off check can name in propose_check or create_task. Launchers belong to a project (`project` is its name) or are General (`project` null, usable by every task). Pass `task_id` to list only those usable for that task (its project's plus General), or `project` for a project's plus General; not both."
+    )]
+    async fn list_launchers(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(a): Parameters<ListLaunchersArgs>,
+    ) -> ToolResult {
+        let svc = self.service.clone();
+        run(&parts, move |actor| {
+            let scope = match (a.task_id, a.project) {
+                (Some(_), Some(_)) => {
+                    return Err(Error::Invalid(
+                        "pass either task_id or project, not both".into(),
+                    ))
+                }
+                (Some(id), None) => LauncherScope::Task(id),
+                (None, Some(p)) => LauncherScope::Project(Some(p)),
+                (None, None) => LauncherScope::All,
+            };
+            let project_names: HashMap<i64, String> = svc
+                .list_projects(actor)?
+                .into_iter()
+                .map(|p| (p.id, p.name))
+                .collect();
+            Ok(svc
+                .launchers_in_scope(actor, &scope)?
                 .into_iter()
                 .filter(|l| l.enabled)
                 .map(|l| {
                     serde_json::json!({
-                        "name": l.name, "is_default": l.is_default, "command": l.command
+                        "name": l.name, "is_default": l.is_default, "command": l.command,
+                        "project": l.project_id.and_then(|id| project_names.get(&id)),
+                        "needs_repo": l.needs_repo
                     })
                 })
                 .collect::<Vec<_>>())
