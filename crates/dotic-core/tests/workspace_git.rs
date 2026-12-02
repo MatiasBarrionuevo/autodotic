@@ -265,3 +265,72 @@ fn worktree_dir_slugs_project_name() {
         PathBuf::from("/r/my-proj-v2-9/task-42")
     );
 }
+
+fn local_branches(d: &Path) -> String {
+    sh(d, &["branch", "--format=%(refname:short)"])
+}
+
+#[tokio::test]
+async fn bad_base_names_are_refused_everywhere_without_touching_the_repo() {
+    let fx = fixture("badbase");
+    let branches = local_branches(&fx.main);
+    for (i, bad) in ["main:refs/heads/foo", "a b", "-x", "..", "@{-1}", "a~1", ""]
+        .iter()
+        .enumerate()
+    {
+        let wt = fx.base.join("wt").join(format!("bad-{i}"));
+        assert!(
+            ensure_worktree(&git(), &fx.main, &wt, bad).await.is_err(),
+            "{bad:?}"
+        );
+        assert!(!wt.exists(), "{bad:?}");
+        if !bad.is_empty() {
+            let input = ProjectInput {
+                name: "P".into(),
+                repo_path: Some(fx.main.to_str().unwrap().into()),
+                base_branch: Some((*bad).into()),
+                extra_dirs: vec![],
+                setup_command: None,
+                setup_timeout_secs: None,
+                default_launcher_id: None,
+            };
+            let e = validate_repo(&git(), input).await.unwrap_err();
+            assert!(e.contains("invalid base branch"), "{e}");
+        }
+    }
+    assert_eq!(branches, local_branches(&fx.main));
+    assert!(sh(&fx.main, &["branch", "--list", "foo"]).is_empty());
+    let wt = fx.base.join("wt").join("ok");
+    sh(&fx.main, &["branch", "topic/x", "main"]);
+    assert_eq!(
+        ensure_worktree(&git(), &fx.main, &wt, "topic/x")
+            .await
+            .unwrap(),
+        "topic/x"
+    );
+}
+
+#[tokio::test]
+async fn unsaved_work_distinguishes_pushed_and_local_only_commits() {
+    let fx = fixture("pushed");
+    let wt = fx.base.join("wt").join("task-p");
+    ensure_worktree(&git(), &fx.main, &wt, "main")
+        .await
+        .unwrap();
+    config(&wt);
+    std::fs::write(wt.join("p.txt"), "p\n").unwrap();
+    sh(&wt, &["add", "."]);
+    sh(&wt, &["commit", "-m", "local only"]);
+    assert_eq!(
+        unsaved_work(&git(), &wt).await.unwrap().as_deref(),
+        Some("1 unpushed commit(s)")
+    );
+    sh(&wt, &["push", "origin", "HEAD:refs/heads/pushed"]);
+    assert_eq!(unsaved_work(&git(), &wt).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn unsaved_work_errors_outside_a_repo() {
+    let base = tmp("norepo");
+    assert!(unsaved_work(&git(), &base).await.is_err());
+}

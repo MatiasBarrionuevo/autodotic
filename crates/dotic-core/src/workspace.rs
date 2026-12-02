@@ -141,17 +141,37 @@ pub async fn validate_repo(g: &dyn Git, mut input: ProjectInput) -> Result<Proje
         _ => return Ok(input),
     };
     let top = repo_toplevel(g, Path::new(&repo)).await?;
-    if input
-        .base_branch
-        .as_deref()
-        .map(str::trim)
-        .unwrap_or("")
-        .is_empty()
-    {
-        default_base(g, &top).await?;
+    match input.base_branch.as_deref().map(str::trim) {
+        Some(b) if !b.is_empty() => check_base(g, &top, b).await?,
+        _ => {
+            default_base(g, &top).await?;
+        }
     }
     input.repo_path = Some(s(&top).to_string());
     Ok(input)
+}
+
+/// Refuses anything that is not a plain branch name (`main:refs/heads/x`,
+/// spaces, `..`, `@{-1}`, a leading `-`, ...), so it is safe as a fetch
+/// refspec and as a revision.
+pub async fn check_base(g: &dyn Git, repo: &Path, base: &str) -> Result<(), String> {
+    let bad = || format!("invalid base branch name: {base:?}");
+    if base.is_empty() || base.starts_with('-') {
+        return Err(bad());
+    }
+    let o = g
+        .git(
+            &["check-ref-format", "--branch", base],
+            Some(repo),
+            GIT_TIMEOUT,
+        )
+        .await;
+    // `--branch` expands forms like `@{-1}`; only the identical name is plain.
+    if ok(&o) && o.stdout.trim_end_matches('\n') == base {
+        Ok(())
+    } else {
+        Err(bad())
+    }
 }
 
 fn slug(name: &str) -> String {
@@ -183,9 +203,7 @@ pub async fn ensure_worktree(
     path: &Path,
     base: &str,
 ) -> Result<String, String> {
-    if base.is_empty() || base.starts_with('-') {
-        return Err(format!("invalid base branch: {base:?}"));
-    }
+    check_base(g, repo, base).await?;
     // Best effort: offline or remote-less repos fall back to the local branch.
     let _ = g
         .git(&["fetch", "origin", base], Some(repo), FETCH_TIMEOUT)
@@ -284,7 +302,11 @@ pub async fn unsaved_work(g: &dyn Git, wt: &Path) -> Result<Option<String>, Stri
     if !ok(&rl) {
         return Err(first_err(&rl));
     }
-    let n: u64 = rl.stdout.trim().parse().unwrap_or(0);
+    let n: u64 = rl
+        .stdout
+        .trim()
+        .parse()
+        .map_err(|_| format!("unexpected rev-list output: {:?}", rl.stdout.trim()))?;
     Ok((n > 0).then(|| format!("{n} unpushed commit(s)")))
 }
 
