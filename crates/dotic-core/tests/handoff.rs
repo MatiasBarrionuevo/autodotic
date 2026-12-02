@@ -1424,9 +1424,8 @@ fn mcp_placeholder_mints_named_token() {
         .command
         .contains(&format!("--mcp-config '{}'", mcp.path.display())));
     assert!(!tk.command.contains(&mcp.token));
-    let listed = tokens::list_tokens(&env.store).unwrap();
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].name, name);
+    // The app's own token is not one the user manages.
+    assert!(tokens::list_tokens(&env.store).unwrap().is_empty());
     // Without the placeholder no token is minted.
     let id2 = project_task(&env, None, AgentPolicy::AgentOk);
     env.svc
@@ -1447,7 +1446,16 @@ fn mcp_placeholder_mints_named_token() {
         .hand_off(&Actor::Human, id2, None, LaunchTrigger::Manual)
         .unwrap();
     assert!(tk2.mcp.is_none());
-    assert_eq!(tokens::list_tokens(&env.store).unwrap().len(), 1);
+    // Finishing the first launch deleted its token; the second minted none.
+    assert_eq!(
+        tokens::verify_token(&env.store, &mcp.token, t0()).unwrap(),
+        None
+    );
+    assert!(env
+        .store
+        .dump_table_text("agent_tokens")
+        .unwrap()
+        .is_empty());
 }
 
 #[test]

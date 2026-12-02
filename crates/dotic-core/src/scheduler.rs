@@ -5,11 +5,12 @@
 
 use crate::checks::runner::{run_command, run_command_tracked, ProcessGroups};
 use crate::checks::{evaluate, Check, NotifyMode, RunOutput};
+use crate::launch_mcp::{remove_config, write_config};
 use crate::launchers::LaunchTrigger;
 use crate::notify::{Notification, Notifier};
 use crate::projects::TaskWorkspace;
 use crate::service::{
-    failure_reason, refusal_reason, CheckHandoff, HandoffTicket, LaunchOutcome, Service,
+    failure_reason, refusal_reason, CheckHandoff, HandoffTicket, LaunchMcp, LaunchOutcome, Service,
     WorkspacePlan,
 };
 use crate::workspace::{self, Git};
@@ -259,6 +260,7 @@ pub struct Scheduler {
     groups: ProcessGroups,
     /// Git and the worktrees root; `None` until `with_workspaces`.
     workspaces: Option<(Arc<dyn Git>, PathBuf)>,
+    mcp_port: Option<Arc<dyn Fn() -> u16 + Send + Sync>>,
     /// Workspaces a cleanup is working on.
     cleaning: Mutex<HashSet<i64>>,
 }
@@ -309,8 +311,16 @@ impl Scheduler {
             cancel: CancellationToken::new(),
             groups: ProcessGroups::default(),
             workspaces: None,
+            mcp_port: None,
             cleaning: Mutex::new(HashSet::new()),
         }
+    }
+
+    /// The auto-dotic MCP's current port, read at each launch (Settings can
+    /// move the server). Launches whose command has `{mcp_config}` need it.
+    pub fn with_mcp_port(mut self, port: Arc<dyn Fn() -> u16 + Send + Sync>) -> Self {
+        self.mcp_port = Some(port);
+        self
     }
 
     /// Launches for tasks whose project has a repo run in a worktree under
@@ -364,6 +374,7 @@ impl Scheduler {
             run_id,
             command,
             workspace,
+            mcp,
             ..
         } = ticket;
         let id = task.id;
@@ -381,21 +392,32 @@ impl Scheduler {
             None => Ok((launcher.working_dir.as_ref().map(PathBuf::from), None)),
         };
         let (output, interrupted) = match prepared {
-            Ok((dir, setup)) => {
-                let (out, interrupted) = self
-                    .runner
-                    .run_cancellable(
-                        &command,
-                        dir.as_deref(),
-                        Duration::from_secs(launcher.timeout_secs),
-                        cancel,
-                        &self.groups,
-                    )
-                    .await;
-                (with_setup_output(setup, out), interrupted)
-            }
+            Ok((dir, setup)) => match self.write_mcp_config(mcp.as_ref()) {
+                // A config that can't be written fails the run like git would.
+                Err(msg) => (with_setup_output(setup, failed_output(msg)), false),
+                Ok(()) => {
+                    let (out, interrupted) = self
+                        .runner
+                        .run_cancellable(
+                            &command,
+                            dir.as_deref(),
+                            Duration::from_secs(launcher.timeout_secs),
+                            cancel,
+                            &self.groups,
+                        )
+                        .await;
+                    (with_setup_output(setup, out), interrupted)
+                }
+            },
             Err(failed) => failed,
         };
+        // The token and its file go on every outcome, before the run is recorded.
+        if let Some(m) = &mcp {
+            remove_config(&m.path);
+        }
+        if let Err(e) = self.service.delete_launch_tokens(run_id) {
+            eprintln!("scheduler: deleting the token of launch {run_id} failed: {e}");
+        }
         let reason = failure_reason(&output, interrupted);
         let outcome = match self.service.finish_launch(run_id, output, interrupted) {
             Ok(o) => o,
@@ -419,6 +441,19 @@ impl Scheduler {
             self.notify_task(&task, body);
         }
         outcome
+    }
+
+    /// Writes the run's MCP config file (if its launcher uses one) with the
+    /// port the MCP server is listening on now.
+    fn write_mcp_config(&self, mcp: Option<&LaunchMcp>) -> std::result::Result<(), String> {
+        let Some(m) = mcp else {
+            return Ok(());
+        };
+        let Some(port) = &self.mcp_port else {
+            return Err("MCP port is not configured".into());
+        };
+        write_config(&m.path, port(), &m.token)
+            .map_err(|e| format!("could not write the MCP config: {e}"))
     }
 
     /// Creates or reuses the task's worktree, attaches it to the run and runs

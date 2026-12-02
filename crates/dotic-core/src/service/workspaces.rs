@@ -136,7 +136,7 @@ impl Service {
     /// and that launch re-creates the folder.
     pub fn workspace_removed(&self, id: i64) -> Result<bool> {
         let now = self.clock.now();
-        self.store.tx(|tx| {
+        let removed = self.store.tx(|tx| {
             if !wdb::is_cleanup_candidate(tx, id)? {
                 return Ok(false);
             }
@@ -144,8 +144,15 @@ impl Service {
             wdb::mark_removed(tx, id, now)?;
             w.removed_at = Some(now);
             log_workspace(tx, &Actor::System, "workspace_removed", &w, now)?;
+            crate::tokens::delete_workspace_tokens(tx, id)?;
             Ok(true)
-        })
+        })?;
+        if removed {
+            if let Some(dir) = &self.launch_mcp_dir {
+                crate::launch_mcp::remove_config(&dir.join(format!("continue-ws-{id}.json")));
+            }
+        }
+        Ok(removed)
     }
 
     /// Whether the sweep may still remove this workspace.

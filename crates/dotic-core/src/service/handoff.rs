@@ -338,10 +338,20 @@ pub struct WorkspacePlan {
 
 /// The per-run MCP config to write: the file path and the token it holds.
 /// The plaintext token lives only in memory and in that file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LaunchMcp {
     pub path: PathBuf,
     pub token: String,
+}
+
+// Hand-written so the plaintext token never reaches a log or panic message.
+impl std::fmt::Debug for LaunchMcp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LaunchMcp")
+            .field("path", &self.path)
+            .field("token", &"<redacted>")
+            .finish()
+    }
 }
 
 /// A random (version 4) UUID, lowercase, 8-4-4-4-12.
@@ -582,6 +592,7 @@ fn fire(
                 &format!("launch #{run_id} ({})", launcher.name),
                 now,
                 Some(run_id),
+                None,
             )?;
             Some(LaunchMcp {
                 path: dir.join(format!("run-{run_id}.json")),
@@ -1053,6 +1064,7 @@ impl Service {
                 return Ok(LaunchOutcome::Gone);
             };
             ldb::finish_launch_run(tx, run_id, now, &output, interrupted)?;
+            tokens::delete_launch_tokens(tx, run_id)?;
             let Some(before) = db::get_task(tx, run.task_id)? else {
                 return Ok(LaunchOutcome::Gone);
             };
@@ -1099,6 +1111,7 @@ impl Service {
         self.store.tx(|tx| {
             let mut ids = Vec::new();
             for run in ldb::mark_unfinished_interrupted(tx, now)? {
+                tokens::delete_launch_tokens(tx, run.id)?;
                 if ids.contains(&run.task_id) {
                     continue;
                 }
@@ -1112,6 +1125,40 @@ impl Service {
                 }
             }
             Ok(ids)
+        })
+    }
+
+    /// Deletes the token minted for a launch run (the launch ended or never
+    /// started).
+    pub fn delete_launch_tokens(&self, run_id: i64) -> Result<()> {
+        self.store.tx(|tx| tokens::delete_launch_tokens(tx, run_id))
+    }
+
+    /// The MCP config for "Continue in Terminal" on a run that has a
+    /// workspace. The Continue token's plaintext is gone after the file is
+    /// written, so any earlier one is deleted and a new one is minted under
+    /// the run's own token name, tied to the workspace and deleted with it.
+    /// The returned path is `<mcp_dir>/continue-ws-<workspace id>.json`; the
+    /// caller (which knows the MCP port) writes the file with `write_config`.
+    pub fn continue_mcp(&self, run_id: i64, mcp_dir: &Path) -> Result<LaunchMcp> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let run = ldb::get_launch_run(tx, run_id)?.ok_or(Error::NotFound)?;
+            let ws = run.workspace_id.ok_or_else(|| {
+                Error::Invalid(format!("launch #{run_id} has no workspace to continue in"))
+            })?;
+            tokens::delete_workspace_tokens(tx, ws)?;
+            let (_, token) = tokens::create_token_tx(
+                tx,
+                &format!("launch #{run_id} ({})", run.launcher_name),
+                now,
+                None,
+                Some(ws),
+            )?;
+            Ok(LaunchMcp {
+                path: mcp_dir.join(format!("continue-ws-{ws}.json")),
+                token,
+            })
         })
     }
 

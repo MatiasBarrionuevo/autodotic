@@ -2,6 +2,7 @@
 //! store, starts the scheduler and the MCP server.
 
 use crate::settings::Settings;
+use dotic_core::launch_mcp::clear_dir;
 use dotic_core::mcp::serve_mcp;
 use dotic_core::notify::Notifier;
 use dotic_core::scheduler::{Scheduler, ShellRunner, TICK_INTERVAL};
@@ -10,6 +11,7 @@ use dotic_core::workspace::ShellGit;
 use dotic_core::{Error, Store, SystemClock};
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -21,15 +23,25 @@ pub struct McpServer {
     service: Service,
     store: Arc<Store>,
     shutdown: Mutex<Option<CancellationToken>>,
+    /// The port the server is listening on now (0 until it has started);
+    /// updated on every successful start or restart.
+    port: Arc<AtomicU16>,
 }
 
 impl McpServer {
-    fn new(service: Service, store: Arc<Store>) -> McpServer {
+    fn new(service: Service, store: Arc<Store>, port: Arc<AtomicU16>) -> McpServer {
         McpServer {
             service,
             store,
             shutdown: Mutex::new(None),
+            port,
         }
+    }
+
+    /// The port currently being served.
+    #[cfg(test)]
+    pub fn current_port(&self) -> u16 {
+        self.port.load(Ordering::SeqCst)
     }
 
     /// Serves on `port`; only once the new listener is bound is the
@@ -58,6 +70,7 @@ impl McpServer {
         if let Some(t) = previous {
             t.cancel();
         }
+        self.port.store(addr.port(), Ordering::SeqCst);
         Ok(addr)
     }
 
@@ -114,14 +127,22 @@ pub async fn start_core(
 ) -> dotic_core::Result<CoreHandles> {
     std::fs::create_dir_all(data_dir)?;
     let store = Arc::new(Store::open(&data_dir.join(DB_FILE))?);
-    let service = Service::new(store.clone(), Arc::new(SystemClock));
+    let mcp_dir = data_dir.join("launch-mcp");
+    let service =
+        Service::new(store.clone(), Arc::new(SystemClock)).with_launch_mcp_dir(mcp_dir.clone());
     service.recover_interrupted_launches()?;
+    // Config files of runs that never finished hold dead tokens.
+    clear_dir(&mcp_dir);
+    // Read at each launch: Settings can restart the server on another port.
+    let port = Arc::new(AtomicU16::new(0));
+    let port_for_launches = port.clone();
     let scheduler_ref = Arc::new(
         Scheduler::new(service.clone(), Arc::new(ShellRunner), notifier)
-            .with_workspaces(Arc::new(ShellGit::new()), data_dir.join("worktrees")),
+            .with_workspaces(Arc::new(ShellGit::new()), data_dir.join("worktrees"))
+            .with_mcp_port(Arc::new(move || port_for_launches.load(Ordering::SeqCst))),
     );
     let scheduler = scheduler_ref.clone().spawn(TICK_INTERVAL);
-    let mcp = Arc::new(McpServer::new(service.clone(), store.clone()));
+    let mcp = Arc::new(McpServer::new(service.clone(), store.clone(), port));
     let mcp_status = mcp.start(settings.mcp_port).await;
     Ok(CoreHandles {
         service,
@@ -400,6 +421,25 @@ mod tests {
             .await
             .expect("old MCP server must keep answering");
         assert_eq!(st.status().as_u16(), 401);
+        core.mcp.stop();
+    }
+
+    #[tokio::test]
+    async fn current_port_follows_restarts_and_leftover_configs_are_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let leftover = dir.path().join("launch-mcp").join("run-9.json");
+        std::fs::create_dir_all(leftover.parent().unwrap()).unwrap();
+        std::fs::write(&leftover, "{}").unwrap();
+        let core = start_core(dir.path(), &settings(0), Arc::new(NoNotifier))
+            .await
+            .unwrap();
+        assert!(!leftover.exists());
+        assert_eq!(
+            core.mcp.current_port(),
+            core.mcp_status.clone().unwrap().port()
+        );
+        let new = core.mcp.start(0).await.unwrap();
+        assert_eq!(core.mcp.current_port(), new.port());
         core.mcp.stop();
     }
 }

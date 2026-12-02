@@ -34,6 +34,7 @@ pub(crate) fn insert_token_tx(
     hash: &str,
     now: DateTime<Utc>,
     launch_run_id: Option<i64>,
+    workspace_id: Option<i64>,
 ) -> Result<AgentToken> {
     let dup: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM agent_tokens WHERE name = ?1)",
@@ -46,8 +47,9 @@ pub(crate) fn insert_token_tx(
         )));
     }
     tx.execute(
-        "INSERT INTO agent_tokens (name, token_hash, created_at, launch_run_id) VALUES (?1, ?2, ?3, ?4)",
-        params![name, hash, now.to_rfc3339(), launch_run_id],
+        "INSERT INTO agent_tokens (name, token_hash, created_at, launch_run_id, workspace_id) \
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![name, hash, now.to_rfc3339(), launch_run_id, workspace_id],
     )?;
     Ok(AgentToken {
         id: tx.last_insert_rowid(),
@@ -56,6 +58,21 @@ pub(crate) fn insert_token_tx(
         last_used_at: None,
         revoked: false,
     })
+}
+
+/// Deletes the token minted for a launch run.
+pub(crate) fn delete_run_tokens_tx(tx: &rusqlite::Transaction, run_id: i64) -> Result<()> {
+    tx.execute(
+        "DELETE FROM agent_tokens WHERE launch_run_id = ?1",
+        [run_id],
+    )?;
+    Ok(())
+}
+
+/// Deletes the Continue tokens of a workspace.
+pub(crate) fn delete_workspace_tokens_tx(tx: &rusqlite::Transaction, ws_id: i64) -> Result<()> {
+    tx.execute("DELETE FROM agent_tokens WHERE workspace_id = ?1", [ws_id])?;
+    Ok(())
 }
 
 impl Store {
@@ -120,7 +137,8 @@ impl Store {
     pub(crate) fn all_tokens(&self) -> Result<Vec<AgentToken>> {
         let conn = self.lock();
         let mut stmt = conn.prepare(&format!(
-            "SELECT {COLS} FROM agent_tokens ORDER BY created_at, id"
+            "SELECT {COLS} FROM agent_tokens \
+             WHERE launch_run_id IS NULL AND workspace_id IS NULL ORDER BY created_at, id"
         ))?;
         let raws = stmt
             .query_map([], row_to_token)?
