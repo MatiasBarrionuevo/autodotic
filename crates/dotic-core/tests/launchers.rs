@@ -493,7 +493,7 @@ fn launcher_changes_are_logged_without_task() {
     let n = store
         .tx(|tx| {
             Ok(tx.query_row(
-                "SELECT group_concat(action) FROM activity WHERE task_id IS NULL AND actor <> 'system'",
+                "SELECT group_concat(action) FROM activity WHERE task_id IS NULL",
                 [],
                 |r| r.get::<_, String>(0),
             )?)

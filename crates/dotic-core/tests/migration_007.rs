@@ -122,7 +122,25 @@ fn upgrades_v1_db() {
                 [],
                 |r| r.get(0),
             )?;
-            assert_eq!(n, 2);
+            // Only the edited `git + gh` seed is logged; `read-only` is untouched.
+            assert_eq!(n, 1);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn fresh_install_logs_no_seed_upgrade() {
+    let store = Store::open_at_version(&temp_db("fresh"), 6).unwrap();
+    store.migrate_to_latest().unwrap();
+    store
+        .tx(|tx| {
+            let n: i64 = tx.query_row("SELECT COUNT(*) FROM activity", [], |r| r.get(0))?;
+            assert_eq!(n, 0);
+            // The upgrade itself still applied to both seeds.
+            let ls = ldb::list_launchers(tx)?;
+            assert!(ls.iter().any(|l| l.name == "code" && l.needs_repo));
+            assert!(ls.iter().any(|l| l.name == "read-only" && l.needs_repo));
             Ok(())
         })
         .unwrap();

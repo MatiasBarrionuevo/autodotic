@@ -72,8 +72,13 @@ CREATE INDEX idx_launchers_project ON launchers(project_id);
 
 -- Upgrade the two 005 seeds in place (matched by name, whatever their command).
 -- The previous row goes to the activity log so an edited command can be recovered.
+-- `pristine`: still exactly the 005 seed (command unchanged, disabled, not default);
+-- only a seed that differs is logged, since only then is there anything to recover.
 CREATE TEMP TABLE seed_before AS
 SELECT id,
+       (enabled = 0 AND is_default = 0 AND command = CASE name
+          WHEN 'read-only' THEN 'claude -p "Work on AuTo-DoTic task #{id}: claim it, follow its notes, comment what you did, then complete it." --allowedTools "Read,Grep,Glob,mcp__auto-dotic"'
+          ELSE 'claude -p "Work on AuTo-DoTic task #{id}: claim it, follow its notes, comment what you did, then complete it." --allowedTools "Read,Edit,Grep,Glob,Bash(git:*),Bash(gh:*),mcp__auto-dotic"' END) AS pristine,
        json_object('id', id, 'name', name, 'command', command, 'working_dir', working_dir,
                    'timeout_secs', timeout_secs, 'is_default', json(CASE WHEN is_default THEN 'true' ELSE 'false' END),
                    'enabled', json(CASE WHEN enabled THEN 'true' ELSE 'false' END),
@@ -110,6 +115,6 @@ SELECT NULL, 'system', 'launcher_updated', b.j,
                    'project_id', NULL, 'needs_repo', json('true'),
                    'created_at', l.created_at, 'updated_at', l.updated_at),
        l.updated_at
-FROM seed_before b JOIN launchers l ON l.id = b.id ORDER BY b.id;
+FROM seed_before b JOIN launchers l ON l.id = b.id WHERE NOT b.pristine ORDER BY b.id;
 
 DROP TABLE seed_before;
