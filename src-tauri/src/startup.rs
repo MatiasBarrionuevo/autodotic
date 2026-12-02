@@ -39,7 +39,6 @@ impl McpServer {
     }
 
     /// The port currently being served.
-    #[cfg(test)]
     pub fn current_port(&self) -> u16 {
         self.port.load(Ordering::SeqCst)
     }
