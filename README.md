@@ -89,25 +89,39 @@ disarmed.
 
 A **launcher** is the shell command that starts the agent. You write it and
 approve it in Settings; agents can see launchers but never create or edit them.
-Only `{id}` is replaced, with the task's number. Task titles, notes and
+Only `{id}` is replaced, with the task's number (plus the app-managed
+`{session_id}`, `{add_dirs}` and `{mcp_config}`). Task titles, notes and
 anything an agent wrote never reach the shell. Any other `{` or `}` is literal,
 and a command without `{id}` can't be saved. What the agent may do is decided by
 the tool grants in the command itself (`--allowedTools`), so read them before you
-enable a launcher. Two starters are included, both disabled until you enable them:
+enable a launcher. Three starters are included, all disabled after upgrade, and
+they live under Projects → General:
 
 - `read-only`: `Read,Grep,Glob` plus the AuTo-DoTic tools.
-- `git + gh`: also `Edit`, `git` and `gh`.
+- `code`: also `Write`, `Edit`, `git` and `gh pr`, to push a branch and open a
+  draft PR.
+- `code + tests`: like `code`, plus your test command. It contains the marker
+  `<your test command>`; replace it (copy the launcher into a project and edit
+  the copy) before it can be enabled.
 
-The launched agent needs the AuTo-DoTic server in its own Claude Code config,
-at user scope so it works from any directory, with its own token (create one in
-Settings, for example `claude-launcher`):
+Launches get the AuTo-DoTic MCP server from the app itself through
+`{mcp_config}`, with a per-run token, so nothing needs installing for launches.
+The `claude mcp add` snippet above is only for your own interactive Claude
+sessions.
 
-```sh
-claude mcp add --scope user --transport http auto-dotic http://127.0.0.1:47821/mcp \
-  --header "Authorization: Bearer <token>"
-```
+### Projects and worktrees
 
-The server must be named `auto-dotic`: the starters allow `mcp__auto-dotic`.
+The Projects tab holds a project per codebase: its repos (path and base branch,
+for example `main`) and its own launchers. Each hand-off for a repo-backed
+launcher runs in its own git worktree under `<app data dir>/worktrees`, so your
+checkout is never touched. An optional per-project setup command (for example
+`pnpm install --frozen-lockfile`) runs in the worktree before the agent starts.
+Launchers under General have no project and no worktree.
+
+On a task with an agent launch, the Agent work panel has Read (the transcript)
+and Continue in Terminal (resume the session there). When the task is marked
+done or cancelled the worktree is removed automatically on the next tick; it is
+kept, with a "Kept..." note, if it has unpushed commits or uncommitted changes.
 
 Details:
 
@@ -186,13 +200,12 @@ End-to-end check with a real agent (not automated):
 6. Approve it: you get one notification within about 75 seconds and no repeat on
    the following runs.
 7. Ask the agent to change the command: the check goes back to Pending and runs stop.
-8. Create a token `claude-launcher`, run the user-scope `claude mcp add` from
-   "Hand-off and launchers", then review the launchers in Settings and tick
-   "Enabled" on `git + gh` first (step 9 needs `gh`); the first launcher you
-   enable becomes the default, so that is `git + gh`. Then review and enable
-   `read-only` too (step 11).
+8. Review the launchers under Projects → General and tick "Enabled" on `code`
+   first (step 9 needs `gh`); the first launcher you enable becomes the default.
+   Then review and enable `read-only` too (step 11). Nothing needs installing
+   for launches.
 9. Create a task "List my open PRs and comment them here" (human-only), tick
-   "launch agent", pick `git + gh` and press "Make agent-ok". The agent runs,
+   "launch agent", pick `code` and press "Make agent-ok". The agent runs,
    comments, completes the task, and you get a notification.
 10. Arm a time hand-off on another task 2 minutes out. It fires once, at that time.
 11. Ask an agent to propose a hand-off check `test -f /tmp/go` (exit code == 0,
@@ -210,6 +223,17 @@ End-to-end check with a real agent (not automated):
     task, with both changes merged.
 15. Reject that card, then have the agent resend the identical proposal: it is
     refused with "add a comment instead". A different proposal opens a new card.
+
+16. Projects tab: create project "London" with your repo, base `main`, and setup
+    command `pnpm install --frozen-lockfile`.
+17. Copy `code + tests` into London, replace `<your test command>`, and enable it.
+18. Hand off a test task to it. A worktree appears under
+    `<app data dir>/worktrees`, and your checkout's branch and status stay
+    unchanged.
+19. In the task's Agent work panel, press Read to see the transcript, then
+    Continue in Terminal to resume the session.
+20. Mark the task done: Continue disappears and the worktree is removed on the
+    next tick, or stays with "Kept..." if it has unpushed commits.
 
 ## Layout
 
