@@ -36,6 +36,7 @@ pub use projects::ProjectInput;
 pub(crate) use projects::{canonical, project_for_task};
 mod proposals;
 pub use proposals::{ApproveAllResult, EditOutcome, ProposalView};
+mod workspaces;
 
 #[derive(Debug, Clone)]
 pub struct NewTask {

@@ -1,0 +1,150 @@
+//! Bookkeeping for per-task worktrees: the rows the scheduler records while
+//! preparing a launch and while sweeping closed tasks. Git itself runs in the
+//! scheduler, outside any transaction.
+
+use super::Service;
+use crate::projects::{Project, TaskWorkspace};
+use crate::store::projects as pdb;
+use crate::store::tasks as db;
+use crate::store::workspaces as wdb;
+use crate::{ActivityEntry, Actor, Error, Result};
+use chrono::{DateTime, Utc};
+use rusqlite::Transaction;
+use std::path::Path;
+
+use super::WorkspacePlan;
+
+/// Logs a workspace action on its task by the app, with the workspace (and
+/// the keep reason, when there is one) as `after`.
+fn log_workspace(
+    tx: &Transaction,
+    actor: &Actor,
+    action: &str,
+    w: &TaskWorkspace,
+    at: DateTime<Utc>,
+) -> Result<()> {
+    let after = serde_json::to_value(w).map_err(|e| Error::Invalid(format!("bad json: {e}")))?;
+    db::insert_activity(
+        tx,
+        &ActivityEntry {
+            id: 0,
+            task_id: Some(w.task_id),
+            actor: actor.clone(),
+            action: action.into(),
+            before: None,
+            after: Some(after),
+            at,
+        },
+    )?;
+    Ok(())
+}
+
+fn load_ws(tx: &Transaction, id: i64) -> Result<TaskWorkspace> {
+    wdb::get_workspace(tx, id)?.ok_or(Error::NotFound)
+}
+
+impl Service {
+    /// The task's live workspace for `repo_path`, if any.
+    pub fn live_workspace(&self, task_id: i64, repo_path: &str) -> Result<Option<TaskWorkspace>> {
+        self.store
+            .tx(|tx| wdb::live_workspace(tx, task_id, repo_path))
+    }
+
+    /// The project a workspace plan was made for.
+    pub fn workspace_project(&self, plan: &WorkspacePlan) -> Result<Project> {
+        self.store.tx(|tx| {
+            pdb::get_project(tx, plan.project_id)?
+                .ok_or_else(|| Error::Invalid("the task's project no longer exists".into()))
+        })
+    }
+
+    /// Records the worktree just made at `path`: the task's live row for the
+    /// repo when it points there (setup must run again: the folder is new),
+    /// else a new row (logged `workspace_created`). A live row elsewhere (the
+    /// project was renamed) is marked removed first.
+    pub fn begin_workspace(
+        &self,
+        task_id: i64,
+        plan: &WorkspacePlan,
+        path: &Path,
+        base_ref: &str,
+    ) -> Result<TaskWorkspace> {
+        let now = self.clock.now();
+        let path = path.to_string_lossy().into_owned();
+        self.store.tx(|tx| {
+            if let Some(mut w) = wdb::live_workspace(tx, task_id, &plan.repo_path)? {
+                if w.path == path {
+                    if w.setup_ok {
+                        wdb::set_setup_ok(tx, w.id, false)?;
+                        w.setup_ok = false;
+                    }
+                    return Ok(w);
+                }
+                wdb::mark_removed(tx, w.id, now)?;
+                w.removed_at = Some(now);
+                log_workspace(tx, &Actor::System, "workspace_removed", &w, now)?;
+            }
+            let mut w = TaskWorkspace {
+                id: 0,
+                task_id,
+                project_id: Some(plan.project_id),
+                repo_path: plan.repo_path.clone(),
+                path: path.clone(),
+                base_ref: base_ref.to_string(),
+                setup_ok: false,
+                created_at: now,
+                removed_at: None,
+                keep_reason: None,
+            };
+            w.id = wdb::insert_workspace(tx, &w)?;
+            log_workspace(tx, &Actor::System, "workspace_created", &w, now)?;
+            Ok(w)
+        })
+    }
+
+    pub fn workspace_setup_done(&self, id: i64, ok: bool) -> Result<()> {
+        self.store.tx(|tx| wdb::set_setup_ok(tx, id, ok))
+    }
+
+    /// Records that a launch run uses this workspace.
+    pub fn attach_workspace(&self, run_id: i64, ws_id: i64) -> Result<()> {
+        self.store
+            .tx(|tx| wdb::set_run_workspace(tx, run_id, ws_id))
+    }
+
+    /// Keeps the workspace for `reason`. Returns whether it was not kept
+    /// already (only then is it logged and worth a notification).
+    pub fn keep_workspace(&self, id: i64, reason: &str) -> Result<bool> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let mut w = load_ws(tx, id)?;
+            if w.keep_reason.is_some() || w.removed_at.is_some() {
+                return Ok(false);
+            }
+            wdb::set_keep_reason(tx, id, Some(reason))?;
+            w.keep_reason = Some(reason.to_string());
+            log_workspace(tx, &Actor::System, "workspace_kept", &w, now)?;
+            Ok(true)
+        })
+    }
+
+    /// Marks the workspace removed (its folder is gone) and logs it.
+    pub fn workspace_removed(&self, id: i64) -> Result<()> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let mut w = load_ws(tx, id)?;
+            if w.removed_at.is_some() {
+                return Ok(());
+            }
+            wdb::mark_removed(tx, id, now)?;
+            w.removed_at = Some(now);
+            log_workspace(tx, &Actor::System, "workspace_removed", &w, now)
+        })
+    }
+
+    /// Live, unkept workspaces of done or cancelled tasks with no launch
+    /// still running.
+    pub fn workspace_cleanup_candidates(&self) -> Result<Vec<TaskWorkspace>> {
+        self.store.tx(wdb::cleanup_candidates)
+    }
+}

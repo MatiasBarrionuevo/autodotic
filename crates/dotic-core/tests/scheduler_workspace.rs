@@ -1,0 +1,508 @@
+#![cfg(unix)]
+//! Launches run in the task's worktree (real git in temp dirs, scripted
+//! launcher runs), and the tick's cleanup sweep removes worktrees of closed
+//! tasks unless they hold unsaved work.
+
+use chrono::{TimeZone, Utc};
+use dotic_core::checks::RunOutput;
+use dotic_core::launchers::{LaunchRun, LaunchTrigger};
+use dotic_core::notify::RecordingNotifier;
+use dotic_core::projects::Project;
+use dotic_core::scheduler::{FakeRunner, Scheduler};
+use dotic_core::service::*;
+use dotic_core::workspace::{worktree_dir, ShellGit};
+use dotic_core::*;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Duration;
+
+fn sh(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn tmp(label: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let p = std::env::temp_dir().join(format!(
+        "dotic-schedws-{label}-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).unwrap();
+    p.canonicalize().unwrap()
+}
+
+fn config(dir: &Path) {
+    sh(dir, &["config", "user.name", "T"]);
+    sh(dir, &["config", "user.email", "t@example.com"]);
+    sh(dir, &["config", "commit.gpgsign", "false"]);
+}
+
+/// Bare origin with `main`; returns (base dir, clone).
+fn repo(label: &str) -> (PathBuf, PathBuf) {
+    let base = tmp(label);
+    let origin = base.join("origin.git");
+    sh(&base, &["init", "--bare", "-b", "main", "origin.git"]);
+    let seed = base.join("seed");
+    sh(&base, &["clone", origin.to_str().unwrap(), "seed"]);
+    config(&seed);
+    sh(&seed, &["checkout", "-b", "main"]);
+    std::fs::write(seed.join("a.txt"), "one\n").unwrap();
+    sh(&seed, &["add", "."]);
+    sh(&seed, &["commit", "-m", "init"]);
+    sh(&seed, &["push", "origin", "main"]);
+    let main = base.join("main");
+    sh(&base, &["clone", origin.to_str().unwrap(), "main"]);
+    config(&main);
+    (base, main)
+}
+
+struct Env {
+    svc: Service,
+    runner: Arc<FakeRunner>,
+    notes: Arc<RecordingNotifier>,
+    sched: Arc<Scheduler>,
+    root: PathBuf,
+    repo: PathBuf,
+    project: Project,
+    l: i64,
+}
+
+fn setup(label: &str, setup_cmd: Option<&str>, runner: FakeRunner) -> Env {
+    let (base, repo) = repo(label);
+    let clock = Arc::new(FakeClock::new(
+        Utc.with_ymd_and_hms(2026, 12, 2, 9, 0, 0).unwrap(),
+    ));
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let svc = Service::new(store, clock);
+    let project = svc
+        .create_project(
+            &Actor::Human,
+            ProjectInput {
+                name: "My App".into(),
+                repo_path: Some(repo.to_str().unwrap().into()),
+                base_branch: None,
+                extra_dirs: vec![],
+                setup_command: setup_cmd.map(String::from),
+                setup_timeout_secs: None,
+                default_launcher_id: None,
+            },
+        )
+        .unwrap();
+    let l = svc
+        .create_launcher(
+            &Actor::Human,
+            LauncherInput {
+                project_id: None,
+                needs_repo: false,
+                name: "L".into(),
+                command: "run {id}".into(),
+                // Ignored: the task's project has a repo.
+                working_dir: Some(base.to_str().unwrap().into()),
+                timeout_secs: None,
+                enabled: true,
+            },
+        )
+        .unwrap()
+        .id;
+    let runner = Arc::new(runner);
+    let notes = Arc::new(RecordingNotifier::default());
+    let root = base.join("worktrees");
+    let sched = scheduler(&svc, &runner, &notes, &root);
+    Env {
+        svc,
+        runner,
+        notes,
+        sched,
+        root,
+        repo,
+        project,
+        l,
+    }
+}
+
+fn scheduler(
+    svc: &Service,
+    runner: &Arc<FakeRunner>,
+    notes: &Arc<RecordingNotifier>,
+    root: &Path,
+) -> Arc<Scheduler> {
+    Arc::new(
+        Scheduler::new(svc.clone(), runner.clone(), notes.clone()).with_workspaces(
+            Arc::new(ShellGit::with_shell("/bin/sh")),
+            root.to_path_buf(),
+        ),
+    )
+}
+
+fn task(env: &Env) -> i64 {
+    env.svc
+        .create_task(
+            &Actor::Human,
+            NewTask {
+                title: "Fix it".into(),
+                notes: String::new(),
+                due_at: None,
+                remind_at: None,
+                project: Some("My App".into()),
+                tags: vec![],
+                source: None,
+                agent_policy: None,
+            },
+        )
+        .unwrap()
+        .id
+}
+
+fn ticket(env: &Env, id: i64) -> HandoffTicket {
+    env.svc
+        .hand_off(&Actor::Human, id, Some(env.l), LaunchTrigger::Manual)
+        .unwrap()
+}
+
+fn runs(env: &Env, id: i64) -> Vec<LaunchRun> {
+    env.svc
+        .list_launch_runs(&Actor::Human, Some(id), None, 50)
+        .unwrap()
+}
+
+fn wt(env: &Env, id: i64) -> PathBuf {
+    worktree_dir(&env.root, &env.project, id)
+}
+
+fn out(code: i32, stderr: &str) -> RunOutput {
+    RunOutput {
+        exit_code: Some(code),
+        stdout: String::new(),
+        stderr: stderr.into(),
+        timed_out: false,
+        truncated: false,
+    }
+}
+
+fn agent() -> Actor {
+    Actor::Agent("code".into())
+}
+
+async fn tick(env: &Env) {
+    env.sched.tick().unwrap().finish().await;
+}
+
+fn activity(env: &Env, id: i64) -> Vec<(Actor, String)> {
+    env.svc
+        .get_task(&Actor::Human, id)
+        .unwrap()
+        .activity
+        .into_iter()
+        .map(|a| (a.actor, a.action))
+        .collect()
+}
+
+#[tokio::test]
+async fn launch_runs_launcher_in_worktree() {
+    let env = setup("inwt", None, FakeRunner::with_exit_codes(&[0]));
+    let id = task(&env);
+    env.sched.launch(ticket(&env, id)).await;
+
+    let dir = wt(&env, id);
+    assert_eq!(env.runner.dirs(), vec![Some(dir.clone())]);
+    assert_ne!(dir, env.repo);
+    assert!(dir.join("a.txt").exists());
+    let run = &runs(&env, id)[0];
+    let ws = run.workspace_id.expect("run has a workspace");
+    let live = env
+        .svc
+        .live_workspace(id, env.repo.to_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(live.id, ws);
+    assert_eq!(live.path, dir.to_str().unwrap());
+    assert_eq!(live.base_ref, "origin/main");
+}
+
+#[tokio::test]
+async fn relaunch_reuses_worktree_and_skips_setup() {
+    let env = setup(
+        "reuse",
+        Some("make deps"),
+        FakeRunner::with_exit_codes(&[0]),
+    );
+    let id = task(&env);
+    env.sched.launch(ticket(&env, id)).await;
+    std::fs::write(wt(&env, id).join("marker"), "x").unwrap();
+    env.sched.launch(ticket(&env, id)).await;
+
+    assert_eq!(env.runner.commands(), vec!["make deps", "run 1", "run 1"]);
+    assert!(wt(&env, id).join("marker").exists(), "reused as is");
+    let r = runs(&env, id);
+    assert_eq!(r.len(), 2);
+    assert_eq!(r[0].workspace_id, r[1].workspace_id);
+    assert!(r[0].workspace_id.is_some());
+}
+
+#[tokio::test]
+async fn setup_failure_fails_run_without_launcher() {
+    let env = setup(
+        "setupfail",
+        Some("make deps"),
+        FakeRunner::with_outputs(vec![out(2, "\nnpm ERR! missing lockfile\nmore")]),
+    );
+    let id = task(&env);
+    let outcome = env.sched.launch(ticket(&env, id)).await;
+
+    assert_eq!(
+        outcome,
+        LaunchOutcome::Failed("setup: npm ERR! missing lockfile".into())
+    );
+    assert_eq!(env.runner.commands(), vec!["make deps"]);
+    assert_eq!(env.runner.dirs(), vec![Some(wt(&env, id))]);
+    let run = &runs(&env, id)[0];
+    assert!(run.ended_at.is_some());
+    assert!(run.output.as_ref().unwrap().stderr.starts_with("setup: "));
+    let ws = env
+        .svc
+        .live_workspace(id, env.repo.to_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert!(!ws.setup_ok);
+    assert!(
+        env.notes
+            .all()
+            .iter()
+            .any(|n| n.body
+                == format!("⚠️ Launch failed for #{id}: setup: npm ERR! missing lockfile"))
+    );
+}
+
+#[tokio::test]
+async fn setup_reruns_after_interrupted_setup() {
+    let env = setup(
+        "interrupt",
+        Some("make deps"),
+        FakeRunner::with_exit_codes(&[0]).delayed(Duration::from_secs(60)),
+    );
+    let id = task(&env);
+    let sched = env.sched.clone();
+    let t = ticket(&env, id);
+    let h = tokio::spawn(async move { sched.launch(t).await });
+    while env.runner.calls() < 1 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    env.sched.shutdown();
+    assert_eq!(h.await.unwrap(), LaunchOutcome::Interrupted);
+    assert_eq!(env.runner.commands(), vec!["make deps"]);
+    let ws = env
+        .svc
+        .live_workspace(id, env.repo.to_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert!(!ws.setup_ok);
+
+    // Next app start: setup runs again, then the launcher.
+    let runner = Arc::new(FakeRunner::with_exit_codes(&[0]));
+    let sched = scheduler(&env.svc, &runner, &env.notes, &env.root);
+    sched.launch(ticket(&env, id)).await;
+    assert_eq!(runner.commands(), vec!["make deps", "run 1"]);
+    let ws = env
+        .svc
+        .live_workspace(id, env.repo.to_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert!(ws.setup_ok);
+}
+
+#[tokio::test]
+async fn git_failure_fails_run() {
+    let env = setup("gitfail", None, FakeRunner::with_exit_codes(&[0]));
+    let id = task(&env);
+    std::fs::remove_dir_all(&env.repo).unwrap();
+    let outcome = env.sched.launch(ticket(&env, id)).await;
+
+    assert!(
+        matches!(&outcome, LaunchOutcome::Failed(r) if r.contains(env.repo.to_str().unwrap())),
+        "{outcome:?}"
+    );
+    assert!(env.runner.commands().is_empty(), "launcher never started");
+    assert!(runs(&env, id)[0].ended_at.is_some());
+}
+
+#[tokio::test]
+async fn launch_without_workspaces_configured_fails() {
+    let env = setup("noconf", None, FakeRunner::with_exit_codes(&[0]));
+    let sched = Arc::new(Scheduler::new(
+        env.svc.clone(),
+        env.runner.clone(),
+        env.notes.clone(),
+    ));
+    let id = task(&env);
+    let outcome = sched.launch(ticket(&env, id)).await;
+    assert_eq!(
+        outcome,
+        LaunchOutcome::Failed("workspaces are not configured".into())
+    );
+    assert!(env.runner.commands().is_empty());
+}
+
+#[tokio::test]
+async fn done_task_worktree_removed_on_tick() {
+    let env = setup("done", None, FakeRunner::with_exit_codes(&[0]));
+    let id = task(&env);
+    env.sched.launch(ticket(&env, id)).await;
+    let dir = wt(&env, id);
+    tick(&env).await;
+    assert!(dir.exists(), "open task keeps its worktree");
+
+    env.svc.complete_task(&Actor::Human, id).unwrap();
+    tick(&env).await;
+    assert!(!dir.exists());
+    assert!(!sh(&env.repo, &["worktree", "list"]).contains(dir.to_str().unwrap()));
+    assert!(env
+        .svc
+        .live_workspace(id, env.repo.to_str().unwrap())
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn not_removed_while_launch_running_then_removed_after() {
+    let env = setup(
+        "running",
+        None,
+        FakeRunner::with_exit_codes(&[0]).delayed(Duration::from_millis(1500)),
+    );
+    let id = task(&env);
+    let sched = env.sched.clone();
+    let t = ticket(&env, id);
+    let h = tokio::spawn(async move { sched.launch(t).await });
+    while env.runner.calls() < 1 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // The agent completes the task before its process exits.
+    env.svc.claim_task(&agent(), id).unwrap();
+    env.svc.complete_task(&agent(), id).unwrap();
+    tick(&env).await;
+    assert!(
+        wt(&env, id).exists(),
+        "never removed under a running launch"
+    );
+
+    assert_eq!(h.await.unwrap(), LaunchOutcome::Completed);
+    tick(&env).await;
+    assert!(!wt(&env, id).exists());
+}
+
+#[tokio::test]
+async fn kept_with_unpushed_commit_notifies_once() {
+    let env = setup("kept", None, FakeRunner::with_exit_codes(&[0]));
+    let id = task(&env);
+    env.sched.launch(ticket(&env, id)).await;
+    let dir = wt(&env, id);
+    config(&dir);
+    std::fs::write(dir.join("b.txt"), "work\n").unwrap();
+    sh(&dir, &["add", "."]);
+    sh(&dir, &["commit", "-m", "agent work"]);
+    env.svc.complete_task(&Actor::Human, id).unwrap();
+
+    tick(&env).await;
+    tick(&env).await;
+    assert!(dir.exists());
+    let kept: Vec<_> = env
+        .notes
+        .all()
+        .into_iter()
+        .filter(|n| n.body.starts_with("Kept workspace"))
+        .collect();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        kept[0].body,
+        format!("Kept workspace for #{id}: 1 unpushed commit(s)")
+    );
+    let ws = env
+        .svc
+        .live_workspace(id, env.repo.to_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(ws.keep_reason.as_deref(), Some("1 unpushed commit(s)"));
+}
+
+#[tokio::test]
+async fn cancelled_task_also_cleaned() {
+    let env = setup("cancel", None, FakeRunner::with_exit_codes(&[0]));
+    let id = task(&env);
+    env.sched.launch(ticket(&env, id)).await;
+    env.svc
+        .update_task(
+            &Actor::Human,
+            id,
+            TaskPatch {
+                status: Some(Status::Cancelled),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    tick(&env).await;
+    assert!(!wt(&env, id).exists());
+}
+
+#[tokio::test]
+async fn missing_folder_is_just_marked_removed() {
+    let env = setup("gone", None, FakeRunner::with_exit_codes(&[0]));
+    let id = task(&env);
+    env.sched.launch(ticket(&env, id)).await;
+    std::fs::remove_dir_all(wt(&env, id)).unwrap();
+    env.svc.complete_task(&Actor::Human, id).unwrap();
+    tick(&env).await;
+    assert!(env
+        .svc
+        .live_workspace(id, env.repo.to_str().unwrap())
+        .unwrap()
+        .is_none());
+    assert!(!sh(&env.repo, &["worktree", "list"]).contains("task-"));
+}
+
+#[tokio::test]
+async fn workspace_activity_logged() {
+    let env = setup("activity", None, FakeRunner::with_exit_codes(&[0]));
+    // One task kept, then removed after its work is pushed.
+    let id = task(&env);
+    env.sched.launch(ticket(&env, id)).await;
+    let dir = wt(&env, id);
+    config(&dir);
+    std::fs::write(dir.join("b.txt"), "work\n").unwrap();
+    sh(&dir, &["add", "."]);
+    sh(&dir, &["commit", "-m", "agent work"]);
+    env.svc.complete_task(&Actor::Human, id).unwrap();
+    tick(&env).await;
+    tick(&env).await;
+
+    let sys: Vec<String> = activity(&env, id)
+        .into_iter()
+        .filter(|(a, act)| *a == Actor::System && act.starts_with("workspace_"))
+        .map(|(_, act)| act)
+        .collect();
+    assert_eq!(sys, vec!["workspace_created", "workspace_kept"]);
+
+    // Another task whose worktree is clean: created then removed.
+    let id2 = task(&env);
+    env.sched.launch(ticket(&env, id2)).await;
+    env.svc.complete_task(&Actor::Human, id2).unwrap();
+    tick(&env).await;
+    let sys: Vec<String> = activity(&env, id2)
+        .into_iter()
+        .filter(|(a, act)| *a == Actor::System && act.starts_with("workspace_"))
+        .map(|(_, act)| act)
+        .collect();
+    assert_eq!(sys, vec!["workspace_created", "workspace_removed"]);
+}

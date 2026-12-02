@@ -6,6 +6,7 @@ use dotic_core::mcp::serve_mcp;
 use dotic_core::notify::Notifier;
 use dotic_core::scheduler::{Scheduler, ShellRunner, TICK_INTERVAL};
 use dotic_core::service::Service;
+use dotic_core::workspace::ShellGit;
 use dotic_core::{Error, Store, SystemClock};
 use std::net::SocketAddr;
 use std::path::Path;
@@ -115,11 +116,10 @@ pub async fn start_core(
     let store = Arc::new(Store::open(&data_dir.join(DB_FILE))?);
     let service = Service::new(store.clone(), Arc::new(SystemClock));
     service.recover_interrupted_launches()?;
-    let scheduler_ref = Arc::new(Scheduler::new(
-        service.clone(),
-        Arc::new(ShellRunner),
-        notifier,
-    ));
+    let scheduler_ref = Arc::new(
+        Scheduler::new(service.clone(), Arc::new(ShellRunner), notifier)
+            .with_workspaces(Arc::new(ShellGit::new()), data_dir.join("worktrees")),
+    );
     let scheduler = scheduler_ref.clone().spawn(TICK_INTERVAL);
     let mcp = Arc::new(McpServer::new(service.clone(), store.clone()));
     let mcp_status = mcp.start(settings.mcp_port).await;
@@ -185,8 +185,8 @@ mod tests {
                 .create_launcher(
                     &Actor::Human,
                     dotic_core::service::LauncherInput {
-project_id: None,
-needs_repo: false,
+                        project_id: None,
+                        needs_repo: false,
                         name: "l".into(),
                         command: "true {id}".into(),
                         working_dir: None,

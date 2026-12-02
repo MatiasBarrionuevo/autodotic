@@ -7,13 +7,16 @@ use crate::checks::runner::{run_command, run_command_tracked, ProcessGroups};
 use crate::checks::{evaluate, Check, NotifyMode, RunOutput};
 use crate::launchers::LaunchTrigger;
 use crate::notify::{Notification, Notifier};
+use crate::projects::TaskWorkspace;
 use crate::service::{
     failure_reason, refusal_reason, CheckHandoff, HandoffTicket, LaunchOutcome, Service,
+    WorkspacePlan,
 };
+use crate::workspace::{self, Git};
 use crate::{Actor, Error, Result};
 use async_trait::async_trait;
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -95,6 +98,7 @@ pub struct FakeRunner {
     calls: std::sync::atomic::AtomicUsize,
     finished: std::sync::atomic::AtomicUsize,
     commands: Mutex<Vec<String>>,
+    dirs: Mutex<Vec<Option<PathBuf>>>,
 }
 
 #[cfg(feature = "testing")]
@@ -107,6 +111,7 @@ impl FakeRunner {
             calls: Default::default(),
             finished: Default::default(),
             commands: Default::default(),
+            dirs: Default::default(),
         }
     }
 
@@ -141,16 +146,25 @@ impl FakeRunner {
             .unwrap_or_else(|p| p.into_inner())
             .clone()
     }
+
+    /// The working directory of every run, in order.
+    pub fn dirs(&self) -> Vec<Option<PathBuf>> {
+        self.dirs.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
 }
 
 #[cfg(feature = "testing")]
 #[async_trait]
 impl CommandRunner for FakeRunner {
-    async fn run(&self, cmd: &str, _dir: Option<&Path>, _timeout: Duration) -> RunOutput {
+    async fn run(&self, cmd: &str, dir: Option<&Path>, _timeout: Duration) -> RunOutput {
         self.commands
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .push(cmd.to_string());
+        self.dirs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(dir.map(Path::to_path_buf));
         let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if let Some(d) = self.delay {
             tokio::time::sleep(d).await;
@@ -194,6 +208,8 @@ pub struct Tick {
     pub checks: Vec<(i64, JoinHandle<Option<RunOutcome>>)>,
     /// Time hand-off launches, by task id.
     pub launches: Vec<(i64, JoinHandle<LaunchOutcome>)>,
+    /// Workspace cleanups, by workspace id.
+    pub cleanups: Vec<(i64, JoinHandle<()>)>,
 }
 
 impl Tick {
@@ -217,6 +233,11 @@ impl Tick {
                 Err(e) => eprintln!("scheduler: launch for #{id} failed: {e}"),
             }
         }
+        for (id, handle) in self.cleanups {
+            if let Err(e) = handle.await {
+                eprintln!("scheduler: cleanup of workspace {id} failed: {e}");
+            }
+        }
         report
     }
 }
@@ -236,6 +257,10 @@ pub struct Scheduler {
     cancel: CancellationToken,
     /// Process groups of in-flight launches, killed synchronously on shutdown.
     groups: ProcessGroups,
+    /// Git and the worktrees root; `None` until `with_workspaces`.
+    workspaces: Option<(Arc<dyn Git>, PathBuf)>,
+    /// Workspaces a cleanup is working on.
+    cleaning: Mutex<HashSet<i64>>,
 }
 
 /// Releases a check's "running" slot even if the run future is dropped.
@@ -283,7 +308,16 @@ impl Scheduler {
             running: Mutex::new(HashSet::new()),
             cancel: CancellationToken::new(),
             groups: ProcessGroups::default(),
+            workspaces: None,
+            cleaning: Mutex::new(HashSet::new()),
         }
+    }
+
+    /// Launches for tasks whose project has a repo run in a worktree under
+    /// `root`; the tick removes worktrees of closed tasks.
+    pub fn with_workspaces(mut self, git: Arc<dyn Git>, root: PathBuf) -> Self {
+        self.workspaces = Some((git, root));
+        self
     }
 
     /// Kills running launches (their runs end interrupted) and stops the
@@ -329,6 +363,7 @@ impl Scheduler {
             launcher,
             run_id,
             command,
+            workspace,
             ..
         } = ticket;
         let id = task.id;
@@ -336,17 +371,29 @@ impl Scheduler {
             &task,
             format!("🤖 Handed #{id} to an agent ({})", launcher.name),
         );
-        let dir = launcher.working_dir.as_deref().map(Path::new);
-        let (output, interrupted) = self
-            .runner
-            .run_cancellable(
-                &command,
-                dir,
-                Duration::from_secs(launcher.timeout_secs),
-                self.cancel.child_token(),
-                &self.groups,
-            )
-            .await;
+        let cancel = self.cancel.child_token();
+        // With a repo the launch runs only in the task's worktree.
+        let prepared = match &workspace {
+            Some(plan) => self
+                .prepare_workspace(id, run_id, plan, &cancel)
+                .await
+                .map(Some),
+            None => Ok(launcher.working_dir.as_ref().map(PathBuf::from)),
+        };
+        let (output, interrupted) = match prepared {
+            Ok(dir) => {
+                self.runner
+                    .run_cancellable(
+                        &command,
+                        dir.as_deref(),
+                        Duration::from_secs(launcher.timeout_secs),
+                        cancel,
+                        &self.groups,
+                    )
+                    .await
+            }
+            Err(failed) => failed,
+        };
         let reason = failure_reason(&output, interrupted);
         let outcome = match self.service.finish_launch(run_id, output, interrupted) {
             Ok(o) => o,
@@ -370,6 +417,160 @@ impl Scheduler {
             self.notify_task(&task, body);
         }
         outcome
+    }
+
+    /// Creates or reuses the task's worktree, attaches it to the run and runs
+    /// the project's setup command if it hasn't succeeded there yet. Returns
+    /// the worktree, or the output (and interrupted flag) to finish the run
+    /// with instead of starting the launcher.
+    async fn prepare_workspace(
+        &self,
+        task_id: i64,
+        run_id: i64,
+        plan: &WorkspacePlan,
+        cancel: &CancellationToken,
+    ) -> std::result::Result<PathBuf, (RunOutput, bool)> {
+        let fail = |msg: String| (failed_output(msg), false);
+        let Some((git, root)) = &self.workspaces else {
+            return Err(fail("workspaces are not configured".into()));
+        };
+        let git = git.as_ref();
+        let repo = Path::new(&plan.repo_path);
+        let live = self
+            .service
+            .live_workspace(task_id, &plan.repo_path)
+            .map_err(|e| fail(e.to_string()))?;
+        let reusable = match live {
+            Some(w) if workspace::is_worktree_of(git, repo, Path::new(&w.path)).await => Some(w),
+            _ => None,
+        };
+        let ws = match reusable {
+            Some(w) => w,
+            None => {
+                if !repo.is_dir() {
+                    return Err(fail(format!("project repo not found: {}", plan.repo_path)));
+                }
+                let project = self
+                    .service
+                    .workspace_project(plan)
+                    .map_err(|e| fail(e.to_string()))?;
+                let path = workspace::worktree_dir(root, &project, task_id);
+                let base = match &plan.base_branch {
+                    Some(b) => b.clone(),
+                    None => workspace::default_base(git, repo).await.map_err(fail)?,
+                };
+                let base_ref = workspace::ensure_worktree(git, repo, &path, &base)
+                    .await
+                    .map_err(fail)?;
+                self.service
+                    .begin_workspace(task_id, plan, &path, &base_ref)
+                    .map_err(|e| fail(e.to_string()))?
+            }
+        };
+        self.service
+            .attach_workspace(run_id, ws.id)
+            .map_err(|e| fail(e.to_string()))?;
+        let wt = PathBuf::from(&ws.path);
+        if let Some(setup) = plan.setup_command.as_deref().filter(|_| !ws.setup_ok) {
+            let (out, interrupted) = self
+                .runner
+                .run_cancellable(
+                    setup,
+                    Some(&wt),
+                    Duration::from_secs(plan.setup_timeout_secs),
+                    cancel.clone(),
+                    &self.groups,
+                )
+                .await;
+            let ok = !interrupted && !out.timed_out && out.exit_code == Some(0);
+            if !interrupted {
+                if let Err(e) = self.service.workspace_setup_done(ws.id, ok) {
+                    return Err(fail(e.to_string()));
+                }
+            }
+            if !ok {
+                let reason = failure_reason(&out, interrupted);
+                let stderr = format!("setup: {reason}\n{}", out.stderr);
+                return Err((
+                    RunOutput {
+                        stdout: prefix_lines("setup: ", &out.stdout),
+                        stderr,
+                        ..out
+                    },
+                    interrupted,
+                ));
+            }
+        }
+        Ok(wt)
+    }
+
+    /// Starts one cleanup per live workspace of a closed task that isn't
+    /// already being cleaned. Each keeps the worktree if it holds unsaved
+    /// work (notifying once), else removes it; errors are retried next tick.
+    fn cleanup_workspaces(self: &Arc<Self>) -> Vec<(i64, JoinHandle<()>)> {
+        if self.workspaces.is_none() {
+            return Vec::new();
+        }
+        let candidates = match self.service.workspace_cleanup_candidates() {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("scheduler: workspace cleanup candidates failed: {e}");
+                return Vec::new();
+            }
+        };
+        let mut started = Vec::new();
+        for w in candidates {
+            if !self
+                .cleaning
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(w.id)
+            {
+                continue;
+            }
+            let this = Arc::clone(self);
+            let id = w.id;
+            started.push((
+                id,
+                tokio::spawn(async move {
+                    let _guard = RunningGuard(&this.cleaning, w.id);
+                    if let Err(e) = this.clean_workspace(&w).await {
+                        eprintln!("scheduler: cleanup of workspace {} failed: {e}", w.id);
+                    }
+                }),
+            ));
+        }
+        started
+    }
+
+    async fn clean_workspace(&self, w: &TaskWorkspace) -> std::result::Result<(), String> {
+        let Some((git, _)) = &self.workspaces else {
+            return Ok(());
+        };
+        let git = git.as_ref();
+        let repo = Path::new(&w.repo_path);
+        let path = Path::new(&w.path);
+        if path.exists() {
+            if let Some(reason) = workspace::unsaved_work(git, path).await? {
+                let newly = self
+                    .service
+                    .keep_workspace(w.id, &reason)
+                    .map_err(|e| e.to_string())?;
+                if newly {
+                    self.notifier.notify(Notification {
+                        title: "AuTo-DoTic".into(),
+                        body: format!("Kept workspace for #{}: {reason}", w.task_id),
+                        task_id: w.task_id,
+                    });
+                }
+                return Ok(());
+            }
+        }
+        // A missing folder is already gone: this only prunes git's record.
+        workspace::remove_worktree(git, repo, path, false).await?;
+        self.service
+            .workspace_removed(w.id)
+            .map_err(|e| e.to_string())
     }
 
     /// Fires each due time hand-off and starts its launch in its own task.
@@ -498,6 +699,7 @@ impl Scheduler {
             Err(e) => eprintln!("scheduler: proposal notifications failed: {e}"),
         }
         let launches = self.fire_time_handoffs(&mut report);
+        let cleanups = self.cleanup_workspaces();
         let checks = self
             .service
             .due_checks()?
@@ -518,6 +720,7 @@ impl Scheduler {
             report,
             checks,
             launches,
+            cleanups,
         })
     }
 
@@ -635,6 +838,18 @@ impl Scheduler {
             }
         })
     }
+}
+
+/// A run that never started, failing for `msg`.
+fn failed_output(msg: String) -> RunOutput {
+    RunOutput {
+        stderr: msg,
+        ..empty_output()
+    }
+}
+
+fn prefix_lines(prefix: &str, s: &str) -> String {
+    s.lines().map(|l| format!("{prefix}{l}\n")).collect()
 }
 
 fn interrupted_output() -> RunOutput {
