@@ -480,3 +480,37 @@ async fn port_zero_fails_the_run_before_the_launcher() {
     assert!(!mcp.path.exists());
     assert!(!token_live(&e, &mcp.token));
 }
+
+#[tokio::test]
+async fn session_cleared_when_the_mcp_config_cannot_be_written() {
+    let e = env();
+    let l = e
+        .svc
+        .create_launcher(
+            &Actor::Human,
+            LauncherInput {
+                project_id: None,
+                needs_repo: false,
+                name: "S".into(),
+                command: "agent {mcp_config} --session-id {session_id} {id}".into(),
+                working_dir: None,
+                timeout_secs: None,
+                enabled: true,
+            },
+        )
+        .unwrap()
+        .id;
+    let id = task(&e.svc);
+    let t = e
+        .svc
+        .hand_off(&Actor::Human, id, Some(l), LaunchTrigger::Manual)
+        .unwrap();
+    let run_id = t.run_id;
+    assert!(t.session_id.is_some());
+    let runner = Arc::new(FakeRunner::with_exit_codes(&[0]));
+    let s = sched(&e, runner.clone(), Arc::new(AtomicU16::new(0)));
+    assert!(matches!(s.launch(t).await, LaunchOutcome::Failed(_)));
+    assert_eq!(runner.calls(), 0);
+    let run = e.svc.launch_run(&Actor::Human, run_id).unwrap();
+    assert_eq!(run.session_id, None);
+}

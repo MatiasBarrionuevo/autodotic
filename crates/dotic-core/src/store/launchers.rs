@@ -214,6 +214,12 @@ pub fn finish_launch_run(
     Ok(())
 }
 
+/// Forgets the run's session id (its launcher never started).
+pub fn clear_run_session(tx: &Transaction, id: i64) -> Result<()> {
+    tx.execute("UPDATE launch_runs SET session_id=NULL WHERE id=?1", [id])?;
+    Ok(())
+}
+
 pub fn get_launch_run(tx: &Transaction, id: i64) -> Result<Option<LaunchRun>> {
     let sql = format!("SELECT {RUN_COLS} FROM launch_runs WHERE id = ?1");
     tx.query_row(&sql, [id], |r| Ok(row_to_run(r)))

@@ -1108,6 +1108,13 @@ impl Service {
         })
     }
 
+    /// The run ended before its launcher started (workspace, setup or MCP
+    /// config failure, or cancelled meanwhile): no session was ever created,
+    /// so Read and Continue must not offer one. Call before `finish_launch`.
+    pub fn forget_launch_session(&self, run_id: i64) -> Result<()> {
+        self.store.tx(|tx| ldb::clear_run_session(tx, run_id))
+    }
+
     /// Records how a launch ended. A task that is done by then is
     /// `Completed` whatever the exit (the agent finished the work, then
     /// exited non-zero, timed out or was killed); the run keeps its exit code.

@@ -391,11 +391,13 @@ impl Scheduler {
                 .map(|(wt, setup)| (Some(wt), setup)),
             None => Ok((launcher.working_dir.as_ref().map(PathBuf::from), None)),
         };
+        let mut started = false;
         let (output, interrupted) = match prepared {
             Ok((dir, setup)) => match self.write_mcp_config(mcp.as_ref()) {
                 // A config that can't be written fails the run like git would.
                 Err(msg) => (with_setup_output(setup, failed_output(msg)), false),
                 Ok(()) => {
+                    started = true;
                     let (out, interrupted) = self
                         .runner
                         .run_cancellable(
@@ -417,6 +419,11 @@ impl Scheduler {
         }
         if let Err(e) = self.service.delete_launch_tokens(run_id) {
             eprintln!("scheduler: deleting the token of launch {run_id} failed: {e}");
+        }
+        if !started {
+            if let Err(e) = self.service.forget_launch_session(run_id) {
+                eprintln!("scheduler: clearing the session of launch {run_id} failed: {e}");
+            }
         }
         let reason = failure_reason(&output, interrupted);
         let outcome = match self.service.finish_launch(run_id, output, interrupted) {

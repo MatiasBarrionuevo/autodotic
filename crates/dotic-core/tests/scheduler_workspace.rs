@@ -974,3 +974,65 @@ async fn relaunch_clears_keep_reason_so_the_next_close_reevaluates() {
     assert!(live(&env, id).is_none());
     assert!(!dir.exists());
 }
+
+fn session_launcher(env: &Env) -> i64 {
+    env.svc
+        .create_launcher(
+            &Actor::Human,
+            LauncherInput {
+                project_id: None,
+                needs_repo: false,
+                name: "S".into(),
+                command: "run {id} --session-id {session_id}".into(),
+                working_dir: None,
+                timeout_secs: None,
+                enabled: true,
+            },
+        )
+        .unwrap()
+        .id
+}
+
+#[tokio::test]
+async fn session_cleared_when_git_fails_before_the_launcher() {
+    let env = setup("sess-gitfail", None, FakeRunner::with_exit_codes(&[0]));
+    let l = session_launcher(&env);
+    let id = task(&env);
+    std::fs::remove_dir_all(&env.repo).unwrap();
+    let t = env
+        .svc
+        .hand_off(&Actor::Human, id, Some(l), LaunchTrigger::Manual)
+        .unwrap();
+    assert!(t.session_id.is_some());
+    let outcome = env.sched.launch(t).await;
+    assert!(matches!(outcome, LaunchOutcome::Failed(_)), "{outcome:?}");
+    assert!(env.runner.commands().is_empty());
+    assert_eq!(
+        runs(&env, id)[0].session_id,
+        None,
+        "no session ever existed"
+    );
+}
+
+#[tokio::test]
+async fn session_cleared_when_setup_fails_but_kept_when_the_launcher_ran() {
+    let env = setup(
+        "sess-setup",
+        Some("make deps"),
+        FakeRunner::with_exit_codes(&[1, 0, 0]),
+    );
+    let l = session_launcher(&env);
+    let id = task(&env);
+    let hand_off = || {
+        env.svc
+            .hand_off(&Actor::Human, id, Some(l), LaunchTrigger::Manual)
+            .unwrap()
+    };
+    env.sched.launch(hand_off()).await;
+    assert_eq!(runs(&env, id)[0].session_id, None);
+    // Setup passes this time and the launcher runs: its session stays.
+    let t = hand_off();
+    let sid = t.session_id.clone().unwrap();
+    env.sched.launch(t).await;
+    assert_eq!(runs(&env, id)[0].session_id, Some(sid));
+}
