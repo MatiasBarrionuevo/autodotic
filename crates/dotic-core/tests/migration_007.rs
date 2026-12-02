@@ -169,3 +169,46 @@ fn launch_run_keeps_launcher_link_through_rebuild() {
         })
         .unwrap();
 }
+
+#[test]
+fn backfills_handoff_pin_so_armed_handoffs_still_fire() {
+    use chrono::{TimeZone, Utc};
+    use dotic_core::launchers::LaunchTrigger;
+    use dotic_core::service::Service;
+    use dotic_core::{Actor, FakeClock, HandoffState};
+    use std::sync::Arc;
+    let store = Arc::new(v6_store("pin", false));
+    let launcher: i64 = store
+        .tx(|tx| {
+            let l = tx.query_row("SELECT id FROM launchers WHERE name='mine'", [], |r| {
+                r.get(0)
+            })?;
+            tx.execute(
+                "UPDATE tasks SET agent_policy='agent_ok', handoff_state='scheduled', \
+                 handoff_at='2026-11-29T08:00:00+00:00', handoff_launcher_id=?1 WHERE id=1",
+                [l],
+            )?;
+            Ok(l)
+        })
+        .unwrap();
+    store.migrate_to_latest().unwrap();
+    let pins: Vec<Option<String>> = store
+        .tx(|tx| {
+            let mut st = tx.prepare("SELECT handoff_project FROM tasks ORDER BY id")?;
+            let v = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+            Ok(v)
+        })
+        .unwrap();
+    assert_eq!(
+        pins,
+        vec![Some("London".into()), Some("London".into()), None]
+    );
+    let clock = Arc::new(FakeClock::new(
+        Utc.with_ymd_and_hms(2026, 11, 29, 9, 0, 0).unwrap(),
+    ));
+    let svc = Service::new(store, clock);
+    let tk = svc
+        .hand_off(&Actor::System, 1, Some(launcher), LaunchTrigger::Time)
+        .unwrap();
+    assert_eq!(tk.task.handoff.state, HandoffState::Fired);
+}

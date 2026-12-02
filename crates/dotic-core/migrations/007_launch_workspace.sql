@@ -21,6 +21,9 @@ SELECT DISTINCT project,
 FROM tasks WHERE project IS NOT NULL AND project <> '';
 
 ALTER TABLE tasks ADD COLUMN handoff_project TEXT;
+-- Hand-offs armed before this migration are pinned to their current project,
+-- so they still fire after the upgrade.
+UPDATE tasks SET handoff_project = project;
 
 CREATE TABLE task_workspaces (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
