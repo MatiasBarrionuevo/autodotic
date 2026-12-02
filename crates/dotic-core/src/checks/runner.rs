@@ -16,7 +16,7 @@ pub const OUTPUT_CAP: usize = 65_536;
 
 /// Shell used to run commands: `$SHELL`, else `/bin/zsh`, else `/bin/sh`
 /// (the last for minimal containers where zsh is not installed).
-fn shell() -> String {
+pub(crate) fn shell() -> String {
     if let Ok(s) = std::env::var("SHELL") {
         if !s.is_empty() {
             return s;
@@ -155,15 +155,25 @@ pub async fn run_command_tracked(
     }
 
     let mut cmd = Command::new(shell());
-    cmd.arg("-lc")
-        .arg(command)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    cmd.arg("-lc").arg(command);
     if let Some(dir) = working_dir {
         cmd.current_dir(dir);
     }
+    run_prepared(cmd, timeout, cancel, groups).await
+}
+
+/// Spawns a prepared command (program, args and cwd already set) in its own
+/// process group and captures it like [`run_command_tracked`].
+pub(crate) async fn run_prepared(
+    mut cmd: Command,
+    timeout: Duration,
+    cancel: CancellationToken,
+    groups: &ProcessGroups,
+) -> (RunOutput, bool) {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     #[cfg(unix)]
     cmd.process_group(0);
 

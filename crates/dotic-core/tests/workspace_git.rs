@@ -1,0 +1,267 @@
+#![cfg(unix)]
+
+use dotic_core::projects::Project;
+use dotic_core::service::ProjectInput;
+use dotic_core::workspace::*;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn git() -> ShellGit {
+    ShellGit::with_shell("/bin/sh")
+}
+
+fn sh(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn tmp(label: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let p = std::env::temp_dir().join(format!(
+        "dotic-wsgit-{label}-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).unwrap();
+    p.canonicalize().unwrap()
+}
+
+fn config(dir: &Path) {
+    sh(dir, &["config", "user.name", "T"]);
+    sh(dir, &["config", "user.email", "t@example.com"]);
+    sh(dir, &["config", "commit.gpgsign", "false"]);
+}
+
+struct Fx {
+    base: PathBuf,
+    main: PathBuf,
+}
+
+/// Bare origin with `main`, a clone on branch `feature` with uncommitted edits.
+fn fixture(label: &str) -> Fx {
+    let base = tmp(label);
+    let origin = base.join("origin.git");
+    sh(&base, &["init", "--bare", "-b", "main", "origin.git"]);
+    let seed = base.join("seed");
+    sh(&base, &["clone", origin.to_str().unwrap(), "seed"]);
+    config(&seed);
+    sh(&seed, &["checkout", "-b", "main"]);
+    std::fs::write(seed.join("a.txt"), "one\n").unwrap();
+    sh(&seed, &["add", "."]);
+    sh(&seed, &["commit", "-m", "init"]);
+    sh(&seed, &["push", "origin", "main"]);
+    let main = base.join("main");
+    sh(&base, &["clone", origin.to_str().unwrap(), "main"]);
+    config(&main);
+    sh(&main, &["checkout", "-b", "feature"]);
+    std::fs::write(main.join("a.txt"), "edited\n").unwrap();
+    std::fs::write(main.join("untracked.txt"), "x\n").unwrap();
+    Fx { base, main }
+}
+
+#[tokio::test]
+async fn creates_detached_from_origin_base_and_leaves_main_checkout_untouched() {
+    let fx = fixture("create");
+    let snap = |d: &Path| {
+        (
+            sh(d, &["rev-parse", "--abbrev-ref", "HEAD"]),
+            sh(d, &["rev-parse", "HEAD"]),
+            sh(d, &["status", "--porcelain"]),
+        )
+    };
+    let before = snap(&fx.main);
+    let wt = fx.base.join("wt").join("task-1");
+    let r = ensure_worktree(&git(), &fx.main, &wt, "main")
+        .await
+        .unwrap();
+    assert_eq!(r, "origin/main");
+    assert_eq!(before, snap(&fx.main));
+    assert_eq!(sh(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]), "HEAD");
+    assert_eq!(
+        sh(&wt, &["rev-parse", "HEAD"]),
+        sh(&fx.main, &["rev-parse", "origin/main"])
+    );
+    assert!(is_worktree_of(&git(), &fx.main, &wt).await);
+    assert!(!is_worktree_of(&git(), &fx.main, &fx.base).await);
+}
+
+#[tokio::test]
+async fn falls_back_to_local_base_without_remote_branch() {
+    let fx = fixture("fallback");
+    sh(&fx.main, &["branch", "local-only", "main"]);
+    let wt = fx.base.join("wt").join("task-2");
+    let r = ensure_worktree(&git(), &fx.main, &wt, "local-only")
+        .await
+        .unwrap();
+    assert_eq!(r, "local-only");
+    assert!(wt.join("a.txt").exists());
+}
+
+#[tokio::test]
+async fn worktree_in_path_with_spaces() {
+    let fx = fixture("spaces");
+    let wt = fx.base.join("a b/it's").join("task-3");
+    ensure_worktree(&git(), &fx.main, &wt, "main")
+        .await
+        .unwrap();
+    assert!(wt.join("a.txt").exists());
+    assert!(is_worktree_of(&git(), &fx.main, &wt).await);
+}
+
+#[tokio::test]
+async fn ensure_recreates_missing_worktree() {
+    let fx = fixture("recreate");
+    let wt = fx.base.join("wt").join("task-4");
+    ensure_worktree(&git(), &fx.main, &wt, "main")
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(&wt).unwrap();
+    ensure_worktree(&git(), &fx.main, &wt, "main")
+        .await
+        .unwrap();
+    assert!(wt.join("a.txt").exists());
+}
+
+#[tokio::test]
+async fn unsaved_work_reports_commits_and_changes() {
+    let fx = fixture("unsaved");
+    let wt = fx.base.join("wt").join("task-5");
+    ensure_worktree(&git(), &fx.main, &wt, "main")
+        .await
+        .unwrap();
+    config_wt(&wt);
+    assert_eq!(unsaved_work(&git(), &wt).await.unwrap(), None);
+    std::fs::write(wt.join("new.txt"), "n\n").unwrap();
+    assert_eq!(
+        unsaved_work(&git(), &wt).await.unwrap().as_deref(),
+        Some("uncommitted changes")
+    );
+    sh(&wt, &["add", "."]);
+    sh(&wt, &["commit", "-m", "c1"]);
+    assert_eq!(
+        unsaved_work(&git(), &wt).await.unwrap().as_deref(),
+        Some("1 unpushed commit(s)")
+    );
+    std::fs::write(wt.join("new.txt"), "changed\n").unwrap();
+    assert_eq!(
+        unsaved_work(&git(), &wt).await.unwrap().as_deref(),
+        Some("uncommitted changes")
+    );
+}
+
+fn config_wt(wt: &Path) {
+    config(wt);
+}
+
+#[tokio::test]
+async fn remove_refuses_dirty_without_force_and_force_removes() {
+    let fx = fixture("remove");
+    let wt = fx.base.join("wt").join("task-6");
+    ensure_worktree(&git(), &fx.main, &wt, "main")
+        .await
+        .unwrap();
+    std::fs::write(wt.join("a.txt"), "dirty\n").unwrap();
+    assert!(remove_worktree(&git(), &fx.main, &wt, false).await.is_err());
+    assert!(wt.exists());
+    remove_worktree(&git(), &fx.main, &wt, true).await.unwrap();
+    assert!(!wt.exists());
+    assert!(!is_worktree_of(&git(), &fx.main, &wt).await);
+    // Already missing: just prunes.
+    remove_worktree(&git(), &fx.main, &wt, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn repo_toplevel_canonicalises() {
+    let fx = fixture("top");
+    std::fs::create_dir_all(fx.main.join("sub/dir")).unwrap();
+    let link = fx.base.join("link");
+    std::os::unix::fs::symlink(fx.main.join("sub/dir"), &link).unwrap();
+    assert_eq!(repo_toplevel(&git(), &link).await.unwrap(), fx.main);
+    assert!(repo_toplevel(&git(), &fx.base.join("seed/../nope"))
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn default_base_errors_without_origin_head() {
+    let fx = fixture("defbase");
+    // Fresh clone of a bare origin with HEAD -> main has origin/HEAD set.
+    assert_eq!(default_base(&git(), &fx.main).await.unwrap(), "main");
+    sh(&fx.main, &["remote", "set-head", "origin", "-d"]);
+    assert_eq!(
+        default_base(&git(), &fx.main).await.unwrap_err(),
+        "set a base branch: origin/HEAD is not set"
+    );
+}
+
+#[tokio::test]
+async fn validate_repo_canonicalises_and_requires_base() {
+    let fx = fixture("validate");
+    std::fs::create_dir_all(fx.main.join("sub")).unwrap();
+    let input = |repo: &Path, base: Option<&str>| ProjectInput {
+        name: "P".into(),
+        repo_path: Some(repo.to_str().unwrap().into()),
+        base_branch: base.map(Into::into),
+        extra_dirs: vec![],
+        setup_command: None,
+        setup_timeout_secs: None,
+        default_launcher_id: None,
+    };
+    let out = validate_repo(&git(), input(&fx.main.join("sub"), Some("")))
+        .await
+        .unwrap();
+    assert_eq!(out.repo_path.as_deref(), Some(fx.main.to_str().unwrap()));
+    assert_eq!(out.base_branch.as_deref(), Some(""));
+    sh(&fx.main, &["remote", "set-head", "origin", "-d"]);
+    assert!(validate_repo(&git(), input(&fx.main, None)).await.is_err());
+    assert!(validate_repo(&git(), input(&fx.main, Some("main")))
+        .await
+        .is_ok());
+}
+
+#[tokio::test]
+async fn checking_out_main_checkout_branch_in_worktree_fails() {
+    let fx = fixture("guard");
+    let wt = fx.base.join("wt").join("task-7");
+    ensure_worktree(&git(), &fx.main, &wt, "main")
+        .await
+        .unwrap();
+    let out = Command::new("git")
+        .args(["checkout", "feature"])
+        .current_dir(&wt)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "git's guard should refuse");
+}
+
+#[test]
+fn worktree_dir_slugs_project_name() {
+    let now = chrono::Utc::now();
+    let p = Project {
+        id: 9,
+        name: "  My Proj!! v2 ".into(),
+        repo_path: None,
+        base_branch: None,
+        extra_dirs: vec![],
+        setup_command: None,
+        setup_timeout_secs: 600,
+        default_launcher_id: None,
+        created_at: now,
+        updated_at: now,
+    };
+    assert_eq!(
+        worktree_dir(Path::new("/r"), &p, 42),
+        PathBuf::from("/r/my-proj-v2-9/task-42")
+    );
+}
