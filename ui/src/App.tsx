@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "./api";
 import Approvals from "./views/Approvals";
+import Projects from "./views/Projects";
 import Settings from "./views/Settings";
 import QuickAdd from "./components/QuickAdd";
 import QuickJump from "./components/QuickJump";
@@ -11,7 +12,7 @@ import TaskDetail from "./views/TaskDetail";
 import TaskList, { filterTasks, TAB_HINT, TABS, type PendingInfo, type Tab } from "./views/TaskList";
 import "./styles.css";
 
-type View = "tasks" | "approvals" | "settings";
+type View = "tasks" | "approvals" | "projects" | "settings";
 
 /** Per task: which agents propose how many changes, and whether a check awaits approval. */
 function pendingByTask(checks: PendingCheckDto[], proposals: PendingProposalDto[]): Map<number, PendingInfo> {
@@ -162,6 +163,13 @@ export default function App() {
         </div>
         <button
           className="rail-item settings-item"
+          aria-current={view === "projects" ? "page" : undefined}
+          onClick={() => { setQuery(""); setView("projects"); }}
+        >
+          Projects
+        </button>
+        <button
+          className="rail-item settings-item"
           aria-current={view === "settings" ? "page" : undefined}
           onClick={() => { setQuery(""); setView("settings"); }}
         >
@@ -219,7 +227,10 @@ export default function App() {
           <Approvals version={version} onChanged={() => void refresh()} onOpenTask={openTask} />
         )}
         {view === "settings" && (
-          <Settings version={version} onChanged={() => void refresh()} onOpenTask={openTask} />
+          <Settings version={version} onChanged={() => void refresh()} onOpenProjects={() => setView("projects")} />
+        )}
+        {view === "projects" && (
+          <Projects version={version} onChanged={() => void refresh()} onOpenTask={openTask} />
         )}
         {jumpOpen && <QuickJump tasks={tasks} onOpen={openTask} onClose={() => setJumpOpen(false)} />}
       </div>

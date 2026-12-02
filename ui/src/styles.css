@@ -338,6 +338,12 @@ pre.diff .diff-del { text-decoration: none; }
 .launchers { width: 100%; }
 .launcher-list > li { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
 .launcher-form { display: flex; flex-direction: column; gap: 6px; }
+.project-card { width: 100%; }
+.settings-view .project-form { flex-direction: column; align-items: stretch; width: 100%; }
+.project-form label { flex-direction: column; align-items: stretch; gap: 3px; color: var(--muted); }
+.project-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.project-card h4 { font-size: 13px; font-weight: 650; margin: 12px 0 6px; }
+.unset-projects { display: flex; flex-direction: column; gap: 6px; }
 
 /* ---- narrow windows ---------------------------------------------------- */
 @media (max-width: 880px) {

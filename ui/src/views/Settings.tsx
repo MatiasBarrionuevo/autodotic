@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
 import * as api from "../api";
-import LauncherSettings from "../components/LauncherSettings";
 import ConfirmButton from "../components/ConfirmButton";
 import { formatDateTime } from "../dates";
 import type { Settings as SettingsT, TokenDto } from "../types";
@@ -8,10 +7,10 @@ import type { Settings as SettingsT, TokenDto } from "../types";
 interface Props {
   version: number;
   onChanged: () => void;
-  onOpenTask?: (id: number) => void;
+  onOpenProjects?: () => void;
 }
 
-export default function Settings({ version, onChanged, onOpenTask }: Props) {
+export default function Settings({ version, onChanged, onOpenProjects }: Props) {
   const [settings, setSettings] = useState<SettingsT | null>(null);
   const [port, setPort] = useState("");
   const [tokens, setTokens] = useState<TokenDto[]>([]);
@@ -134,8 +133,9 @@ export default function Settings({ version, onChanged, onOpenTask }: Props) {
         ))}
       </ul>
 
-      <h3>Launchers</h3>
-      <LauncherSettings version={version} onChanged={onChanged} onOpenTask={onOpenTask} />
+      <p className="muted">
+        <button className="link" onClick={() => onOpenProjects?.()}>Launchers moved to Projects</button>
+      </p>
 
       <h3>Connect an agent</h3>
       <pre className="mono" data-testid="snippet">{snippet}</pre>

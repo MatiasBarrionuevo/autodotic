@@ -6,8 +6,6 @@ import Settings from "./Settings";
 
 vi.mock("../api", () => ({
   getSettings: vi.fn(),
-  listLaunchers: vi.fn(),
-  listLaunchRuns: vi.fn(),
   setSettings: vi.fn(),
   listTokens: vi.fn(),
   createToken: vi.fn(),
@@ -22,8 +20,6 @@ const tok = { id: 1, name: "claude", created_at: "2026-11-28T10:00:00Z", last_us
 beforeEach(() => {
   vi.resetAllMocks();
   vi.restoreAllMocks();
-  mocked.listLaunchers.mockResolvedValue([]);
-  mocked.listLaunchRuns.mockResolvedValue([]);
   // Like Tauri's macOS webview: confirm() never shows and answers "Cancel".
   vi.spyOn(window, "confirm").mockReturnValue(false);
   mocked.getSettings.mockResolvedValue({ mcp_port: 47821, launch_at_login: true });
@@ -31,6 +27,16 @@ beforeEach(() => {
 });
 
 describe("Settings", () => {
+  it("settings_no_longer_lists_launchers", async () => {
+    const onOpenProjects = vi.fn();
+    render(<Settings version={0} onChanged={() => {}} onOpenProjects={onOpenProjects} />);
+    await screen.findByTestId("snippet");
+    expect(screen.queryByRole("button", { name: "Add launcher" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Launchers" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Launchers moved to Projects" }));
+    expect(onOpenProjects).toHaveBeenCalled();
+  });
+
   it("token_plaintext_shown_once_then_hidden_after_close", async () => {
     const user = userEvent.setup();
     mocked.createToken.mockResolvedValue({ token: tok, plaintext: "secret-plaintext-123" });
