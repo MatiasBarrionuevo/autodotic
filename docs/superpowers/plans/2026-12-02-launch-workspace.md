@@ -25,6 +25,7 @@
   - `"#{id} has no project repo; launcher '{name}' needs one"`
   - `"project changed since the hand-off was armed — re-arm it"`
 - Seed marker for code + tests: `TEST_MARKER = "<your test command>"`. A launcher whose command contains it can't be enabled.
+- Per-run MCP: token name `launch #{run_id} ({launcher name})`; config file `<app data dir>/launch-mcp/run-{run_id}.json`, mode 0600, content `{"mcpServers":{"auto-dotic":{"type":"http","url":"http://127.0.0.1:{port}/mcp","headers":{"Authorization":"Bearer {token}"}}}}`; the plaintext token exists only in memory and that file.
 - Migration is `007_launch_workspace.sql`, appended in `store/mod.rs::migrations()`.
 
 ## Review Focus
@@ -32,7 +33,7 @@
 1. **Worktree folder deleted by hand** (Finder, `rm -rf`). The next launch should prune and recreate it, not fail. → Task 5 `ensure_recreates_missing_worktree`.
 2. **Paths with spaces, quotes or non-ASCII** in repo path, extra folders and worktree path. Each must stay one argument. → Task 3 `add_dirs_quotes_each_path`, Task 5 `worktree_in_path_with_spaces`.
 3. **App quit or crash during fetch or setup.** On next start the run is interrupted, and the next launch re-runs setup because `setup_ok` is false. → Task 6 `setup_reruns_after_interrupted_setup`.
-4. **Transcript still being written**: the last JSONL line is partial, or a line is malformed. Skip it, don't fail. → Task 8 `parse_skips_malformed_and_partial_lines`.
+4. **Transcript still being written**: the last JSONL line is partial, or a line is malformed. Skip it, don't fail. → Task 9 `parse_skips_malformed_and_partial_lines`.
 5. **Repo given as a symlink, with a trailing slash, or as a subfolder of the repo.** Saving stores the canonical top level, and auto-fill matches by canonical path. → Task 2 `autofill_matches_canonical_path`, Task 5 `repo_toplevel_canonicalises`.
 
 ---
@@ -83,7 +84,7 @@
     Migrate to 007. Assert:
     - exactly one project, `"London"`, with no repo
     - `"mine"` is unchanged, with `project_id = None` and `needs_repo = false`
-    - the former `git + gh` row, same id, is now named `code`, `enabled = false`, `is_default = false`, `needs_repo = true`, and its command contains `{session_id}` and `--append-system-prompt`
+    - the former `git + gh` row, same id, is now named `code`, `enabled = false`, `is_default = false`, `needs_repo = true`, and its command contains `{session_id}`, `{mcp_config}` and `--append-system-prompt`
     - `read-only` is upgraded the same way
     - a new disabled `code + tests` exists, and its command contains `TEST_MARKER`
     - an activity row `launcher_updated` (actor `system`) holds the old command
@@ -101,9 +102,10 @@
   - `launchers`: add `project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE` and `needs_repo INTEGER NOT NULL DEFAULT 0`. Rebuild the table to drop the old `UNIQUE(name)`. Scoped uniqueness is enforced in the service (Task 3).
   - `launch_runs`: add `session_id TEXT` and `workspace_id INTEGER REFERENCES task_workspaces(id) ON DELETE SET NULL`.
   - `tasks`: add `handoff_project TEXT`.
+  - `agent_tokens`: add `launch_run_id INTEGER` and `workspace_id INTEGER` (both nullable).
   - `task_workspaces(… task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE RESTRICT …)`. RESTRICT backs Task 2's "delete refused".
   - Seed upgrade: match `WHERE name IN ('read-only','git + gh')` (any command), rename on clash, set `enabled=0, is_default=0, needs_repo=1`, then insert `code + tests`. Write the activity rows (`launcher_updated`, before/after JSON) in the same migration.
-  - Starter commands, three of them. All share the prompt text from spec §6.3 verbatim, with `{id}` left in, plus `--session-id {session_id} {add_dirs}`. Allowed tools:
+  - Starter commands, three of them. All share the prompt text from spec §6.3 verbatim, with `{id}` left in, plus `--session-id {session_id} {add_dirs} {mcp_config}`. Allowed tools:
     - read-only: `Read,Grep,Glob,mcp__auto-dotic`. Its prompt variant tells the agent to make no edits and to finish by commenting and completing.
     - code: `Read,Write,Edit,Grep,Glob,Bash(git:*),Bash(gh pr create:*),Bash(gh pr view:*),mcp__auto-dotic`
     - code + tests: the code tools plus `Bash(<your test command>)`.
@@ -162,7 +164,7 @@
 **Interfaces:**
 - Produces:
   - `LauncherInput` gains `project_id: Option<i64>` and `needs_repo: bool` (serde default false).
-  - `pub fn expand_command(cmd:&str, task_id:i64, session_id:Option<&str>, add_dirs:&[String])->String`: replaces `{id}`, `{session_id}` (empty string if None) and `{add_dirs}` (`--add-dir <q>` joined by spaces, empty if none).
+  - `pub fn expand_command(cmd:&str, task_id:i64, session_id:Option<&str>, add_dirs:&[String], mcp_config:Option<&Path>)->String`: replaces `{id}`, `{session_id}` (empty string if None), `{add_dirs}` (`--add-dir <q>` joined by spaces, empty if none) and `{mcp_config}` (`--mcp-config <q>`, empty if None).
   - `pub fn shell_quote(s:&str)->String`: POSIX single quotes. `'` becomes `'\''`.
   - `pub const TEST_MARKER:&str = "<your test command>";`
   - `pub(crate) fn launchers_for_task(tx,&Task)->Result<Vec<Launcher>>`: the project's launchers plus General ones, enabled or not.
@@ -173,7 +175,7 @@
 
 - [ ] **Step 1: Write failing tests**
   - `add_dirs_quotes_each_path`: `["/a b", "/it's"]` → `--add-dir '/a b' --add-dir '/it'\''s'`.
-  - `expand_replaces_all_placeholders`, `expand_without_session_leaves_empty`.
+  - `expand_replaces_all_placeholders` (all four, with an `mcp_config` path containing a space), `expand_without_session_leaves_empty`.
   - `name_unique_within_project_and_not_shadowing_general`: two projects can each have `x`; a project launcher can't be named like a General one, and a General one can't be named like an existing project launcher.
   - `enable_refused_with_test_marker`.
   - `default_must_be_general`, `project_default_preferred_for_manual_handoff`.
@@ -196,16 +198,18 @@
 **Interfaces:**
 - Produces:
   - `pub struct WorkspacePlan { project_id: i64, repo_path: String, base_branch: Option<String>, setup_command: Option<String>, setup_timeout_secs: u64 }`
-  - `HandoffTicket` gains `session_id: Option<String>` and `workspace: Option<WorkspacePlan>`.
+  - `HandoffTicket` gains `session_id: Option<String>`, `workspace: Option<WorkspacePlan>` and `mcp: Option<LaunchMcp>` where `pub struct LaunchMcp { path: PathBuf, token: String }` (plaintext, memory only).
+  - `tokens::create_token_tx(tx:&Transaction, name:&str, now, launch_run_id:Option<i64>)->Result<(AgentToken,String)>`: `create_token` delegates to it.
   - Arming (time via `set_handoff`, check via `check_handoff_arm` when `def.handoff_launcher_id.is_some()`) sets `task.handoff.project = task.project.clone()` and saves it.
   - `fire()` checks, in order:
     1. For Time/CheckMatch triggers, refuse if `handoff.project != task.project`, with the exact copy from Global Constraints.
     2. Resolve the launcher with `usable_for_task`.
     3. If the launcher has `needs_repo` and the project has no repo, refuse with the exact copy.
-    4. Generate `session_id` (UUID v4 via `rand`, formatted 8-4-4-4-12) only if the command contains `{session_id}`.
-    5. Expand with the project's `extra_dirs`.
-    6. Build `WorkspacePlan` when the project has a repo.
-    7. Store `session_id` on the run.
+    4. If the command contains `{mcp_config}`: insert the run first (to know its id), mint a token in the same transaction with `tokens::create_token_tx(tx, &format!("launch #{run_id} ({name})"), now, Some(run_id))`, and compute the config path `<mcp_dir>/run-{run_id}.json` (`mcp_dir` passed into `hand_off` via `Service::with_launch_mcp_dir(PathBuf)`).
+    5. Generate `session_id` (UUID v4 via `rand`, formatted 8-4-4-4-12) only if the command contains `{session_id}`.
+    6. Expand with the project's `extra_dirs` and the config path.
+    7. Build `WorkspacePlan` when the project has a repo.
+    8. Store `session_id` on the run.
     
     Refusals go through the existing failed-launch path, so the notifications stay unchanged.
   - The pin is cleared wherever `handoff.launcher_id` is cleared today (cancel, finish).
@@ -216,6 +220,7 @@
   - `needs_repo_refused_without_repo`.
   - `ticket_has_session_and_plan`: London has a repo → the ticket has a 36-char `session_id` and a plan with London's values, and the run row stores the same `session_id`.
   - `no_session_placeholder_no_session`.
+  - `mcp_placeholder_mints_named_token`: the token is named `launch #<run> (<launcher>)` and verifies with `verify_token`; without the placeholder no token is minted.
   - `general_launcher_without_repo_runs_as_before`: no project → `workspace: None`, and the `working_dir` behaviour is unchanged.
 
 - [ ] **Step 2: Run them to make sure they fail.** Run `cargo test -p dotic-core --test handoff --test scheduler_handoff`. Expected: FAIL.
@@ -317,7 +322,41 @@
 
 - [ ] **Step 5: Commit** `feat(core): launches run in task worktrees; setup command; cleanup sweep`
 
-### Task 7: MCP changes
+### Task 7: Per-run MCP config
+
+**Files:**
+- Create: `crates/dotic-core/src/launch_mcp.rs`
+- Modify: `src/scheduler.rs` (`launch` writes the file before the launcher and cleans up after, `with_mcp_port`), `src/service/handoff.rs` (`finish_launch` and `recover_interrupted_launches` delete per-run tokens), `src/tokens.rs` (`list_tokens` hides `launch_run_id`/`workspace_id` tokens; `delete_launch_tokens(tx, run_id)`), `src-tauri/src/startup.rs` (pass the port getter and `data_dir.join("launch-mcp")`; delete leftover files there at start)
+- Test: `crates/dotic-core/tests/launch_mcp.rs`
+
+**Interfaces:**
+- Consumes: `LaunchMcp` (Task 4).
+- Produces:
+  - `pub fn write_config(path:&Path, port:u16, token:&str)->std::io::Result<()>`: creates the parent folder, writes the exact JSON from Global Constraints, sets mode 0600 on unix before writing the content (create with `OpenOptions` + `mode(0o600)`).
+  - `pub fn remove_config(path:&Path)`: ignores NotFound.
+  - `Scheduler::with_mcp_port(self, port: Arc<dyn Fn()->u16 + Send + Sync>)->Self`: reads the current port at launch time, since Settings can change it.
+  - `Service::continue_mcp(&self, run_id, mcp_dir:&Path)->Result<LaunchMcp>`: used by Task 10. Reuses the workspace's Continue token if one exists, but its plaintext is gone, so it deletes and re-mints under the same name `launch #<run> (<launcher>)` with `workspace_id` set. Then it rewrites `<mcp_dir>/continue-ws-<workspace id>.json`.
+  - The cleanup sweep (Task 6) also deletes tokens with that `workspace_id` and the `continue-ws-<id>.json` file when a workspace is removed.
+- A failure to write the file fails the run, like a git failure (the launcher is not run). The token and file are removed on every outcome, including timeout and cancel.
+
+- [ ] **Step 1: Write failing tests**
+  - `config_file_has_exact_json_and_0600`
+  - `launch_writes_config_then_removes_it_and_token`: `FakeRunner` asserts the file exists while running; afterwards the file is gone and `verify_token` returns None.
+  - `uses_current_port`: change the getter between two launches, and the URLs differ.
+  - `interrupted_run_tokens_deleted_on_recover`
+  - `launch_tokens_hidden_from_list_tokens`
+  - `continue_mcp_keeps_run_identity`: the token name equals the run's.
+  - `continue_token_removed_with_workspace`
+
+- [ ] **Step 2: Run them to make sure they fail.** Run `cargo test -p dotic-core --test launch_mcp`. Expected: FAIL.
+
+- [ ] **Step 3: Implement.**
+
+- [ ] **Step 4: Run the tests.** Run `cargo test -p dotic-core`. Expected: PASS.
+
+- [ ] **Step 5: Commit** `feat(core): launches get the auto-dotic MCP via a per-run token and --mcp-config`
+
+### Task 8: MCP changes
 
 **Files:**
 - Modify: `crates/dotic-core/src/mcp/tools.rs`
@@ -344,7 +383,7 @@
 
 - [ ] **Step 5: Commit** `feat(mcp): list_projects; project-scoped launcher listing and resolution`
 
-### Task 8: Transcript reader
+### Task 9: Transcript reader
 
 **Files:**
 - Create: `crates/dotic-core/src/transcript.rs`
@@ -374,7 +413,7 @@
 
 - [ ] **Step 5: Commit** `feat(core): read launch transcripts`
 
-### Task 9: Tauri commands and UI API
+### Task 10: Tauri commands and UI API
 
 **Files:**
 - Modify: `src-tauri/src/commands.rs`, `src-tauri/src/main.rs` (register), `ui/src/api.ts`, `ui/src/types.ts`, `ui/src/fixtures.ts`
@@ -390,15 +429,15 @@
   - `remove_workspace(id, force: bool)`: human. Refused while a launch runs. Without `force`, a `Some(reason)` from `unsaved_work` returns `Err("unsaved: {reason}")` so the UI can offer "Remove anyway".
   - `open_workspace(id)`: reveal in Finder with the Tauri opener plugin, already a dependency or added.
   - `read_transcript(runId) -> TranscriptEntry[] | null`: `claude_home` = `$HOME/.claude`.
-  - `continue_session(runId)`: Service `continue_target(actor, run_id)->Result<(PathBuf,String)>`. It requires the task to be open or in progress, the run's workspace live, no unfinished launch and `session_id` set. Then run `osascript` with argv:
+  - `continue_session(runId)`: Service `continue_target(actor, run_id)->Result<(PathBuf,String)>`. It requires the task to be open or in progress, the run's workspace live, no unfinished launch and `session_id` set. Then call `continue_mcp` and run `osascript` with argv (path, session id, config path):
     ```
-    osascript -e 'on run argv' -e 'tell application "Terminal" to do script ("cd " & quoted form of item 1 of argv & " && claude --resume " & quoted form of item 2 of argv)' -e 'tell application "Terminal" to activate' -e 'end run' <path> <session_id>
+    osascript -e 'on run argv' -e 'tell application "Terminal" to do script ("cd " & quoted form of item 1 of argv & " && claude --resume " & quoted form of item 2 of argv & " --mcp-config " & quoted form of item 3 of argv)' -e 'tell application "Terminal" to activate' -e 'end run' <path> <session_id> <config path>
     ```
   - `LaunchRun` type gains `session_id` and `workspace_id`. `Task.handoff` gains `project`.
 
 - [ ] **Step 1: Write failing tests**
   - Service-level, in `tests/service_projects.rs`: `continue_target_refused_when_task_done`, `continue_target_refused_while_launch_runs`.
-  - Command wiring is covered by `cargo build` plus UI tests in Tasks 10 and 11.
+  - Command wiring is covered by `cargo build` plus UI tests in Tasks 11 and 12.
 
 - [ ] **Step 2: Run them to make sure they fail.** Expected: FAIL.
 
@@ -411,7 +450,7 @@
 
 - [ ] **Step 5: Commit** `feat(app): commands for projects, workspaces, transcripts, continue`
 
-### Task 10: Projects view
+### Task 11: Projects view
 
 **Files:**
 - Create: `ui/src/views/Projects.tsx`, `ui/src/components/ProjectEditor.tsx`
@@ -443,7 +482,7 @@
 
 - [ ] **Step 5: Commit** `feat(ui): Projects tab with per-project launchers`
 
-### Task 11: Agent work panel and transcript overlay
+### Task 12: Agent work panel and transcript overlay
 
 **Files:**
 - Create: `ui/src/components/AgentWorkPanel.tsx`, `ui/src/components/TranscriptView.tsx`
@@ -480,12 +519,13 @@
 
 - [ ] **Step 5: Commit** `feat(ui): Agent work panel with workspace, launches, transcript and continue`
 
-### Task 12: Docs and Mac verification
+### Task 13: Docs and Mac verification
 
 **Files:**
 - Modify: `README.md` ("Try it": add projects/worktree/continue steps), the starter commands in `007_launch_workspace.sql` *only if* the real launch shows a flag problem (then add a migration 008 adjusting the disabled seeds; 007 is already applied in dev DBs)
 
 - [ ] **Step 1: Write the README steps**
+  - Replace the README's "launched agent needs the server at user scope" section: launches now get it from the app through `{mcp_config}`, so nothing needs installing.
   - Create the London project: repo, base `main`, setup `pnpm install --frozen-lockfile`.
   - Copy `code + tests` into London and replace the marker.
   - Enable it.
@@ -499,5 +539,7 @@
 - [ ] **Step 4 (Matias, on the Mac):**
   - `pnpm tauri dev`
   - Run the new README steps with a real `claude -p` launch.
-  - Confirm `--session-id`, `--add-dir`, `--append-system-prompt` and the `mcp__auto-dotic` grant are accepted.
+  - Confirm `--session-id`, `--add-dir`, `--append-system-prompt`, `--mcp-config` and the `mcp__auto-dotic` grant are accepted.
+  - Check the case where a user-scope `auto-dotic` also exists. If the two clash, add `--strict-mcp-config` to the starters through migration 008.
+  - Check that a General launch (no project) can call auto-dotic tools.
   - Confirm his London checkout's branch and status are unchanged afterwards.

@@ -67,6 +67,7 @@ Chosen: **1**, picked by Matias. Earlier in the conversation Matias also chose *
 8. Tests in a fresh worktree: a per-project **setup command** run once in each new worktree (not symlinks into his checkout; not left out).
 9. The old starter launchers are upgraded in place and disabled; he re-enables them himself.
 10. A workspace is removed when its task is done even if a session was continued in Terminal (the unpushed-work guard still applies).
+11. Every launch gets the auto-dotic MCP from the app (per-run token + `--mcp-config`), so launches work in any folder without a user-scope install; General launchers stay.
 
 ## 6. Design
 
@@ -110,12 +111,15 @@ Table changes: `project_id` (NULL = General), `needs_repo` (bool).
 - **Placeholders**, all app-made: `{id}`; `{session_id}` — a fresh UUID v4 per launch run; `{add_dirs}` — for each of the project's `extra_dirs`, `--add-dir '<path>'` (POSIX single-quote escaping), space-separated, empty if none. `validate_command` still requires `{id}`; unknown `{…}` tokens are left as-is (unchanged behaviour). `{session_id}` is recommended; without it the run records no session and Read/Continue show "no session recorded for this launch".
 - **Default launcher** *(my call)*: the app-wide default (`is_default`) must be a General launcher. A project may mark one of its own launchers as its default; a manual hand-off with no launcher named uses the project default, else the app default.
 - **Pinned at arming** *(my call, safety)*: arming a hand-off (time or check) also records the task's project at that moment (`handoff_project_id`). At fire time the launch is refused (failed run, notification "project changed since the hand-off was armed — re-arm it") if the task's project changed, or if the armed/saved launcher is no longer usable for the task (not in its project or General, or disabled). Agents can still edit `project`, but that can never move an approved launch to another repo. A manual hand-off and "launch again" use the task's current project and check the saved launcher the same way.
+- **`{mcp_config}`** *(decided with Matias)*: expands to `--mcp-config '<file>'`. Background: `claude mcp add` without `--scope user` only registers the server for one folder, so a General launch (no repo) or a worktree (a new folder) wouldn't see auto-dotic. When the command contains `{mcp_config}`, `fire()` mints a **per-run agent token** named `launch #<run id> (<launcher name>)` — that name is the agent's identity for claims, proposals and history — and the scheduler writes `<app data dir>/launch-mcp/run-<id>.json` (mode 0600) with `{"mcpServers":{"auto-dotic":{"type":"http","url":"http://127.0.0.1:<current MCP port>/mcp","headers":{"Authorization":"Bearer <token>"}}}}`. When the run ends (any outcome) the token row and the file are deleted; at startup, tokens and files of runs marked interrupted are deleted too. Per-run tokens (`agent_tokens.launch_run_id` set) are not listed in Settings → Tokens.
 - **Copy launcher to…** action: copies a launcher into another project (or General) under a free name, disabled.
 - Existing launchers move to General with `needs_repo = false`, so they behave exactly as before.
 
 ### 6.3 Starter launchers (items 4, 9)
 
 Migration seeds three **new**, **disabled** General launchers with `needs_repo = true`. The two 005 seeds are **upgraded in place** (same id) and **disabled**, whether or not Matias edited or enabled them *(Matias's decision; he re-checks and re-enables them)*: `read-only` gets the new read-only starter, `git + gh` is renamed `code` and gets the code starter; both move to General with `needs_repo = true`; `code + tests` is added new. The previous row of each is written to the activity log (as `launcher_updated`, actor `system`) so an edited command can be recovered. Consequences, accepted: if one of them was the default, the default flag is cleared (no default until Matias picks one; a manual hand-off without a launcher asks him to pick); a hand-off armed with one of them is refused at fire time with "launcher disabled" (existing failed-launch path) until he re-enables it. If a launcher already uses the name `code`, the renamed one becomes `code (starter)`.
+
+All three starters include `{mcp_config}` (in addition to `{session_id}` and `{add_dirs}`).
 
 Shared prompt (in `--append-system-prompt`, so it outranks AGENTS.md "ask first"):
 
@@ -127,7 +131,7 @@ Commands (shape; exact quoting is the builder's):
 - **code**: same with the shared prompt and `--allowedTools "Read,Write,Edit,Grep,Glob,Bash(git:*),Bash(gh pr create:*),Bash(gh pr view:*),mcp__auto-dotic"`
 - **code + tests**: as code plus a clearly marked `Bash(<your test command>)` entry that must be edited before enabling; meant to be copied into each project and adjusted (e.g. London: `Bash(npm run lint),Bash(npx jest:*)`). Enabling it while the marker text is still there is refused.
 
-The real `claude` flag syntax (`--session-id`, `--add-dir`, `--append-system-prompt`, `mcp__auto-dotic` server-level allow) must be verified with one real `claude -p` launch on the Mac (already a pending verification item).
+The real `claude` flag syntax (`--session-id`, `--add-dir`, `--append-system-prompt`, `--mcp-config`, `mcp__auto-dotic` server-level allow, and what happens when a user-scope `auto-dotic` also exists — if the two clash, the starters add `--strict-mcp-config`) must be verified with one real `claude -p` launch on the Mac (already a pending verification item).
 
 ### 6.4 Worktrees
 
@@ -161,7 +165,7 @@ The worktree is **detached**: the agent creates its own branch (the prompt says 
 `launch_runs` gains `session_id` (nullable) and `workspace_id` (nullable FK to `task_workspaces`). `session_id` is set in `fire()` only if the launcher command contains `{session_id}`.
 
 - **Read**: a Tauri command finds `~/.claude/projects/*/<session_id>.jsonl` (glob on the file name; don't reimplement Claude's folder-name encoding), parses JSONL and returns a simplified list: user text, assistant text in full, tool calls as collapsed rows (tool name + one-line input summary, expandable), tool results collapsed. Unknown entry types are skipped. If the file is missing: "Transcript no longer available". Read-only, opened as an overlay from the run row; works after the worktree is gone. Large transcripts: render the last N entries with "show earlier" (builder picks N).
-- **Continue in Terminal**: shown only while the task is open or in progress and the run's workspace is live; disabled while a launch for the task is running. Once the task is done or cancelled (or the workspace is gone) the button is **hidden** and only **Read** remains *(Matias's decision)*. Opens Terminal.app running `cd '<worktree>' && claude --resume <session_id>` (path quoted by the app; both values app-made). Via AppleScript `tell application "Terminal" to do script …` or a temporary `.command` file — builder's choice. This is an interactive session Matias drives; the launcher's `--allowedTools` don't apply.
+- **Continue in Terminal**: shown only while the task is open or in progress and the run's workspace is live; disabled while a launch for the task is running. Once the task is done or cancelled (or the workspace is gone) the button is **hidden** and only **Read** remains *(Matias's decision)*. Opens Terminal.app running `cd '<worktree>' && claude --resume <session_id>` (path quoted by the app; both values app-made). Via AppleScript `tell application "Terminal" to do script …` or a temporary `.command` file — builder's choice. This is an interactive session Matias drives; the launcher's `--allowedTools` don't apply. It also gets the MCP via `--mcp-config`: the app mints a token with the **same name** as the run's (`launch #12 (code)`, so the resumed agent keeps its identity and claim), writes the config file, and both are deleted when the workspace is removed or the task closes (cleanup sweep). Pressing Continue again reuses that token and file.
 - `source.session_url` is untouched: it is where the task came from, not a launch.
 
 ### 6.6 Agent work panel
@@ -192,6 +196,7 @@ In the task detail, after the Hand off panel; replaces the current "Came from" b
 - `launchers`: add `project_id INTEGER REFERENCES projects(id)`, `needs_repo INTEGER NOT NULL DEFAULT 0`; replace the global `UNIQUE(name)` with the scoped rule in §6.2 (enforced in the service; a partial unique index per scope where SQLite allows).
 - `launch_runs`: add `session_id TEXT`, `workspace_id INTEGER`.
 - `task_workspaces` as in §6.4, plus `setup_ok`.
+- `agent_tokens`: add `launch_run_id INTEGER` (per-run tokens, hidden from Settings) and `workspace_id INTEGER` (Continue tokens).
 - `tasks`: add `handoff_project_id` (pinned at arming, §6.2).
 - Starter launchers as in §6.3.
 - Activity log: project create/edit/rename/delete, workspace created/kept/removed (actor `system` for automatic ones).
@@ -209,6 +214,7 @@ In the task detail, after the Hand off panel; replaces the current "Came from" b
 - Safety: a task with `source.repo_path` pointing elsewhere and no project still runs per the launcher's own config; an agent can't create/edit projects or launchers; `needs_repo` refusal; paths with spaces and quotes in `{add_dirs}` stay one argument each.
 - Setup command: runs once on create, not on reuse, re-runs if it failed before; failure/timeout → failed run, launcher not started.
 - Pinning: agent changes `project` after arming → launch refused.
+- Per-run MCP: token minted only with `{mcp_config}`, config file 0600 with the current port, token and file gone after the run (incl. interrupted runs at startup); Continue token reused, deleted with the workspace; per-run tokens hidden from Settings.
 - Placeholders and session id recorded; Read with fixture JSONL; missing transcript.
 - Migration on a copy of a v1 DB: projects seeded; non-seed launchers in General and unchanged; both 005 seeds upgraded in place and disabled (edited or not), old rows in the activity log, default flag cleared if set.
 - UI: Projects tab CRUD, copy launcher, panel sections hidden/shown, Continue hidden on done/cancelled or without a workspace and disabled while a launch runs.
