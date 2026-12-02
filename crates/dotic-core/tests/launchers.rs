@@ -54,12 +54,12 @@ fn old_check_def_hash_is_unchanged() {
 }
 
 #[test]
-fn migration_seeds_two_disabled_launchers() {
+fn migration_seeds_three_disabled_launchers() {
     let store = Store::open_in_memory().unwrap();
     let ls = store.tx(ldb::list_launchers).unwrap();
     assert_eq!(
         ls.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
-        ["read-only", "git + gh"]
+        ["read-only", "code", "code + tests"]
     );
     assert!(ls
         .iter()
@@ -130,6 +130,7 @@ fn task_and_check_new_fields_roundtrip() {
         launcher_id: Some(1),
         state: HandoffState::Scheduled,
         handed_off_at: Some(t0() + Duration::minutes(5)),
+        project: Some("London".into()),
     };
     let (tid, cid) = store
         .tx(|tx| {
@@ -194,6 +195,8 @@ fn launch_run_roundtrip_and_interrupt_marking() {
                 ended_at: None,
                 output: None,
                 interrupted: false,
+                session_id: Some("s-1".into()),
+                workspace_id: None,
             };
             let id = ldb::insert_launch_run(tx, &run)?;
             let got = ldb::list_launch_runs(tx, tid, 10)?;
@@ -279,7 +282,7 @@ fn agents_cannot_manage_launchers() {
     forbidden(svc.update_launcher(&a, 1, input("x", true)).map(|_| ()));
     forbidden(svc.delete_launcher(&a, 1));
     forbidden(svc.set_default_launcher(&a, 1).map(|_| ()));
-    assert_eq!(svc.list_launchers(&a).unwrap().len(), 2);
+    assert_eq!(svc.list_launchers(&a).unwrap().len(), 3);
 }
 
 #[test]
@@ -295,7 +298,7 @@ fn create_rejects_missing_id_and_duplicate_name() {
         svc.create_launcher(&human(), input("read-only", true)),
         Err(Error::Invalid(_))
     ));
-    assert_eq!(svc.list_launchers(&human()).unwrap().len(), 2);
+    assert_eq!(svc.list_launchers(&human()).unwrap().len(), 3);
 }
 
 #[test]
@@ -383,6 +386,7 @@ fn armed_by_time(store: &Store, launcher: i64) -> i64 {
                 launcher_id: Some(launcher),
                 state: HandoffState::Scheduled,
                 handed_off_at: None,
+                project: None,
             };
             tdb::insert_task(tx, &t)
         })
@@ -484,7 +488,7 @@ fn launcher_changes_are_logged_without_task() {
     let n = store
         .tx(|tx| {
             Ok(tx.query_row(
-                "SELECT group_concat(action) FROM activity WHERE task_id IS NULL",
+                "SELECT group_concat(action) FROM activity WHERE task_id IS NULL AND actor <> 'system'",
                 [],
                 |r| r.get::<_, String>(0),
             )?)

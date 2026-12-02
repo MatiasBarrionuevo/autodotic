@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_LAUNCH_TIMEOUT_SECS: u64 = 1800;
 
+/// Placeholder in the `code + tests` starter's allowed tools; the human must
+/// replace it with the project's real test command before enabling.
+pub const TEST_MARKER: &str = "<your test command>";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Launcher {
     pub id: i64,
@@ -17,6 +21,10 @@ pub struct Launcher {
     pub timeout_secs: u64,
     pub is_default: bool,
     pub enabled: bool,
+    /// `None` = General (usable by every task).
+    pub project_id: Option<i64>,
+    /// Refuse to launch a task whose project has no repo.
+    pub needs_repo: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -41,6 +49,9 @@ pub struct LaunchRun {
     pub ended_at: Option<DateTime<Utc>>,
     pub output: Option<RunOutput>,
     pub interrupted: bool,
+    /// Claude session id, set only when the command contains `{session_id}`.
+    pub session_id: Option<String>,
+    pub workspace_id: Option<i64>,
 }
 
 /// A launcher command must be non-empty and contain the `{id}` token.

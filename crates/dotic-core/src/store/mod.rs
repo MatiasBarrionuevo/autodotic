@@ -1,11 +1,13 @@
 pub mod checks;
 pub mod launchers;
+pub mod projects;
 pub mod proposals;
 pub mod tasks;
 pub mod tokens;
+pub mod workspaces;
 
 use crate::error::Result;
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use rusqlite_migration::{Migrations, M};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
@@ -19,6 +21,7 @@ fn migrations() -> Migrations<'static> {
         M::up(include_str!("../../migrations/004_notified.sql")),
         M::up(include_str!("../../migrations/005_handoff.sql")),
         M::up(include_str!("../../migrations/006_edit_proposals.sql")),
+        M::up(include_str!("../../migrations/007_launch_workspace.sql")),
     ])
 }
 
@@ -35,16 +38,59 @@ impl Store {
         Self::init(Connection::open_in_memory()?)
     }
 
-    fn init(mut conn: Connection) -> Result<Store> {
-        conn.pragma_update(None, "foreign_keys", "ON")?;
+    fn init(conn: Connection) -> Result<Store> {
+        Self::init_to(conn, None)
+    }
+
+    /// Migrates up to `target` migrations (all when `None`) with foreign keys
+    /// OFF, so table rebuilds can't fire ON DELETE actions; then turns them ON
+    /// and fails if any existing row violates one.
+    fn init_to(mut conn: Connection, target: Option<usize>) -> Result<Store> {
         // Returns the resulting mode (e.g. "memory" for in-memory DBs); ignore it.
         conn.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
-        migrations()
-            .to_latest(&mut conn)
-            .map_err(|e| crate::Error::Invalid(format!("migration failed: {e}")))?;
+        Self::run_migrations(&mut conn, target)?;
         Ok(Store {
             conn: Mutex::new(conn),
         })
+    }
+
+    fn run_migrations(conn: &mut Connection, target: Option<usize>) -> Result<()> {
+        conn.pragma_update(None, "foreign_keys", "OFF")?;
+        let m = migrations();
+        match target {
+            Some(v) => m.to_version(conn, v),
+            None => m.to_latest(conn),
+        }
+        .map_err(|e| crate::Error::Invalid(format!("migration failed: {e}")))?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        let violation: Option<String> = conn
+            .query_row("PRAGMA foreign_key_check", [], |r| {
+                Ok(format!(
+                    "{} row {:?} -> {}",
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<i64>>(1)?,
+                    r.get::<_, String>(2)?
+                ))
+            })
+            .optional()?;
+        if let Some(v) = violation {
+            return Err(crate::Error::Invalid(format!(
+                "foreign key check failed after migration: {v}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Test helper: opens a DB migrated only up to `version` migrations.
+    #[cfg(feature = "testing")]
+    pub fn open_at_version(path: &Path, version: usize) -> Result<Store> {
+        Self::init_to(Connection::open(path)?, Some(version))
+    }
+
+    /// Test helper: applies the remaining migrations.
+    #[cfg(feature = "testing")]
+    pub fn migrate_to_latest(&self) -> Result<()> {
+        Self::run_migrations(&mut self.lock(), None)
     }
 
     fn lock(&self) -> MutexGuard<'_, Connection> {

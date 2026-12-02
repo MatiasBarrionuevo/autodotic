@@ -8,7 +8,8 @@ use chrono::{DateTime, Utc};
 use rusqlite::{params, OptionalExtension, Row, Transaction};
 
 const LAUNCHER_COLS: &str =
-    "id, name, command, working_dir, timeout_secs, is_default, enabled, created_at, updated_at";
+    "id, name, command, working_dir, timeout_secs, is_default, enabled, project_id, needs_repo, \
+     created_at, updated_at";
 
 fn row_to_launcher(r: &Row) -> Result<Launcher> {
     let timeout: i64 = r.get(4)?;
@@ -21,8 +22,10 @@ fn row_to_launcher(r: &Row) -> Result<Launcher> {
             .map_err(|_| Error::Invalid(format!("bad launcher timeout {timeout}")))?,
         is_default: r.get(5)?,
         enabled: r.get(6)?,
-        created_at: parse_ts(&r.get::<_, String>(7)?)?,
-        updated_at: parse_ts(&r.get::<_, String>(8)?)?,
+        project_id: r.get(7)?,
+        needs_repo: r.get(8)?,
+        created_at: parse_ts(&r.get::<_, String>(9)?)?,
+        updated_at: parse_ts(&r.get::<_, String>(10)?)?,
     })
 }
 
@@ -34,7 +37,7 @@ fn timeout_i64(secs: u64) -> Result<i64> {
 pub fn insert_launcher(tx: &Transaction, l: &Launcher) -> Result<i64> {
     tx.execute(
         "INSERT INTO launchers (name, command, working_dir, timeout_secs, is_default, enabled, \
-         created_at, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+         project_id, needs_repo, created_at, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
         params![
             l.name,
             l.command,
@@ -42,6 +45,8 @@ pub fn insert_launcher(tx: &Transaction, l: &Launcher) -> Result<i64> {
             timeout_i64(l.timeout_secs)?,
             l.is_default,
             l.enabled,
+            l.project_id,
+            l.needs_repo,
             ts(&l.created_at),
             ts(&l.updated_at),
         ],
@@ -53,7 +58,7 @@ pub fn insert_launcher(tx: &Transaction, l: &Launcher) -> Result<i64> {
 pub fn update_launcher(tx: &Transaction, l: &Launcher) -> Result<()> {
     let n = tx.execute(
         "UPDATE launchers SET name=?2, command=?3, working_dir=?4, timeout_secs=?5, \
-         is_default=?6, enabled=?7, updated_at=?8 WHERE id=?1",
+         is_default=?6, enabled=?7, project_id=?8, needs_repo=?9, updated_at=?10 WHERE id=?1",
         params![
             l.id,
             l.name,
@@ -62,6 +67,8 @@ pub fn update_launcher(tx: &Transaction, l: &Launcher) -> Result<()> {
             timeout_i64(l.timeout_secs)?,
             l.is_default,
             l.enabled,
+            l.project_id,
+            l.needs_repo,
             ts(&l.updated_at),
         ],
     )?;
@@ -117,7 +124,7 @@ fn parse_trigger(s: &str) -> Result<LaunchTrigger> {
 }
 
 const RUN_COLS: &str = "id, task_id, launcher_id, launcher_name, command, trigger, started_at, \
-     ended_at, output, interrupted";
+     ended_at, output, interrupted, session_id, workspace_id";
 
 fn row_to_run(r: &Row) -> Result<LaunchRun> {
     let output: Option<String> = r.get(8)?;
@@ -135,6 +142,8 @@ fn row_to_run(r: &Row) -> Result<LaunchRun> {
             .transpose()
             .map_err(json_err)?,
         interrupted: r.get(9)?,
+        session_id: r.get(10)?,
+        workspace_id: r.get(11)?,
     })
 }
 
@@ -142,7 +151,8 @@ fn row_to_run(r: &Row) -> Result<LaunchRun> {
 pub fn insert_launch_run(tx: &Transaction, run: &LaunchRun) -> Result<i64> {
     tx.execute(
         "INSERT INTO launch_runs (task_id, launcher_id, launcher_name, command, trigger, \
-         started_at, ended_at, output, interrupted) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+         started_at, ended_at, output, interrupted, session_id, workspace_id) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
         params![
             run.task_id,
             run.launcher_id,
@@ -157,6 +167,8 @@ pub fn insert_launch_run(tx: &Transaction, run: &LaunchRun) -> Result<i64> {
                 .transpose()
                 .map_err(json_err)?,
             run.interrupted,
+            run.session_id,
+            run.workspace_id,
         ],
     )?;
     Ok(tx.last_insert_rowid())

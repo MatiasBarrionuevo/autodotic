@@ -100,7 +100,7 @@ pub(super) fn json_err(e: serde_json::Error) -> Error {
 const TASK_COLS: &str =
     "id, title, notes, status, agent_policy, due_at, remind_at, project, tags, \
      created_by, source, claim_agent, claimed_at, lease_expires_at, created_at, updated_at, \
-     handoff_at, handoff_launcher_id, handoff_state, handed_off_at";
+     handoff_at, handoff_launcher_id, handoff_state, handed_off_at, handoff_project";
 
 fn row_to_task(r: &Row) -> Result<Task> {
     let source: Option<String> = r.get(10)?;
@@ -136,6 +136,7 @@ fn row_to_task(r: &Row) -> Result<Task> {
             launcher_id: r.get(17)?,
             state: parse_handoff_state(&r.get::<_, String>(18)?)?,
             handed_off_at: opt_ts(r.get(19)?)?,
+            project: r.get(20)?,
         },
         created_at: parse_ts(&r.get::<_, String>(14)?)?,
         updated_at: parse_ts(&r.get::<_, String>(15)?)?,
@@ -147,8 +148,8 @@ pub fn insert_task(tx: &Transaction, t: &Task) -> Result<i64> {
     tx.execute(
         "INSERT INTO tasks (title, notes, status, agent_policy, due_at, remind_at, project, tags, \
          created_by, source, claim_agent, claimed_at, lease_expires_at, created_at, updated_at, \
-         handoff_at, handoff_launcher_id, handoff_state, handed_off_at) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+         handoff_at, handoff_launcher_id, handoff_state, handed_off_at, handoff_project) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
         params![
             t.title,
             t.notes,
@@ -173,6 +174,7 @@ pub fn insert_task(tx: &Transaction, t: &Task) -> Result<i64> {
             t.handoff.launcher_id,
             handoff_state_str(t.handoff.state),
             t.handoff.handed_off_at.as_ref().map(ts),
+            t.handoff.project,
         ],
     )?;
     Ok(tx.last_insert_rowid())
@@ -191,7 +193,7 @@ pub fn update_task(tx: &Transaction, t: &Task) -> Result<()> {
         "UPDATE tasks SET title=?2, notes=?3, status=?4, agent_policy=?5, due_at=?6, remind_at=?7, \
          project=?8, tags=?9, source=?10, claim_agent=?11, claimed_at=?12, \
          lease_expires_at=?13, updated_at=?14, handoff_at=?15, handoff_launcher_id=?16, \
-         handoff_state=?17, handed_off_at=?18 WHERE id=?1",
+         handoff_state=?17, handed_off_at=?18, handoff_project=?19 WHERE id=?1",
         params![
             t.id,
             t.title,
@@ -211,6 +213,7 @@ pub fn update_task(tx: &Transaction, t: &Task) -> Result<()> {
             t.handoff.launcher_id,
             handoff_state_str(t.handoff.state),
             t.handoff.handed_off_at.as_ref().map(ts),
+            t.handoff.project,
         ],
     )?;
     if n == 0 {

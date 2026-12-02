@@ -709,13 +709,13 @@ fn enable_launcher(env: &Env, name: &str) {
 #[tokio::test]
 async fn propose_handoff_check_by_launcher_name() {
     let env = start().await;
-    enable_launcher(&env, "git + gh");
+    enable_launcher(&env, "code");
     let mut c = connected(&env).await;
     let id = agent_ok_task(&env);
     let (err, text) = c
         .call(
             "propose_check",
-            json!({"task_id": id, "check": handoff_check(), "handoff_launcher": "git + gh"}),
+            json!({"task_id": id, "check": handoff_check(), "handoff_launcher": "code"}),
         )
         .await;
     assert!(!err, "{text}");
@@ -726,7 +726,7 @@ async fn propose_handoff_check_by_launcher_name() {
     let (err, text) = c.call("get_task", json!({"task_id": id})).await;
     assert!(!err, "{text}");
     let d: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(d["check"]["handoff_launcher"], "git + gh");
+    assert_eq!(d["check"]["handoff_launcher"], "code");
     assert!(d["check"]["stopped_reason"].is_null());
     assert_eq!(d["handoff"]["state"], "none");
 }
@@ -737,7 +737,7 @@ async fn propose_with_unknown_launcher_errors() {
     let mut c = connected(&env).await;
     let id = agent_ok_task(&env);
     // Seeded launchers are disabled, so a real name is refused too.
-    for name in ["nope", "git + gh"] {
+    for name in ["nope", "code"] {
         let (err, text) = c
             .call(
                 "propose_check",
@@ -770,12 +770,12 @@ async fn propose_with_raw_launcher_id_errors() {
 #[tokio::test]
 async fn create_task_with_inline_handoff_check_by_launcher_name() {
     let env = start().await;
-    enable_launcher(&env, "git + gh");
+    enable_launcher(&env, "code");
     let mut c = connected(&env).await;
     let (err, blocks) = c
         .call_all(
             "create_task",
-            json!({"title": "ship it", "check": handoff_check(), "handoff_launcher": "git + gh"}),
+            json!({"title": "ship it", "check": handoff_check(), "handoff_launcher": "code"}),
         )
         .await;
     assert!(!err, "{blocks:?}");
@@ -785,13 +785,13 @@ async fn create_task_with_inline_handoff_check_by_launcher_name() {
         .unwrap();
     let cv: Value = serde_json::from_str(&blocks[1]).unwrap();
     assert_eq!(cv["approval"], "pending");
-    assert_eq!(cv["handoff_launcher"], "git + gh");
+    assert_eq!(cv["handoff_launcher"], "code");
     let launcher = env
         .svc
         .list_launchers(&Actor::Human)
         .unwrap()
         .into_iter()
-        .find(|l| l.name == "git + gh")
+        .find(|l| l.name == "code")
         .unwrap();
     let stored = env.svc.get_task(&Actor::Human, id).unwrap().check.unwrap();
     assert_eq!(stored.approval, ApprovalState::Pending);
@@ -802,7 +802,7 @@ async fn create_task_with_inline_handoff_check_by_launcher_name() {
 #[tokio::test]
 async fn create_task_with_raw_launcher_id_errors() {
     let env = start().await;
-    enable_launcher(&env, "git + gh");
+    enable_launcher(&env, "code");
     let mut c = connected(&env).await;
     let mut check = handoff_check();
     check["handoff_launcher_id"] = json!(1);
@@ -826,7 +826,7 @@ async fn create_task_with_unknown_launcher_creates_nothing() {
     let env = start().await;
     let mut c = connected(&env).await;
     // Seeded launchers are disabled, so a real name is refused too.
-    for name in ["nope", "git + gh"] {
+    for name in ["nope", "code"] {
         let (err, text) = c
             .call(
                 "create_task",
@@ -849,12 +849,12 @@ async fn create_task_with_unknown_launcher_creates_nothing() {
 #[tokio::test]
 async fn create_task_handoff_launcher_without_check_errors() {
     let env = start().await;
-    enable_launcher(&env, "git + gh");
+    enable_launcher(&env, "code");
     let mut c = connected(&env).await;
     let (err, text) = c
         .call(
             "create_task",
-            json!({"title": "t", "handoff_launcher": "git + gh"}),
+            json!({"title": "t", "handoff_launcher": "code"}),
         )
         .await;
     assert!(err, "{text}");
@@ -873,12 +873,12 @@ async fn list_launchers_hides_disabled() {
     let (err, text) = c.call("list_launchers", json!({})).await;
     assert!(!err, "{text}");
     assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), json!([]));
-    enable_launcher(&env, "git + gh");
+    enable_launcher(&env, "code");
     let (err, text) = c.call("list_launchers", json!({})).await;
     assert!(!err, "{text}");
     let v: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(v.as_array().unwrap().len(), 1);
-    assert_eq!(v[0]["name"], "git + gh");
+    assert_eq!(v[0]["name"], "code");
     assert!(v[0]["command"].as_str().unwrap().contains("{id}"));
     assert!(v[0]["is_default"].is_boolean());
 }
@@ -886,7 +886,7 @@ async fn list_launchers_hides_disabled() {
 #[tokio::test]
 async fn agent_cancels_handoff() {
     let env = start().await;
-    enable_launcher(&env, "git + gh");
+    enable_launcher(&env, "code");
     let mut c = connected(&env).await;
     let id = agent_ok_task(&env);
     let (err, text) = c.call("cancel_handoff", json!({"task_id": id})).await;
@@ -895,7 +895,7 @@ async fn agent_cancels_handoff() {
     let (err, text) = c
         .call(
             "propose_check",
-            json!({"task_id": id, "check": handoff_check(), "handoff_launcher": "git + gh"}),
+            json!({"task_id": id, "check": handoff_check(), "handoff_launcher": "code"}),
         )
         .await;
     assert!(!err, "{text}");
@@ -942,7 +942,7 @@ async fn agent_cannot_set_handoff_fields_on_update_task() {
 #[tokio::test]
 async fn launch_failure_reason_hidden_from_agents_on_human_only_tasks() {
     let env = start().await;
-    enable_launcher(&env, "git + gh");
+    enable_launcher(&env, "code");
     let mut c = connected(&env).await;
     let id = agent_ok_task(&env);
     let tk = env

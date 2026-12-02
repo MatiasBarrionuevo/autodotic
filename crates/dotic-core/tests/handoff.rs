@@ -1014,6 +1014,8 @@ fn mark_failed_is_noop_while_a_launch_runs() {
                     ended_at: None,
                     output: None,
                     interrupted: false,
+                    session_id: None,
+                    workspace_id: None,
                 },
             )
         })

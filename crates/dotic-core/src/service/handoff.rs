@@ -409,6 +409,8 @@ fn fire(
             ended_at: None,
             output: None,
             interrupted: false,
+            session_id: None,
+            workspace_id: None,
         },
     )?;
     log(
@@ -518,6 +520,8 @@ impl Service {
                 timeout_secs,
                 is_default: input.enabled && !has_default,
                 enabled: input.enabled,
+                project_id: None,
+                needs_repo: false,
                 created_at: now,
                 updated_at: now,
             };

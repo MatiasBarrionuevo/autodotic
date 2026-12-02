@@ -71,6 +71,8 @@ pub struct HandoffInfo {
     pub launcher_id: Option<i64>,
     pub state: HandoffState,
     pub handed_off_at: Option<DateTime<Utc>>,
+    /// Name of the project pinned when the hand-off was armed.
+    pub project: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
