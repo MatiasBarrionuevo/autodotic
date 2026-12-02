@@ -64,7 +64,9 @@ impl Git for ShellGit {
             .arg("git")
             .args(args)
             // Never block on a credential or editor prompt.
-            .env("GIT_TERMINAL_PROMPT", "0");
+            .env("GIT_TERMINAL_PROMPT", "0")
+            // Status checks must not take index.lock while an agent works.
+            .env("GIT_OPTIONAL_LOCKS", "0");
         if let Some(dir) = cwd {
             cmd.current_dir(dir);
         }

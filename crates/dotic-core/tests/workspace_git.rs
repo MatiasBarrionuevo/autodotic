@@ -334,3 +334,22 @@ async fn unsaved_work_errors_outside_a_repo() {
     let base = tmp("norepo");
     assert!(unsaved_work(&git(), &base).await.is_err());
 }
+
+#[tokio::test]
+async fn shell_git_takes_no_optional_locks() {
+    // Status checks must not take index.lock while an agent works there.
+    let dir = tmp("locks");
+    let o = git()
+        .git(
+            &[
+                "-c",
+                "alias.lockenv=!printf %s \"${GIT_OPTIONAL_LOCKS-unset}\"",
+                "lockenv",
+            ],
+            Some(&dir),
+            std::time::Duration::from_secs(10),
+        )
+        .await;
+    assert_eq!(o.exit_code, Some(0), "{}", o.stderr);
+    assert_eq!(o.stdout, "0");
+}
