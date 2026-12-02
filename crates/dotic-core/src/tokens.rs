@@ -2,12 +2,14 @@
 //! is how the agent appears in task history. Plaintext is returned once at
 //! creation; only its SHA-256 hex is persisted.
 use crate::error::{Error, Result};
+use crate::store::tokens::insert_token_tx;
 use crate::store::Store;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use rand::rngs::OsRng;
 use rand::RngCore;
+use rusqlite::Transaction;
 use sha2::{Digest, Sha256};
 
 const PREFIX: &str = "adt_";
@@ -48,10 +50,22 @@ pub fn create_token(store: &Store, name: &str, now: DateTime<Utc>) -> Result<(Ag
     if RESERVED_NAMES.contains(&name) {
         return Err(Error::Invalid(format!("token name {name:?} is reserved")));
     }
+    store.tx(|tx| create_token_tx(tx, name, now, None))
+}
+
+/// Mints a token inside the caller's transaction. The name is not checked
+/// against the `[a-z0-9-]` rule: launch tokens are named by the app
+/// (`launch #<run> (<launcher>)`), never by a user.
+pub fn create_token_tx(
+    tx: &Transaction,
+    name: &str,
+    now: DateTime<Utc>,
+    launch_run_id: Option<i64>,
+) -> Result<(AgentToken, String)> {
     let mut bytes = [0u8; 32];
     OsRng.fill_bytes(&mut bytes);
     let plaintext = format!("{PREFIX}{}", URL_SAFE_NO_PAD.encode(bytes));
-    let token = store.insert_token(name, &hash(&plaintext), now)?;
+    let token = insert_token_tx(tx, name, &hash(&plaintext), now, launch_run_id)?;
     Ok((token, plaintext))
 }
 

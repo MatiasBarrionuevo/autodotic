@@ -27,38 +27,38 @@ fn build(raw: (i64, String, String, Option<String>, bool)) -> Result<AgentToken>
     })
 }
 
-impl Store {
-    pub(crate) fn insert_token(
-        &self,
-        name: &str,
-        hash: &str,
-        now: DateTime<Utc>,
-    ) -> Result<AgentToken> {
-        self.tx(|tx| {
-            let dup: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM agent_tokens WHERE name = ?1)",
-                [name],
-                |r| r.get(0),
-            )?;
-            if dup {
-                return Err(Error::Invalid(format!(
-                    "token name {name:?} already exists"
-                )));
-            }
-            tx.execute(
-                "INSERT INTO agent_tokens (name, token_hash, created_at) VALUES (?1, ?2, ?3)",
-                params![name, hash, now.to_rfc3339()],
-            )?;
-            Ok(AgentToken {
-                id: tx.last_insert_rowid(),
-                name: name.to_string(),
-                created_at: now,
-                last_used_at: None,
-                revoked: false,
-            })
-        })
+/// Inserts a token row inside the caller's transaction; names are unique.
+pub(crate) fn insert_token_tx(
+    tx: &rusqlite::Transaction,
+    name: &str,
+    hash: &str,
+    now: DateTime<Utc>,
+    launch_run_id: Option<i64>,
+) -> Result<AgentToken> {
+    let dup: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM agent_tokens WHERE name = ?1)",
+        [name],
+        |r| r.get(0),
+    )?;
+    if dup {
+        return Err(Error::Invalid(format!(
+            "token name {name:?} already exists"
+        )));
     }
+    tx.execute(
+        "INSERT INTO agent_tokens (name, token_hash, created_at, launch_run_id) VALUES (?1, ?2, ?3, ?4)",
+        params![name, hash, now.to_rfc3339(), launch_run_id],
+    )?;
+    Ok(AgentToken {
+        id: tx.last_insert_rowid(),
+        name: name.to_string(),
+        created_at: now,
+        last_used_at: None,
+        revoked: false,
+    })
+}
 
+impl Store {
     /// Look up by hash; if the token exists and is not revoked, stamp `last_used_at` and return its name.
     pub(crate) fn touch_token_by_hash(
         &self,

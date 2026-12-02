@@ -666,3 +666,15 @@ fn copy_launcher_disabled_with_free_name() {
         Err(Error::Invalid(_))
     ));
 }
+
+#[test]
+fn expand_is_single_pass() {
+    // A substituted path that looks like a placeholder is not expanded again.
+    let dirs = vec!["/odd/{mcp_config}/{id}".to_string()];
+    let cfg = std::path::Path::new("/cfg.json");
+    assert_eq!(
+        expand_command("c {add_dirs} {mcp_config}", 7, None, &dirs, Some(cfg)),
+        "c --add-dir '/odd/{mcp_config}/{id}' --mcp-config '/cfg.json'"
+    );
+    assert_eq!(expand_command("é{id}é", 1, None, &[], None), "é1é");
+}

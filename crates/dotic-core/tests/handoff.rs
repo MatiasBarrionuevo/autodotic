@@ -1173,3 +1173,293 @@ fn project_default_preferred_for_manual_handoff() {
     let e = env.svc.set_handoff(&h, out, at, Some(pl.id)).unwrap_err();
     assert!(e.to_string().contains("can't be used for"), "{e}");
 }
+
+// ---- pinning and fire() planning ----
+
+fn extra_dir() -> String {
+    let d = std::env::temp_dir().join("dotic extra dir");
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::canonicalize(d)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn project_in(env: &Env, name: &str, repo: Option<&str>) -> i64 {
+    env.svc
+        .create_project(
+            &Actor::Human,
+            ProjectInput {
+                name: name.into(),
+                repo_path: repo.map(Into::into),
+                base_branch: Some("main".into()),
+                extra_dirs: vec![extra_dir()],
+                setup_command: Some("make setup".into()),
+                setup_timeout_secs: Some(42),
+                default_launcher_id: None,
+            },
+        )
+        .unwrap()
+        .id
+}
+
+fn project_task(env: &Env, project: Option<&str>, policy: AgentPolicy) -> i64 {
+    env.svc
+        .create_task(
+            &Actor::Human,
+            NewTask {
+                title: "t".into(),
+                notes: String::new(),
+                due_at: None,
+                remind_at: None,
+                project: project.map(Into::into),
+                tags: vec![],
+                source: None,
+                agent_policy: Some(policy),
+            },
+        )
+        .unwrap()
+        .id
+}
+
+fn new_launcher(env: &Env, name: &str, command: &str, needs_repo: bool) -> i64 {
+    env.svc
+        .create_launcher(
+            &Actor::Human,
+            LauncherInput {
+                needs_repo,
+                ..launcher_input(name, command)
+            },
+        )
+        .unwrap()
+        .id
+}
+
+fn set_project(env: &Env, id: i64, project: &str) {
+    env.svc.claim_task(&agent(), id).unwrap();
+    env.svc
+        .update_task(
+            &agent(),
+            id,
+            TaskPatch {
+                project: Some(Some(project.into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+}
+
+const PIN_COPY: &str = "project changed since the hand-off was armed — re-arm it";
+
+#[test]
+fn agent_project_change_after_arming_refuses_launch() {
+    let env = setup();
+    project_in(&env, "London", None);
+    let id = project_task(&env, Some("London"), AgentPolicy::AgentOk);
+    let t = env
+        .svc
+        .set_handoff(&Actor::Human, id, later(), None)
+        .unwrap();
+    assert_eq!(t.handoff.project.as_deref(), Some("London"));
+    set_project(&env, id, "auto-dotic");
+    env.clock.set(later());
+    is_invalid(
+        env.svc
+            .hand_off(&Actor::System, id, None, LaunchTrigger::Time),
+        PIN_COPY,
+    );
+    assert_eq!(runs(&env, id), 0);
+    // A manual hand-off is a human's own choice and is not pinned.
+    env.svc
+        .hand_off(&Actor::Human, id, None, LaunchTrigger::Manual)
+        .unwrap();
+}
+
+#[test]
+fn check_armed_pins_project() {
+    let env = setup();
+    project_in(&env, "London", None);
+    let id = project_task(&env, Some("London"), AgentPolicy::AgentOk);
+    let c = env
+        .svc
+        .set_check(&Actor::Human, id, handoff_def(env.l))
+        .unwrap();
+    assert_eq!(
+        detail(&env, id).task.handoff.project.as_deref(),
+        Some("London")
+    );
+    set_project(&env, id, "auto-dotic");
+    match env.svc.hand_off_on_match(c.id, &c.current_hash()).unwrap() {
+        CheckHandoff::Failed(_, reason) => assert_eq!(reason, PIN_COPY),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(runs(&env, id), 0);
+}
+
+#[test]
+fn cancel_clears_the_pin() {
+    let env = setup();
+    project_in(&env, "London", None);
+    let id = project_task(&env, Some("London"), AgentPolicy::AgentOk);
+    env.svc
+        .set_handoff(&Actor::Human, id, later(), None)
+        .unwrap();
+    env.svc.cancel_handoff(&Actor::Human, id).unwrap();
+    assert_eq!(detail(&env, id).task.handoff, HandoffInfo::default());
+}
+
+#[test]
+fn needs_repo_refused_without_repo() {
+    let env = setup();
+    project_in(&env, "NoRepo", None);
+    let nl = new_launcher(&env, "NeedsRepo", "go {id}", true);
+    let id = project_task(&env, Some("NoRepo"), AgentPolicy::AgentOk);
+    is_invalid(
+        env.svc
+            .hand_off(&Actor::Human, id, Some(nl), LaunchTrigger::Manual),
+        &format!("#{id} has no project repo; launcher 'NeedsRepo' needs one"),
+    );
+    assert_eq!(runs(&env, id), 0);
+    // No project at all: also refused.
+    let g = project_task(&env, None, AgentPolicy::AgentOk);
+    is_invalid(
+        env.svc
+            .hand_off(&Actor::Human, g, Some(nl), LaunchTrigger::Manual),
+        "needs one",
+    );
+}
+
+fn run_row(env: &Env, run_id: i64) -> dotic_core::launchers::LaunchRun {
+    env.store
+        .tx(|tx| Ok(ldb::get_launch_run(tx, run_id)?.unwrap()))
+        .unwrap()
+}
+
+#[test]
+fn ticket_has_session_and_plan() {
+    let repo = std::env::temp_dir().to_string_lossy().into_owned();
+    let env = setup();
+    let pid = project_in(&env, "London", Some(&repo));
+    let l = new_launcher(&env, "S", "go {id} {session_id} {add_dirs}", false);
+    let id = project_task(&env, Some("London"), AgentPolicy::AgentOk);
+    let tk = env
+        .svc
+        .hand_off(&Actor::Human, id, Some(l), LaunchTrigger::Manual)
+        .unwrap();
+    let sid = tk.session_id.clone().unwrap();
+    assert_eq!(sid.len(), 36);
+    let parts: Vec<_> = sid.split('-').map(str::len).collect();
+    assert_eq!(parts, vec![8, 4, 4, 4, 12]);
+    assert_eq!(&sid[14..15], "4");
+    assert!(sid
+        .chars()
+        .all(|c| c == '-' || c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+    let plan = tk.workspace.clone().unwrap();
+    assert_eq!(plan.project_id, pid);
+    assert_eq!(
+        plan.repo_path,
+        std::fs::canonicalize(&repo).unwrap().to_string_lossy()
+    );
+    assert_eq!(plan.base_branch.as_deref(), Some("main"));
+    assert_eq!(plan.setup_command.as_deref(), Some("make setup"));
+    assert_eq!(plan.setup_timeout_secs, 42);
+    assert_eq!(
+        tk.command,
+        format!("go {id} {sid} --add-dir '{}'", extra_dir())
+    );
+    let row = run_row(&env, tk.run_id);
+    assert_eq!(row.session_id.as_deref(), Some(sid.as_str()));
+    assert_eq!(row.command, tk.command);
+    assert!(tk.mcp.is_none());
+}
+
+#[test]
+fn no_session_placeholder_no_session() {
+    let env = setup();
+    let id = project_task(&env, None, AgentPolicy::AgentOk);
+    let tk = env
+        .svc
+        .hand_off(&Actor::Human, id, None, LaunchTrigger::Manual)
+        .unwrap();
+    assert_eq!(tk.session_id, None);
+    assert_eq!(run_row(&env, tk.run_id).session_id, None);
+}
+
+#[test]
+fn general_launcher_without_repo_runs_as_before() {
+    let env = setup();
+    let id = project_task(&env, None, AgentPolicy::AgentOk);
+    let tk = env
+        .svc
+        .hand_off(&Actor::Human, id, None, LaunchTrigger::Manual)
+        .unwrap();
+    assert!(tk.workspace.is_none());
+    assert!(tk.mcp.is_none());
+    assert_eq!(tk.command, format!("run {id}"));
+    assert_eq!(tk.launcher.working_dir, None);
+}
+
+#[test]
+fn mcp_placeholder_mints_named_token() {
+    let dir = std::env::temp_dir().join("dotic-mcp-test");
+    let env = {
+        let mut e = setup();
+        e.svc = e.svc.clone().with_launch_mcp_dir(dir.clone());
+        e
+    };
+    let m = new_launcher(&env, "Mcp", "go {id} {mcp_config}", false);
+    let id = project_task(&env, None, AgentPolicy::AgentOk);
+    let tk = env
+        .svc
+        .hand_off(&Actor::Human, id, Some(m), LaunchTrigger::Manual)
+        .unwrap();
+    let mcp = tk.mcp.clone().unwrap();
+    let name = format!("launch #{} (Mcp)", tk.run_id);
+    assert_eq!(mcp.path, dir.join(format!("run-{}.json", tk.run_id)));
+    assert_eq!(
+        tokens::verify_token(&env.store, &mcp.token, t0()).unwrap(),
+        Some(name.clone())
+    );
+    assert!(tk
+        .command
+        .contains(&format!("--mcp-config '{}'", mcp.path.display())));
+    assert!(!tk.command.contains(&mcp.token));
+    let listed = tokens::list_tokens(&env.store).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, name);
+    // Without the placeholder no token is minted.
+    let id2 = project_task(&env, None, AgentPolicy::AgentOk);
+    env.svc
+        .finish_launch(
+            tk.run_id,
+            RunOutput {
+                exit_code: Some(0),
+                stdout: String::new(),
+                stderr: String::new(),
+                timed_out: false,
+                truncated: false,
+            },
+            false,
+        )
+        .unwrap();
+    let tk2 = env
+        .svc
+        .hand_off(&Actor::Human, id2, None, LaunchTrigger::Manual)
+        .unwrap();
+    assert!(tk2.mcp.is_none());
+    assert_eq!(tokens::list_tokens(&env.store).unwrap().len(), 1);
+}
+
+#[test]
+fn mcp_placeholder_without_dir_is_refused() {
+    let env = setup();
+    let m = new_launcher(&env, "Mcp", "go {id} {mcp_config}", false);
+    let id = project_task(&env, None, AgentPolicy::AgentOk);
+    is_invalid(
+        env.svc
+            .hand_off(&Actor::Human, id, Some(m), LaunchTrigger::Manual),
+        "launch MCP folder is not configured",
+    );
+    assert_eq!(runs(&env, id), 0);
+    assert!(tokens::list_tokens(&env.store).unwrap().is_empty());
+}

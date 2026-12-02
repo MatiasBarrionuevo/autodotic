@@ -12,11 +12,15 @@ use crate::store::checks as cdb;
 use crate::store::launchers as ldb;
 use crate::store::projects as pdb;
 use crate::store::tasks as db;
+use crate::tokens;
 use crate::{
     ActivityEntry, Actor, AgentPolicy, Error, HandoffState, Result, Status, Task, TaskFilter,
 };
 use chrono::{DateTime, Utc};
+use rand::rngs::OsRng;
+use rand::RngCore;
 use rusqlite::Transaction;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct LauncherInput {
@@ -68,18 +72,26 @@ fn load_launcher(tx: &Transaction, id: i64) -> Result<Launcher> {
 
 /// A name is unique within its project and never shadows (or is shadowed by)
 /// a General launcher: only launchers of two different projects may share one.
+fn name_clashes(
+    tx: &Transaction,
+    name: &str,
+    project_id: Option<i64>,
+    own_id: Option<i64>,
+) -> Result<bool> {
+    Ok(ldb::list_launchers(tx)?.into_iter().any(|o| {
+        Some(o.id) != own_id
+            && o.name == name
+            && (o.project_id == project_id || o.project_id.is_none() || project_id.is_none())
+    }))
+}
+
 fn ensure_name_free(
     tx: &Transaction,
     name: &str,
     project_id: Option<i64>,
     own_id: Option<i64>,
 ) -> Result<()> {
-    let clash = ldb::list_launchers(tx)?.into_iter().any(|o| {
-        Some(o.id) != own_id
-            && o.name == name
-            && (o.project_id == project_id || o.project_id.is_none() || project_id.is_none())
-    });
-    if clash {
+    if name_clashes(tx, name, project_id, own_id)? {
         return Err(Error::Invalid(format!(
             "a launcher named \"{name}\" already exists"
         )));
@@ -236,6 +248,18 @@ pub(super) fn check_handoff_arm(tx: &Transaction, task: &Task, def: &CheckDef) -
     check_handoff_def(tx, task, def)?;
     if def.handoff_launcher_id.is_some() {
         ensure_no_running_launch(tx, task.id)?;
+        pin_project(tx, task)?;
+    }
+    Ok(())
+}
+
+/// Records the project the hand-off is armed for; firing refuses if the
+/// task's project has changed since.
+fn pin_project(tx: &Transaction, task: &Task) -> Result<()> {
+    let mut t = task.clone();
+    t.handoff.project = task.project.clone();
+    if t.handoff.project != task.handoff.project {
+        db::update_task(tx, &t)?;
     }
     Ok(())
 }
@@ -270,6 +294,7 @@ pub(super) fn disarm_time_on_finish(
     let mut t = task.clone();
     t.handoff.at = None;
     t.handoff.launcher_id = None;
+    t.handoff.project = None;
     t.handoff.state = HandoffState::None;
     t.updated_at = now;
     db::update_task(tx, &t)?;
@@ -293,6 +318,47 @@ pub struct HandoffTicket {
     pub trigger: LaunchTrigger,
     pub run_id: i64,
     pub command: String,
+    /// Set only when the command contains `{session_id}`.
+    pub session_id: Option<String>,
+    /// Set when the task's project has a repo.
+    pub workspace: Option<WorkspacePlan>,
+    /// Set when the command contains `{mcp_config}`.
+    pub mcp: Option<LaunchMcp>,
+}
+
+/// What the runner needs to prepare the project's worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspacePlan {
+    pub project_id: i64,
+    pub repo_path: String,
+    pub base_branch: Option<String>,
+    pub setup_command: Option<String>,
+    pub setup_timeout_secs: u64,
+}
+
+/// The per-run MCP config to write: the file path and the token it holds.
+/// The plaintext token lives only in memory and in that file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchMcp {
+    pub path: PathBuf,
+    pub token: String,
+}
+
+/// A random (version 4) UUID, lowercase, 8-4-4-4-12.
+fn new_session_id() -> String {
+    let mut b = [0u8; 16];
+    OsRng.fill_bytes(&mut b);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    )
 }
 
 /// How a launch ended, as recorded by [`Service::finish_launch`].
@@ -386,6 +452,7 @@ fn fire(
     task_id: i64,
     launcher_id: Option<i64>,
     trigger: LaunchTrigger,
+    mcp_dir: Option<&Path>,
     now: DateTime<Utc>,
 ) -> Result<HandoffTicket> {
     let before = load(tx, task_id)?;
@@ -402,6 +469,11 @@ fn fire(
     let check = cdb::get_check_for_task(tx, task_id)?;
     // The trigger must still hold (it may have been disarmed since it
     // was selected) and fires only with the launcher it was armed with.
+    if trigger != LaunchTrigger::Manual && before.handoff.project != before.project {
+        return Err(Error::Invalid(
+            "project changed since the hand-off was armed — re-arm it".into(),
+        ));
+    }
     let armed_with = match trigger {
         LaunchTrigger::Time => {
             let due = before.handoff.state == HandoffState::Scheduled
@@ -442,6 +514,35 @@ fn fire(
         None if trigger == LaunchTrigger::Manual => default_launcher(tx, &before)?,
         None => return Err(Error::Invalid(format!("#{task_id} has no launcher"))),
     };
+    let project = project_for_task(tx, &before)?;
+    let repo = project
+        .as_ref()
+        .and_then(|p| p.repo_path.as_deref().map(|r| (p, r)));
+    if launcher.needs_repo && repo.is_none() {
+        return Err(Error::Invalid(format!(
+            "#{task_id} has no project repo; launcher '{}' needs one",
+            launcher.name
+        )));
+    }
+    let wants_mcp = launcher.command.contains("{mcp_config}");
+    if wants_mcp && mcp_dir.is_none() {
+        return Err(Error::Invalid("launch MCP folder is not configured".into()));
+    }
+    let session_id = launcher
+        .command
+        .contains("{session_id}")
+        .then(new_session_id);
+    let workspace = repo.map(|(p, r)| WorkspacePlan {
+        project_id: p.id,
+        repo_path: r.to_string(),
+        base_branch: p.base_branch.clone(),
+        setup_command: p.setup_command.clone(),
+        setup_timeout_secs: p.setup_timeout_secs,
+    });
+    let add_dirs = project
+        .as_ref()
+        .map(|p| p.extra_dirs.clone())
+        .unwrap_or_default();
     let mut t = before.clone();
     t.agent_policy = AgentPolicy::AgentOk;
     t.handoff.state = HandoffState::Fired;
@@ -456,7 +557,7 @@ fn fire(
             cdb::update_check(tx, &c)?;
         }
     }
-    let command = expand_command(&launcher.command, task_id, None, &[], None);
+    // Inserted before expanding: the MCP token and config path need the run id.
     let run_id = ldb::insert_launch_run(
         tx,
         &LaunchRun {
@@ -464,16 +565,39 @@ fn fire(
             task_id,
             launcher_id: Some(launcher.id),
             launcher_name: launcher.name.clone(),
-            command: command.clone(),
+            command: launcher.command.clone(),
             trigger,
             started_at: now,
             ended_at: None,
             output: None,
             interrupted: false,
-            session_id: None,
+            session_id: session_id.clone(),
             workspace_id: None,
         },
     )?;
+    let mcp = match (wants_mcp, mcp_dir) {
+        (true, Some(dir)) => {
+            let (_, token) = tokens::create_token_tx(
+                tx,
+                &format!("launch #{run_id} ({})", launcher.name),
+                now,
+                Some(run_id),
+            )?;
+            Some(LaunchMcp {
+                path: dir.join(format!("run-{run_id}.json")),
+                token,
+            })
+        }
+        _ => None,
+    };
+    let command = expand_command(
+        &launcher.command,
+        task_id,
+        session_id.as_deref(),
+        &add_dirs,
+        mcp.as_ref().map(|m| m.path.as_path()),
+    );
+    ldb::set_launch_run_command(tx, run_id, &command)?;
     log(
         tx,
         actor,
@@ -491,6 +615,9 @@ fn fire(
         trigger,
         run_id,
         command,
+        session_id,
+        workspace,
+        mcp,
     })
 }
 
@@ -667,7 +794,7 @@ impl Service {
             }
             let mut name = src.name.clone();
             let mut n = 2;
-            while ensure_name_free(tx, &name, to_project, None).is_err() {
+            while name_clashes(tx, &name, to_project, None)? {
                 name = format!("{} ({n})", src.name);
                 n += 1;
             }
@@ -804,6 +931,7 @@ impl Service {
             let mut t = before.clone();
             t.handoff.at = Some(at);
             t.handoff.launcher_id = Some(launcher.id);
+            t.handoff.project = before.project.clone();
             t.handoff.state = HandoffState::Scheduled;
             t.updated_at = now;
             db::update_task(tx, &t)?;
@@ -836,6 +964,7 @@ impl Service {
             if time_armed {
                 t.handoff.at = None;
                 t.handoff.launcher_id = None;
+                t.handoff.project = None;
                 t.handoff.state = HandoffState::None;
                 t.updated_at = now;
                 db::update_task(tx, &t)?;
@@ -872,8 +1001,17 @@ impl Service {
             return Err(Error::Forbidden("agents cannot hand off tasks".into()));
         }
         let now = self.clock.now();
-        self.store
-            .tx(|tx| fire(tx, actor, task_id, launcher_id, trigger, now))
+        self.store.tx(|tx| {
+            fire(
+                tx,
+                actor,
+                task_id,
+                launcher_id,
+                trigger,
+                self.launch_mcp_dir.as_deref(),
+                now,
+            )
+        })
     }
 
     /// Ids of live tasks whose scheduled time hand-off is due.
@@ -1017,6 +1155,7 @@ impl Service {
                 c.task_id,
                 c.def.handoff_launcher_id,
                 trigger,
+                self.launch_mcp_dir.as_deref(),
                 now,
             ) {
                 Ok(ticket) => Ok(CheckHandoff::Fired(ticket)),

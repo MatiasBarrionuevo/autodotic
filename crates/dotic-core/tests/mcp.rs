@@ -27,7 +27,7 @@ async fn start() -> Env {
     let t0 = Utc.with_ymd_and_hms(2026, 11, 28, 9, 0, 0).unwrap();
     let clock = Arc::new(FakeClock::new(t0));
     let store = Arc::new(Store::open_in_memory().unwrap());
-    let svc = Service::new(store.clone(), clock);
+    let svc = Service::new(store.clone(), clock).with_launch_mcp_dir(std::env::temp_dir());
     let (_, token) = create_token(&store, "claude-code", t0).unwrap();
     let shutdown = CancellationToken::new();
     let addr = serve_mcp(svc.clone(), store, 0, shutdown.clone())

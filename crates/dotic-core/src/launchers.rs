@@ -90,8 +90,27 @@ pub fn expand_command(
     let mcp = mcp_config
         .map(|p| format!("--mcp-config {}", shell_quote(&p.to_string_lossy())))
         .unwrap_or_default();
-    cmd.replace("{id}", &task_id.to_string())
-        .replace("{session_id}", session_id.unwrap_or(""))
-        .replace("{add_dirs}", &dirs)
-        .replace("{mcp_config}", &mcp)
+    let id = task_id.to_string();
+    let tokens: [(&str, &str); 4] = [
+        ("{id}", &id),
+        ("{session_id}", session_id.unwrap_or("")),
+        ("{add_dirs}", &dirs),
+        ("{mcp_config}", &mcp),
+    ];
+    // One pass over the template: substituted text is never re-scanned.
+    let mut out = String::with_capacity(cmd.len());
+    let mut rest = cmd;
+    'scan: while !rest.is_empty() {
+        for (token, value) in tokens {
+            if let Some(after) = rest.strip_prefix(token) {
+                out.push_str(value);
+                rest = after;
+                continue 'scan;
+            }
+        }
+        let n = rest.chars().next().map_or(1, char::len_utf8);
+        out.push_str(&rest[..n]);
+        rest = &rest[n..];
+    }
+    out
 }

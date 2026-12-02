@@ -801,3 +801,49 @@ async fn completed_then_timeout_is_completed() {
     assert_eq!(get_task(&env, id).handoff.state, HandoffState::Fired);
     assert!(runs(&env, id)[0].output.as_ref().unwrap().timed_out);
 }
+
+#[tokio::test]
+async fn project_change_after_arming_fails_the_launch() {
+    let env = setup();
+    let id = env
+        .svc
+        .create_task(
+            &Actor::Human,
+            NewTask {
+                title: "Deploy".into(),
+                notes: String::new(),
+                due_at: None,
+                remind_at: None,
+                project: Some("London".into()),
+                tags: vec![],
+                source: None,
+                agent_policy: Some(AgentPolicy::AgentOk),
+            },
+        )
+        .unwrap()
+        .id;
+    arm_time(&env, id, t0());
+    let agent = Actor::Agent("bot".into());
+    env.svc.claim_task(&agent, id).unwrap();
+    env.svc
+        .update_task(
+            &agent,
+            id,
+            TaskPatch {
+                project: Some(Some("auto-dotic".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let r = tick(&env).await;
+    assert_eq!(r.launches, 0);
+    assert!(env.runner.commands().is_empty());
+    assert!(runs(&env, id).is_empty());
+    assert_eq!(get_task(&env, id).handoff.state, HandoffState::Failed);
+    assert_eq!(
+        bodies(&env),
+        vec![format!(
+            "⚠️ Launch failed for #{id}: project changed since the hand-off was armed — re-arm it"
+        )]
+    );
+}

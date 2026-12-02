@@ -174,6 +174,18 @@ pub fn insert_launch_run(tx: &Transaction, run: &LaunchRun) -> Result<i64> {
     Ok(tx.last_insert_rowid())
 }
 
+/// Rewrites the command stored on a run (it needs the run's id to expand).
+pub fn set_launch_run_command(tx: &Transaction, id: i64, command: &str) -> Result<()> {
+    let n = tx.execute(
+        "UPDATE launch_runs SET command=?2 WHERE id=?1",
+        params![id, command],
+    )?;
+    if n == 0 {
+        return Err(Error::NotFound);
+    }
+    Ok(())
+}
+
 pub fn finish_launch_run(
     tx: &Transaction,
     id: i64,

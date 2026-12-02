@@ -26,7 +26,10 @@ pub const MAX_CHECK_RUNS: usize = 200;
 
 mod handoff;
 pub(crate) use handoff::refusal_reason;
-pub use handoff::{failure_reason, CheckHandoff, HandoffTicket, LaunchOutcome, LauncherInput};
+pub use handoff::{
+    failure_reason, CheckHandoff, HandoffTicket, LaunchMcp, LaunchOutcome, LauncherInput,
+    WorkspacePlan,
+};
 mod projects;
 pub use projects::ProjectInput;
 #[allow(unused_imports)]
@@ -76,6 +79,8 @@ pub struct TaskDetail {
 pub struct Service {
     store: Arc<Store>,
     clock: Arc<dyn Clock>,
+    /// Folder for per-run MCP config files; `None` until configured.
+    launch_mcp_dir: Option<std::path::PathBuf>,
 }
 
 fn json(t: &Task) -> Result<serde_json::Value> {
@@ -182,7 +187,17 @@ fn renew(t: &mut Task, now: DateTime<Utc>) {
 
 impl Service {
     pub fn new(store: Arc<Store>, clock: Arc<dyn Clock>) -> Service {
-        Service { store, clock }
+        Service {
+            store,
+            clock,
+            launch_mcp_dir: None,
+        }
+    }
+
+    /// Where launches write their per-run MCP config (`run-<id>.json`).
+    pub fn with_launch_mcp_dir(mut self, dir: std::path::PathBuf) -> Service {
+        self.launch_mcp_dir = Some(dir);
+        self
     }
 
     pub fn create_task(&self, actor: &Actor, input: NewTask) -> Result<Task> {
