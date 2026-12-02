@@ -92,6 +92,11 @@ pub(crate) fn delete_workspace_tokens(tx: &Transaction, ws_id: i64) -> Result<()
     crate::store::tokens::delete_workspace_tokens_tx(tx, ws_id)
 }
 
+/// See `store::tokens::delete_orphan_continue_tokens_tx`.
+pub(crate) fn delete_orphan_continue_tokens(tx: &Transaction) -> Result<Vec<i64>> {
+    crate::store::tokens::delete_orphan_continue_tokens_tx(tx)
+}
+
 /// Returns the agent name if the token is known and not revoked, and records use.
 /// Unknown, revoked, or malformed input yields `Ok(None)`.
 pub fn verify_token(store: &Store, plaintext: &str, now: DateTime<Utc>) -> Result<Option<String>> {

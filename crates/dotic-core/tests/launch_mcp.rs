@@ -301,6 +301,11 @@ fn launch_tokens_hidden_from_list_tokens() {
 
 /// A finished-launch run attached to a live workspace of a done task.
 fn run_with_workspace(e: &Env) -> (i64, i64, i64) {
+    let (a, b, c, _) = run_with_workspace_plan(e);
+    (a, b, c)
+}
+
+fn run_with_workspace_plan(e: &Env) -> (i64, i64, i64, WorkspacePlan) {
     let id = task(&e.svc);
     let t = ticket(e, id);
     let repo = e.dir.parent().unwrap().join("repo");
@@ -345,7 +350,7 @@ fn run_with_workspace(e: &Env) -> (i64, i64, i64) {
             false,
         )
         .unwrap();
-    (id, t.run_id, ws.id)
+    (id, t.run_id, ws.id, plan)
 }
 
 #[test]
@@ -397,4 +402,81 @@ fn reserved_names_are_refused_even_for_app_tokens() {
     // `create_token` is the public way in and refuses "human".
     let e = env();
     assert!(tokens::create_token(&e.store, "human", e.now).is_err());
+}
+
+fn continue_file(e: &Env, ws: i64) -> PathBuf {
+    let m = e.dir.join(format!("continue-ws-{ws}.json"));
+    write_config(&m, 1, "x").unwrap();
+    m
+}
+
+#[test]
+fn replaced_workspace_row_loses_its_continue_token_and_file() {
+    let e = env();
+    let (task_id, run_id, ws, plan) = run_with_workspace_plan(&e);
+    let m = e.svc.continue_mcp(run_id, &e.dir).unwrap();
+    write_config(&m.path, 1, &m.token).unwrap();
+    let other = e.dir.parent().unwrap().join("renamed-wt");
+    let new = e
+        .svc
+        .begin_workspace(task_id, &plan, &other, "main")
+        .unwrap();
+    assert_ne!(new.id, ws);
+    assert!(!token_live(&e, &m.token));
+    assert!(!m.path.exists());
+    // The run's workspace is removed now: Continue is refused.
+    assert!(e.svc.continue_mcp(run_id, &e.dir).is_err());
+}
+
+#[test]
+fn kept_workspace_of_closed_task_loses_continue_token_on_sweep() {
+    let e = env();
+    let (task_id, run_id, ws) = run_with_workspace(&e);
+    let m = e.svc.continue_mcp(run_id, &e.dir).unwrap();
+    write_config(&m.path, 1, &m.token).unwrap();
+    e.svc.sweep_continue_tokens().unwrap();
+    assert!(token_live(&e, &m.token), "open task keeps its token");
+    e.svc.complete_task(&Actor::Human, task_id).unwrap();
+    assert!(e.svc.keep_workspace(ws, "unsaved work").unwrap());
+    assert!(!e.svc.workspace_removed(ws).unwrap());
+    e.svc.sweep_continue_tokens().unwrap();
+    assert!(!token_live(&e, &m.token));
+    assert!(!m.path.exists());
+    assert!(e.svc.continue_mcp(run_id, &e.dir).is_err());
+}
+
+#[test]
+fn deleted_task_loses_continue_token_on_sweep() {
+    let e = env();
+    let (task_id, run_id, ws) = run_with_workspace(&e);
+    let m = e.svc.continue_mcp(run_id, &e.dir).unwrap();
+    let file = continue_file(&e, ws);
+    // `delete_task` refuses while a workspace is live, so the rows go directly.
+    e.store
+        .tx(|tx| {
+            tx.execute("DELETE FROM task_workspaces WHERE task_id = ?1", [task_id])?;
+            tx.execute("DELETE FROM tasks WHERE id = ?1", [task_id])?;
+            Ok(())
+        })
+        .unwrap();
+    e.svc.sweep_continue_tokens().unwrap();
+    assert!(!token_live(&e, &m.token));
+    assert!(!file.exists());
+}
+
+#[tokio::test]
+async fn port_zero_fails_the_run_before_the_launcher() {
+    let e = env();
+    let id = task(&e.svc);
+    let t = ticket(&e, id);
+    let mcp = t.mcp.clone().unwrap();
+    let runner = Arc::new(FakeRunner::with_exit_codes(&[0]));
+    let s = sched(&e, runner.clone(), Arc::new(AtomicU16::new(0)));
+    match s.launch(t).await {
+        LaunchOutcome::Failed(r) => assert!(r.contains("MCP server isn't running"), "{r}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(runner.calls(), 0);
+    assert!(!mcp.path.exists());
+    assert!(!token_live(&e, &mcp.token));
 }

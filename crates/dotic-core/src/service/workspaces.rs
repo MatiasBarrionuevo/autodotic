@@ -71,7 +71,9 @@ impl Service {
     ) -> Result<TaskWorkspace> {
         let now = self.clock.now();
         let path = path.to_string_lossy().into_owned();
-        self.store.tx(|tx| {
+        let mut replaced = None;
+        let ws = self.store.tx(|tx| {
+            replaced = None;
             if let Some(mut w) = wdb::live_workspace(tx, task_id, &plan.repo_path)? {
                 if w.path == path {
                     if w.setup_ok {
@@ -83,6 +85,8 @@ impl Service {
                 wdb::mark_removed(tx, w.id, now)?;
                 w.removed_at = Some(now);
                 log_workspace(tx, &Actor::System, "workspace_removed", &w, now)?;
+                crate::tokens::delete_workspace_tokens(tx, w.id)?;
+                replaced = Some(w.id);
             }
             let mut w = TaskWorkspace {
                 id: 0,
@@ -99,7 +103,30 @@ impl Service {
             w.id = wdb::insert_workspace(tx, &w)?;
             log_workspace(tx, &Actor::System, "workspace_created", &w, now)?;
             Ok(w)
-        })
+        })?;
+        if let Some(id) = replaced {
+            self.remove_continue_file(id);
+        }
+        Ok(ws)
+    }
+
+    fn remove_continue_file(&self, ws_id: i64) {
+        if let Some(dir) = &self.launch_mcp_dir {
+            crate::launch_mcp::remove_config(&dir.join(format!("continue-ws-{ws_id}.json")));
+        }
+    }
+
+    /// Deletes Continue tokens (and their files) whose workspace is removed
+    /// or missing or whose task is closed or deleted, including a kept
+    /// workspace of a closed task. Run by the cleanup sweep.
+    pub fn sweep_continue_tokens(&self) -> Result<()> {
+        for id in self
+            .store
+            .tx(crate::tokens::delete_orphan_continue_tokens)?
+        {
+            self.remove_continue_file(id);
+        }
+        Ok(())
     }
 
     pub fn workspace_setup_done(&self, id: i64, ok: bool) -> Result<()> {
@@ -148,9 +175,7 @@ impl Service {
             Ok(true)
         })?;
         if removed {
-            if let Some(dir) = &self.launch_mcp_dir {
-                crate::launch_mcp::remove_config(&dir.join(format!("continue-ws-{id}.json")));
-            }
+            self.remove_continue_file(id);
         }
         Ok(removed)
     }

@@ -1147,6 +1147,14 @@ impl Service {
             let ws = run.workspace_id.ok_or_else(|| {
                 Error::Invalid(format!("launch #{run_id} has no workspace to continue in"))
             })?;
+            let live = crate::store::workspaces::get_workspace(tx, ws)?
+                .is_some_and(|w| w.removed_at.is_none());
+            let open = db::get_task(tx, run.task_id)?.is_some_and(|t| is_live(&t));
+            if !live || !open {
+                return Err(Error::Invalid(format!(
+                    "launch #{run_id}'s workspace is gone or its task is closed; nothing to continue in"
+                )));
+            }
             tokens::delete_workspace_tokens(tx, ws)?;
             let (_, token) = tokens::create_token_tx(
                 tx,

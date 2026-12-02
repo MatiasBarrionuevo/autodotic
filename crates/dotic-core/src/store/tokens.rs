@@ -75,6 +75,23 @@ pub(crate) fn delete_workspace_tokens_tx(tx: &rusqlite::Transaction, ws_id: i64)
     Ok(())
 }
 
+/// Deletes the Continue tokens whose workspace is gone (removed, or its row
+/// or task deleted) or whose task is closed; returns the workspace ids they
+/// belonged to.
+pub(crate) fn delete_orphan_continue_tokens_tx(tx: &rusqlite::Transaction) -> Result<Vec<i64>> {
+    const ORPHAN: &str = "workspace_id IS NOT NULL AND workspace_id NOT IN ( \
+         SELECT w.id FROM task_workspaces w JOIN tasks t ON t.id = w.task_id \
+         WHERE w.removed_at IS NULL AND t.status NOT IN ('done','cancelled'))";
+    let ids = tx
+        .prepare(&format!(
+            "SELECT DISTINCT workspace_id FROM agent_tokens WHERE {ORPHAN}"
+        ))?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    tx.execute(&format!("DELETE FROM agent_tokens WHERE {ORPHAN}"), [])?;
+    Ok(ids)
+}
+
 impl Store {
     /// Look up by hash; if the token exists and is not revoked, stamp `last_used_at` and return its name.
     pub(crate) fn touch_token_by_hash(

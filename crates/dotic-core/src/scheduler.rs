@@ -452,7 +452,11 @@ impl Scheduler {
         let Some(port) = &self.mcp_port else {
             return Err("MCP port is not configured".into());
         };
-        write_config(&m.path, port(), &m.token)
+        let port = port();
+        if port == 0 {
+            return Err("the AuTo-DoTic MCP server isn't running".into());
+        }
+        write_config(&m.path, port, &m.token)
             .map_err(|e| format!("could not write the MCP config: {e}"))
     }
 
@@ -560,6 +564,11 @@ impl Scheduler {
     /// already being cleaned. Each keeps the worktree if it holds unsaved
     /// work (notifying once), else removes it; errors are retried next tick.
     fn cleanup_workspaces(self: &Arc<Self>) -> Vec<(i64, JoinHandle<()>)> {
+        // Continue tokens outlive nothing: drop those of removed workspaces
+        // and closed or deleted tasks (kept workspaces included).
+        if let Err(e) = self.service.sweep_continue_tokens() {
+            eprintln!("scheduler: sweeping continue tokens failed: {e}");
+        }
         if self.workspaces.is_none() {
             return Vec::new();
         }
