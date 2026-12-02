@@ -1,15 +1,16 @@
 //! Launcher management and hand-off bookkeeping.
 
 use super::proposals::close_open_proposals;
-use super::{json, load, log, Service};
+use super::{json, load, log, project_for_task, Service};
 use crate::checks::{ApprovalState, Check, CheckDef, RunOutput, StopReason};
 use crate::launchers::{
     expand_command, validate_command, LaunchRun, LaunchTrigger, Launcher,
-    DEFAULT_LAUNCH_TIMEOUT_SECS,
+    DEFAULT_LAUNCH_TIMEOUT_SECS, TEST_MARKER,
 };
 use crate::perms::{authorize, Action};
 use crate::store::checks as cdb;
 use crate::store::launchers as ldb;
+use crate::store::projects as pdb;
 use crate::store::tasks as db;
 use crate::{
     ActivityEntry, Actor, AgentPolicy, Error, HandoffState, Result, Status, Task, TaskFilter,
@@ -27,6 +28,11 @@ pub struct LauncherInput {
     #[serde(default)]
     pub timeout_secs: Option<u64>,
     pub enabled: bool,
+    /// `None` = General. Fixed once created; use `copy_launcher` to move.
+    #[serde(default)]
+    pub project_id: Option<i64>,
+    #[serde(default)]
+    pub needs_repo: bool,
 }
 
 fn launcher_json(l: &Launcher) -> Result<serde_json::Value> {
@@ -60,10 +66,32 @@ fn load_launcher(tx: &Transaction, id: i64) -> Result<Launcher> {
     ldb::get_launcher(tx, id)?.ok_or(Error::NotFound)
 }
 
+/// A name is unique within its project and never shadows (or is shadowed by)
+/// a General launcher: only launchers of two different projects may share one.
+fn ensure_name_free(
+    tx: &Transaction,
+    name: &str,
+    project_id: Option<i64>,
+    own_id: Option<i64>,
+) -> Result<()> {
+    let clash = ldb::list_launchers(tx)?.into_iter().any(|o| {
+        Some(o.id) != own_id
+            && o.name == name
+            && (o.project_id == project_id || o.project_id.is_none() || project_id.is_none())
+    });
+    if clash {
+        return Err(Error::Invalid(format!(
+            "a launcher named \"{name}\" already exists"
+        )));
+    }
+    Ok(())
+}
+
 /// Validates the input and returns (name, command, working_dir, timeout).
 fn clean(
     tx: &Transaction,
     input: &LauncherInput,
+    project_id: Option<i64>,
     own_id: Option<i64>,
 ) -> Result<(String, String, Option<String>, u64)> {
     let name = input.name.trim().to_string();
@@ -75,13 +103,12 @@ fn clean(
     if timeout == 0 {
         return Err(Error::Invalid("launcher timeout must be positive".into()));
     }
-    if let Some(other) = ldb::get_launcher_by_name(tx, &name)? {
-        if Some(other.id) != own_id {
-            return Err(Error::Invalid(format!(
-                "a launcher named \"{name}\" already exists"
-            )));
-        }
+    if input.enabled && input.command.contains(TEST_MARKER) {
+        return Err(Error::Invalid(format!(
+            "replace {TEST_MARKER} with the real test command before enabling this launcher"
+        )));
     }
+    ensure_name_free(tx, &name, project_id, own_id)?;
     let dir = input
         .working_dir
         .as_ref()
@@ -113,7 +140,7 @@ fn ensure_default_replaceable(tx: &Transaction, l: &Launcher) -> Result<()> {
     if l.is_default
         && ldb::list_launchers(tx)?
             .iter()
-            .any(|o| o.id != l.id && o.enabled)
+            .any(|o| o.id != l.id && o.enabled && o.project_id.is_none())
     {
         return Err(Error::Invalid(
             "make another launcher the default first".into(),
@@ -139,22 +166,56 @@ fn armed_check(tx: &Transaction, t: &Task) -> Result<Option<Check>> {
     }))
 }
 
-/// The launcher, which must exist and be enabled. Never substituted.
-fn usable_launcher(tx: &Transaction, id: i64) -> Result<Launcher> {
-    match ldb::get_launcher(tx, id)? {
-        Some(l) if l.enabled => Ok(l),
-        Some(l) => Err(Error::Invalid(format!(
-            "launcher \"{}\" is disabled",
-            l.name
-        ))),
-        None => Err(Error::Invalid(format!("launcher {id} does not exist"))),
-    }
+/// The task's project launchers plus the General ones, enabled or not.
+pub(crate) fn launchers_for_task(tx: &Transaction, t: &Task) -> Result<Vec<Launcher>> {
+    let pid = project_for_task(tx, t)?.map(|p| p.id);
+    Ok(ldb::list_launchers(tx)?
+        .into_iter()
+        .filter(|l| l.project_id.is_none() || l.project_id == pid)
+        .collect())
 }
 
-fn default_launcher(tx: &Transaction) -> Result<Launcher> {
+/// The launcher, which must exist, be enabled and be in the task's scope.
+/// Never substituted.
+pub(crate) fn usable_for_task(tx: &Transaction, t: &Task, id: i64) -> Result<Launcher> {
+    let l = ldb::get_launcher(tx, id)?
+        .ok_or_else(|| Error::Invalid(format!("launcher {id} does not exist")))?;
+    if !launchers_for_task(tx, t)?.iter().any(|o| o.id == id) {
+        return Err(Error::Invalid(format!(
+            "launcher \"{}\" can't be used for #{}",
+            l.name, t.id
+        )));
+    }
+    if !l.enabled {
+        return Err(Error::Invalid(format!(
+            "launcher \"{}\" is disabled",
+            l.name
+        )));
+    }
+    Ok(l)
+}
+
+#[allow(dead_code)] // used by the launch tasks that follow
+pub(crate) fn launcher_by_name_for_task(
+    tx: &Transaction,
+    t: &Task,
+    name: &str,
+) -> Result<Option<Launcher>> {
+    Ok(launchers_for_task(tx, t)?
+        .into_iter()
+        .find(|l| l.name == name))
+}
+
+/// The project's default launcher if usable for the task, else the app default.
+fn default_launcher(tx: &Transaction, t: &Task) -> Result<Launcher> {
+    if let Some(id) = project_for_task(tx, t)?.and_then(|p| p.default_launcher_id) {
+        if let Ok(l) = usable_for_task(tx, t, id) {
+            return Ok(l);
+        }
+    }
     ldb::list_launchers(tx)?
         .into_iter()
-        .find(|l| l.is_default && l.enabled)
+        .find(|l| l.project_id.is_none() && l.is_default && l.enabled)
         .ok_or_else(|| Error::Invalid("no default launcher is set".into()))
 }
 
@@ -185,7 +246,7 @@ pub(super) fn check_handoff_def(tx: &Transaction, task: &Task, def: &CheckDef) -
     let Some(id) = def.handoff_launcher_id else {
         return Ok(());
     };
-    usable_launcher(tx, id)?;
+    usable_for_task(tx, task, id)?;
     if task.handoff.state == HandoffState::Scheduled {
         return Err(Error::Invalid(format!(
             "#{} already has a scheduled hand-off; cancel it first",
@@ -377,8 +438,8 @@ fn fire(
         }
     }
     let launcher = match armed_with.or(launcher_id).or(before.handoff.launcher_id) {
-        Some(id) => usable_launcher(tx, id)?,
-        None if trigger == LaunchTrigger::Manual => default_launcher(tx)?,
+        Some(id) => usable_for_task(tx, &before, id)?,
+        None if trigger == LaunchTrigger::Manual => default_launcher(tx, &before)?,
         None => return Err(Error::Invalid(format!("#{task_id} has no launcher"))),
     };
     let mut t = before.clone();
@@ -395,7 +456,7 @@ fn fire(
             cdb::update_check(tx, &c)?;
         }
     }
-    let command = expand_command(&launcher.command, task_id);
+    let command = expand_command(&launcher.command, task_id, None, &[], None);
     let run_id = ldb::insert_launch_run(
         tx,
         &LaunchRun {
@@ -510,7 +571,13 @@ impl Service {
         let now = self.clock.now();
         self.store.tx(|tx| {
             authorize(actor, None, &Action::ManageLaunchers, now)?;
-            let (name, command, working_dir, timeout_secs) = clean(tx, &input, None)?;
+            if let Some(pid) = input.project_id {
+                if pdb::get_project(tx, pid)?.is_none() {
+                    return Err(Error::Invalid(format!("project {pid} does not exist")));
+                }
+            }
+            let (name, command, working_dir, timeout_secs) =
+                clean(tx, &input, input.project_id, None)?;
             let has_default = ldb::list_launchers(tx)?.iter().any(|l| l.is_default);
             let mut l = Launcher {
                 id: 0,
@@ -518,10 +585,10 @@ impl Service {
                 command,
                 working_dir,
                 timeout_secs,
-                is_default: input.enabled && !has_default,
+                is_default: input.enabled && !has_default && input.project_id.is_none(),
                 enabled: input.enabled,
-                project_id: None,
-                needs_repo: false,
+                project_id: input.project_id,
+                needs_repo: input.needs_repo,
                 created_at: now,
                 updated_at: now,
             };
@@ -541,13 +608,15 @@ impl Service {
         self.store.tx(|tx| {
             authorize(actor, None, &Action::ManageLaunchers, now)?;
             let before = load_launcher(tx, id)?;
-            let (name, command, working_dir, timeout_secs) = clean(tx, &input, Some(id))?;
+            let (name, command, working_dir, timeout_secs) =
+                clean(tx, &input, before.project_id, Some(id))?;
             let mut l = Launcher {
                 name,
                 command,
                 working_dir,
                 timeout_secs,
                 enabled: input.enabled,
+                needs_repo: input.needs_repo,
                 updated_at: now,
                 ..before.clone()
             };
@@ -555,7 +624,10 @@ impl Service {
                 ensure_not_in_use(tx, &before)?;
                 ensure_default_replaceable(tx, &before)?;
                 l.is_default = false;
-            } else if l.enabled && !ldb::list_launchers(tx)?.iter().any(|o| o.is_default) {
+            } else if l.enabled
+                && l.project_id.is_none()
+                && !ldb::list_launchers(tx)?.iter().any(|o| o.is_default)
+            {
                 l.is_default = true;
             }
             ldb::update_launcher(tx, &l)?;
@@ -576,11 +648,56 @@ impl Service {
         })
     }
 
+    /// Human only: copies a launcher into a project (or to General). The copy
+    /// is disabled and never the default; a taken name gets ` (2)`, ` (3)`...
+    pub fn copy_launcher(
+        &self,
+        actor: &Actor,
+        id: i64,
+        to_project: Option<i64>,
+    ) -> Result<Launcher> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            authorize(actor, None, &Action::ManageLaunchers, now)?;
+            let src = load_launcher(tx, id)?;
+            if let Some(pid) = to_project {
+                if pdb::get_project(tx, pid)?.is_none() {
+                    return Err(Error::Invalid(format!("project {pid} does not exist")));
+                }
+            }
+            let mut name = src.name.clone();
+            let mut n = 2;
+            while ensure_name_free(tx, &name, to_project, None).is_err() {
+                name = format!("{} ({n})", src.name);
+                n += 1;
+            }
+            let mut l = Launcher {
+                id: 0,
+                name,
+                is_default: false,
+                enabled: false,
+                project_id: to_project,
+                created_at: now,
+                updated_at: now,
+                ..src
+            };
+            l.id = ldb::insert_launcher(tx, &l)?;
+            log_launcher(tx, actor, "launcher_created", None, Some(&l), now)?;
+            Ok(l)
+        })
+    }
+
     pub fn set_default_launcher(&self, actor: &Actor, id: i64) -> Result<Launcher> {
         let now = self.clock.now();
         self.store.tx(|tx| {
             authorize(actor, None, &Action::ManageLaunchers, now)?;
             let target = load_launcher(tx, id)?;
+            if target.project_id.is_some() {
+                return Err(Error::Invalid(
+                    "only a General launcher can be the default; a project's default is set on the project"
+                        .into(),
+                ));
+            }
             if !target.enabled {
                 return Err(Error::Invalid(
                     "only an enabled launcher can be the default".into(),
@@ -681,8 +798,8 @@ impl Service {
                 )));
             }
             let launcher = match launcher_id {
-                Some(id) => usable_launcher(tx, id)?,
-                None => default_launcher(tx)?,
+                Some(id) => usable_for_task(tx, &before, id)?,
+                None => default_launcher(tx, &before)?,
             };
             let mut t = before.clone();
             t.handoff.at = Some(at);

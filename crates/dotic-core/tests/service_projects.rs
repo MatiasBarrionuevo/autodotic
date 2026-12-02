@@ -304,6 +304,8 @@ fn delete_refused_when_launcher_armed() {
         .create_launcher(
             &h,
             LauncherInput {
+                project_id: None,
+                needs_repo: false,
                 name: "L".into(),
                 command: "run {id}".into(),
                 working_dir: None,
@@ -319,7 +321,7 @@ fn delete_refused_when_launcher_armed() {
             dotic_core::store::launchers::update_launcher(tx, &l)
         })
         .unwrap();
-    let t = env.svc.create_task(&h, new_task(None, None)).unwrap();
+    let t = env.svc.create_task(&h, new_task(Some("A"), None)).unwrap();
     let at = Utc.with_ymd_and_hms(2026, 12, 3, 9, 0, 0).unwrap();
     env.svc.set_handoff(&h, t.id, at, Some(l.id)).unwrap();
     let e = env.svc.delete_project(&h, p.id).unwrap_err();

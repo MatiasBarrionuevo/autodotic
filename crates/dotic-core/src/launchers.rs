@@ -1,10 +1,11 @@
 //! Launchers: human-configured commands that hand a task to an agent.
-//! Only `{id}` is substituted; no task text ever reaches the shell.
+//! Only fixed placeholders are substituted; no task text ever reaches the shell.
 
 use crate::checks::RunOutput;
 use crate::error::{Error, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 pub const DEFAULT_LAUNCH_TIMEOUT_SECS: u64 = 1800;
 
@@ -67,7 +68,30 @@ pub fn validate_command(cmd: &str) -> Result<()> {
     Ok(())
 }
 
-/// Replaces every exact `{id}` token with the decimal task id; nothing else.
-pub fn expand_command(cmd: &str, task_id: i64) -> String {
+/// POSIX single quotes; an embedded `'` becomes `'\''`.
+pub fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Replaces the exact tokens `{id}`, `{session_id}`, `{add_dirs}` and
+/// `{mcp_config}`; nothing else, and no task text. Paths are shell-quoted.
+pub fn expand_command(
+    cmd: &str,
+    task_id: i64,
+    session_id: Option<&str>,
+    add_dirs: &[String],
+    mcp_config: Option<&Path>,
+) -> String {
+    let dirs = add_dirs
+        .iter()
+        .map(|d| format!("--add-dir {}", shell_quote(d)))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mcp = mcp_config
+        .map(|p| format!("--mcp-config {}", shell_quote(&p.to_string_lossy())))
+        .unwrap_or_default();
     cmd.replace("{id}", &task_id.to_string())
+        .replace("{session_id}", session_id.unwrap_or(""))
+        .replace("{add_dirs}", &dirs)
+        .replace("{mcp_config}", &mcp)
 }

@@ -38,7 +38,6 @@ pub(crate) fn canonical(path: &str) -> Result<String> {
 }
 
 /// The configured project of the task, if its project name has a row.
-#[allow(dead_code)] // used by the launch tasks that follow
 pub(crate) fn project_for_task(tx: &Transaction, t: &Task) -> Result<Option<Project>> {
     match t
         .project

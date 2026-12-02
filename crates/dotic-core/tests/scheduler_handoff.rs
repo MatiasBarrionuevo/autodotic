@@ -38,6 +38,8 @@ fn setup_with(runner: FakeRunner) -> Env {
         .create_launcher(
             &Actor::Human,
             LauncherInput {
+                project_id: None,
+                needs_repo: false,
                 name: "L".into(),
                 command: "run {id}".into(),
                 working_dir: None,
@@ -525,6 +527,8 @@ async fn refused_time_handoff_fails_once_without_substitute() {
         .create_launcher(
             &Actor::Human,
             LauncherInput {
+                project_id: None,
+                needs_repo: false,
                 name: "M".into(),
                 command: "other {id}".into(),
                 working_dir: None,
@@ -674,6 +678,8 @@ fn add_launcher(env: &Env, name: &str, command: &str) -> i64 {
         .create_launcher(
             &Actor::Human,
             LauncherInput {
+                project_id: None,
+                needs_repo: false,
                 name: name.into(),
                 command: command.into(),
                 working_dir: None,

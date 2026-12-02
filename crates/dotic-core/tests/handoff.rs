@@ -20,6 +20,8 @@ fn t0() -> DateTime<Utc> {
 
 fn launcher_input(name: &str, command: &str) -> LauncherInput {
     LauncherInput {
+        project_id: None,
+        needs_repo: false,
         name: name.into(),
         command: command.into(),
         working_dir: None,
@@ -235,6 +237,8 @@ fn set_handoff_needs_an_enabled_launcher_and_a_live_task() {
         .create_launcher(
             &Actor::Human,
             LauncherInput {
+                project_id: None,
+                needs_repo: false,
                 enabled: false,
                 ..launcher_input("D", "d {id}")
             },
@@ -568,6 +572,8 @@ fn set_check_rejects_unknown_or_disabled_launcher() {
         .create_launcher(
             &Actor::Human,
             LauncherInput {
+                project_id: None,
+                needs_repo: false,
                 enabled: false,
                 ..launcher_input("D", "d {id}")
             },
@@ -594,6 +600,8 @@ fn human_create_with_inline_check_on_disabled_launcher_creates_nothing() {
         .create_launcher(
             &Actor::Human,
             LauncherInput {
+                project_id: None,
+                needs_repo: false,
                 enabled: false,
                 ..launcher_input("D", "d {id}")
             },
@@ -861,6 +869,8 @@ fn approving_rejected_handoff_check_with_disabled_launcher_is_invalid() {
             &Actor::Human,
             m,
             LauncherInput {
+                project_id: None,
+                needs_repo: false,
                 enabled: false,
                 ..launcher_input("M", "other {id}")
             },
@@ -1061,6 +1071,8 @@ fn launch_again_reuses_stored_launcher_without_fallback() {
                     &Actor::Human,
                     m,
                     LauncherInput {
+                        project_id: None,
+                        needs_repo: false,
                         enabled: false,
                         ..launcher_input("M", "other {id}")
                     },
@@ -1086,4 +1098,78 @@ fn launch_again_reuses_stored_launcher_without_fallback() {
         assert_eq!(runs(&env, id), 2, "no fallback launch");
         assert_eq!(detail(&env, id).task.handoff.state, HandoffState::Failed);
     }
+}
+
+#[test]
+fn project_default_preferred_for_manual_handoff() {
+    let env = setup();
+    let h = Actor::Human;
+    let p = env
+        .svc
+        .create_project(
+            &h,
+            ProjectInput {
+                name: "P".into(),
+                repo_path: None,
+                base_branch: None,
+                extra_dirs: vec![],
+                setup_command: None,
+                setup_timeout_secs: None,
+                default_launcher_id: None,
+            },
+        )
+        .unwrap();
+    let pl = env
+        .svc
+        .create_launcher(
+            &h,
+            LauncherInput {
+                project_id: Some(p.id),
+                ..launcher_input("PL", "prun {id}")
+            },
+        )
+        .unwrap();
+    env.svc
+        .update_project(
+            &h,
+            p.id,
+            ProjectInput {
+                name: "P".into(),
+                repo_path: None,
+                base_branch: None,
+                extra_dirs: vec![],
+                setup_command: None,
+                setup_timeout_secs: None,
+                default_launcher_id: Some(pl.id),
+            },
+        )
+        .unwrap();
+    let mk = |project: Option<&str>| {
+        env.svc
+            .create_task(
+                &h,
+                NewTask {
+                    title: "t".into(),
+                    notes: String::new(),
+                    due_at: None,
+                    remind_at: None,
+                    project: project.map(Into::into),
+                    tags: vec![],
+                    source: None,
+                    agent_policy: None,
+                },
+            )
+            .unwrap()
+            .id
+    };
+    let at = t0() + Duration::hours(1);
+    let in_p = mk(Some("P"));
+    let t = env.svc.set_handoff(&h, in_p, at, None).unwrap();
+    assert_eq!(t.handoff.launcher_id, Some(pl.id));
+    // A task outside the project gets the app default and can't use PL.
+    let out = mk(None);
+    let t = env.svc.set_handoff(&h, out, at, None).unwrap();
+    assert_eq!(t.handoff.launcher_id, Some(env.l));
+    let e = env.svc.set_handoff(&h, out, at, Some(pl.id)).unwrap_err();
+    assert!(e.to_string().contains("can't be used for"), "{e}");
 }

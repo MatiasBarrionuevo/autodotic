@@ -696,6 +696,8 @@ fn enable_launcher(env: &Env, name: &str) {
             &Actor::Human,
             l.id,
             service::LauncherInput {
+                project_id: None,
+                needs_repo: false,
                 name: l.name,
                 command: l.command,
                 working_dir: l.working_dir,

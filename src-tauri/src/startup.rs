@@ -185,6 +185,8 @@ mod tests {
                 .create_launcher(
                     &Actor::Human,
                     dotic_core::service::LauncherInput {
+project_id: None,
+needs_repo: false,
                         name: "l".into(),
                         command: "true {id}".into(),
                         working_dir: None,

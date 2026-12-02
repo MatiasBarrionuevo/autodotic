@@ -4,7 +4,8 @@ use dotic_core::checks::{
     StopReason,
 };
 use dotic_core::launchers::{
-    expand_command, validate_command, LaunchRun, LaunchTrigger, DEFAULT_LAUNCH_TIMEOUT_SECS,
+    expand_command, shell_quote, validate_command, LaunchRun, LaunchTrigger,
+    DEFAULT_LAUNCH_TIMEOUT_SECS, TEST_MARKER,
 };
 use dotic_core::service::{LauncherInput, Service};
 use dotic_core::store::{checks as cdb, launchers as ldb, tasks as tdb};
@@ -71,7 +72,7 @@ fn migration_seeds_three_disabled_launchers() {
 #[test]
 fn expand_replaces_only_exact_id_token() {
     assert_eq!(
-        expand_command("x {id} y {id} {ids} {ID} {{id}}", 42),
+        expand_command("x {id} y {id} {ids} {ID} {{id}}", 42, None, &[], None),
         "x 42 y 42 {ids} {ID} {42}"
     );
 }
@@ -245,6 +246,8 @@ fn setup() -> (Service, Arc<Store>) {
 
 fn input(name: &str, enabled: bool) -> LauncherInput {
     LauncherInput {
+        project_id: None,
+        needs_repo: false,
         name: name.into(),
         command: "claude -p 'task #{id}'".into(),
         working_dir: None,
@@ -261,6 +264,8 @@ fn seeded(svc: &Service, id: i64) -> LauncherInput {
         .find(|l| l.id == id)
         .unwrap();
     LauncherInput {
+        project_id: l.project_id,
+        needs_repo: l.needs_repo,
         name: l.name,
         command: l.command,
         working_dir: l.working_dir,
@@ -508,4 +513,156 @@ fn timeout_defaults_to_1800() {
         svc.update_launcher(&human(), l.id, i).unwrap().timeout_secs,
         60
     );
+}
+
+fn project(svc: &Service, name: &str) -> i64 {
+    svc.create_project(
+        &Actor::Human,
+        dotic_core::service::ProjectInput {
+            name: name.into(),
+            repo_path: None,
+            base_branch: None,
+            extra_dirs: vec![],
+            setup_command: None,
+            setup_timeout_secs: None,
+            default_launcher_id: None,
+        },
+    )
+    .unwrap()
+    .id
+}
+
+fn scoped(name: &str, project_id: Option<i64>) -> LauncherInput {
+    LauncherInput {
+        project_id,
+        ..input(name, true)
+    }
+}
+
+#[test]
+fn add_dirs_quotes_each_path() {
+    let dirs = vec!["/a b".to_string(), "/it's".to_string()];
+    assert_eq!(
+        expand_command("c {add_dirs} {id}", 1, None, &dirs, None),
+        "c --add-dir '/a b' --add-dir '/it'\\''s' 1"
+    );
+    assert_eq!(shell_quote("it's"), "'it'\\''s'");
+}
+
+#[test]
+fn expand_replaces_all_placeholders() {
+    let dirs = vec!["/x".to_string()];
+    let cfg = std::path::Path::new("/tmp/my cfg.json");
+    assert_eq!(
+        expand_command(
+            "c {id} {session_id} {add_dirs} {mcp_config}",
+            7,
+            Some("abc"),
+            &dirs,
+            Some(cfg)
+        ),
+        "c 7 abc --add-dir '/x' --mcp-config '/tmp/my cfg.json'"
+    );
+}
+
+#[test]
+fn expand_without_session_leaves_empty() {
+    assert_eq!(
+        expand_command(
+            "c {id} [{session_id}] [{add_dirs}] [{mcp_config}]",
+            7,
+            None,
+            &[],
+            None
+        ),
+        "c 7 [] [] []"
+    );
+}
+
+#[test]
+fn name_unique_within_project_and_not_shadowing_general() {
+    let (svc, _) = setup();
+    let h = human();
+    let (a, b) = (project(&svc, "A"), project(&svc, "B"));
+    svc.create_launcher(&h, scoped("x", Some(a))).unwrap();
+    svc.create_launcher(&h, scoped("x", Some(b))).unwrap();
+    assert!(matches!(
+        svc.create_launcher(&h, scoped("x", Some(a))),
+        Err(Error::Invalid(_))
+    ));
+    // A project launcher can't be named like a General one.
+    assert!(matches!(
+        svc.create_launcher(&h, scoped("code", Some(a))),
+        Err(Error::Invalid(_))
+    ));
+    // A General one can't be named like an existing project launcher.
+    assert!(matches!(
+        svc.create_launcher(&h, scoped("x", None)),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        svc.create_launcher(&h, scoped("y", Some(9999))),
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[test]
+fn enable_refused_with_test_marker() {
+    let (svc, _) = setup();
+    let ct = svc
+        .list_launchers(&human())
+        .unwrap()
+        .into_iter()
+        .find(|l| l.command.contains(TEST_MARKER))
+        .unwrap();
+    let mut i = seeded(&svc, ct.id);
+    i.enabled = true;
+    let e = svc.update_launcher(&human(), ct.id, i).unwrap_err();
+    assert!(matches!(e, Error::Invalid(_)), "{e}");
+    assert!(e.to_string().contains(TEST_MARKER), "{e}");
+    let mut c = input("m", true);
+    c.command = format!("run {{id}} {TEST_MARKER}");
+    assert!(svc.create_launcher(&human(), c.clone()).is_err());
+    c.enabled = false;
+    svc.create_launcher(&human(), c).unwrap();
+}
+
+#[test]
+fn default_must_be_general() {
+    let (svc, _) = setup();
+    let p = project(&svc, "A");
+    let l = svc.create_launcher(&human(), scoped("x", Some(p))).unwrap();
+    assert!(!l.is_default);
+    let e = svc.set_default_launcher(&human(), l.id).unwrap_err();
+    assert!(matches!(e, Error::Invalid(_)), "{e}");
+}
+
+#[test]
+fn copy_launcher_disabled_with_free_name() {
+    let (svc, _) = setup();
+    let h = human();
+    let (p, q) = (project(&svc, "A"), project(&svc, "B"));
+    let g = svc.create_launcher(&h, scoped("g", None)).unwrap();
+    // "g" is General, so a project copy would shadow it and gets a suffix.
+    let c1 = svc.copy_launcher(&h, g.id, Some(p)).unwrap();
+    assert_eq!(
+        (c1.name.as_str(), c1.enabled, c1.is_default, c1.project_id),
+        ("g (2)", false, false, Some(p))
+    );
+    let c2 = svc.copy_launcher(&h, g.id, None).unwrap();
+    assert_eq!((c2.name.as_str(), c2.enabled), ("g (3)", false));
+    // Another project may reuse a project launcher's name.
+    let c3 = svc.copy_launcher(&h, c1.id, Some(q)).unwrap();
+    assert_eq!(c3.name, "g (2)");
+    let c4 = svc.copy_launcher(&h, c1.id, Some(q)).unwrap();
+    assert_eq!(c4.name, "g (2) (2)");
+    let a = Actor::Agent("cc".into());
+    assert!(matches!(
+        svc.copy_launcher(&a, g.id, None),
+        Err(Error::Forbidden(_))
+    ));
+    assert!(matches!(
+        svc.copy_launcher(&h, g.id, Some(999)),
+        Err(Error::Invalid(_))
+    ));
 }

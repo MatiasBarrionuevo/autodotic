@@ -252,6 +252,8 @@ fn approve_applies_as_human_with_side_effects() {
         .create_launcher(
             H,
             LauncherInput {
+                project_id: None,
+                needs_repo: false,
                 name: "L".into(),
                 command: "run {id}".into(),
                 working_dir: None,
@@ -739,6 +741,8 @@ fn handoff_fire_closes_open_proposals() {
         .create_launcher(
             H,
             LauncherInput {
+                project_id: None,
+                needs_repo: false,
                 name: "L".into(),
                 command: "run {id}".into(),
                 working_dir: None,

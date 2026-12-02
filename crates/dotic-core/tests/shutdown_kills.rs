@@ -34,6 +34,8 @@ async fn shutdown_kills_the_launch_process_group_before_returning() {
         .create_launcher(
             &Actor::Human,
             LauncherInput {
+                project_id: None,
+                needs_repo: false,
                 name: "L".into(),
                 command: format!("sleep 30 & echo $! > {}; wait # {{id}}", pidfile.display()),
                 working_dir: None,
