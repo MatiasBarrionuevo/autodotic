@@ -135,10 +135,13 @@ impl Service {
         self.store.tx(|tx| wdb::set_setup_ok(tx, id, ok))
     }
 
-    /// Records that a launch run uses this workspace.
+    /// Records that a launch run uses this workspace, and forgets any keep
+    /// reason: the next close of the task decides again.
     pub fn attach_workspace(&self, run_id: i64, ws_id: i64) -> Result<()> {
-        self.store
-            .tx(|tx| wdb::set_run_workspace(tx, run_id, ws_id))
+        self.store.tx(|tx| {
+            wdb::set_run_workspace(tx, run_id, ws_id)?;
+            wdb::set_keep_reason(tx, ws_id, None)
+        })
     }
 
     /// Keeps the workspace for `reason`. Returns whether it was not kept

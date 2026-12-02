@@ -949,3 +949,28 @@ async fn forced_remove_with_repo_missing_never_deletes_outside_the_root() {
     assert!(wt(&env, id).exists());
     assert!(live(&env, id).is_some());
 }
+
+#[tokio::test]
+async fn relaunch_clears_keep_reason_so_the_next_close_reevaluates() {
+    let env = setup("rekeep", None, FakeRunner::with_exit_codes(&[0, 0]));
+    let id = task(&env);
+    env.sched.launch(ticket(&env, id)).await;
+    let dir = wt(&env, id);
+    config(&dir);
+    std::fs::write(dir.join("b.txt"), "work\n").unwrap();
+    sh(&dir, &["add", "."]);
+    sh(&dir, &["commit", "-m", "agent work"]);
+    env.svc.complete_task(&Actor::Human, id).unwrap();
+    tick(&env).await;
+    assert!(live(&env, id).unwrap().keep_reason.is_some());
+
+    reopen(&env, id);
+    env.sched.launch(ticket(&env, id)).await;
+    assert_eq!(live(&env, id).unwrap().keep_reason, None);
+    // The agent pushed its work this time; closing removes the worktree.
+    sh(&dir, &["push", "origin", "HEAD:refs/heads/agent"]);
+    env.svc.complete_task(&Actor::Human, id).unwrap();
+    tick(&env).await;
+    assert!(live(&env, id).is_none());
+    assert!(!dir.exists());
+}
