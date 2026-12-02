@@ -702,3 +702,53 @@ fn data_fingerprint_changes_when_a_launch_run_finishes() {
     assert!(matches!(outcome, LaunchOutcome::Completed), "{outcome:?}");
     assert_ne!(env.svc.data_fingerprint().unwrap(), before);
 }
+
+#[test]
+fn repo_change_refused_while_project_has_live_workspaces() {
+    let env = setup();
+    let h = Actor::Human;
+    let (r1, r2) = (tmp_dir("repo1"), tmp_dir("repo2"));
+    let p = env.svc.create_project(&h, input("A", Some(&r1))).unwrap();
+    let t = env.svc.create_task(&h, new_task(Some("A"), None)).unwrap();
+    let ws = env
+        .store
+        .tx(|tx| {
+            wdb::insert_workspace(
+                tx,
+                &TaskWorkspace {
+                    id: 0,
+                    task_id: t.id,
+                    project_id: Some(p.id),
+                    repo_path: s(&r1),
+                    path: "/w".into(),
+                    base_ref: "main".into(),
+                    setup_ok: false,
+                    created_at: Utc::now(),
+                    removed_at: None,
+                    keep_reason: None,
+                },
+            )
+        })
+        .unwrap();
+    let e = env
+        .svc
+        .update_project(&h, p.id, input("A", Some(&r2)))
+        .unwrap_err();
+    assert!(e.to_string().contains("remove its workspaces first"), "{e}");
+    let e = env
+        .svc
+        .update_project(&h, p.id, input("A", None))
+        .unwrap_err();
+    assert!(e.to_string().contains("remove its workspaces first"), "{e}");
+    // Other edits still go through.
+    let mut same = input("A", Some(&r1));
+    same.setup_command = Some("make".into());
+    env.svc.update_project(&h, p.id, same).unwrap();
+    // Once the workspace is removed the repo can change.
+    env.svc.remove_workspace_manually(&h, ws).unwrap();
+    let p = env
+        .svc
+        .update_project(&h, p.id, input("A", Some(&r2)))
+        .unwrap();
+    assert_eq!(p.repo_path, Some(s(&r2)));
+}

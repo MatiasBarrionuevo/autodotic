@@ -199,6 +199,20 @@ impl Service {
             let mut p = clean(tx, &input, Some(id))?;
             p.created_at = before.created_at;
             p.updated_at = now;
+            // A new repo would put new worktrees on the paths of the old
+            // repo's live ones (the path depends on the project, not the repo).
+            if p.repo_path != before.repo_path {
+                let live = wdb::live_workspaces_for_project(tx, id)?;
+                if !live.is_empty() {
+                    let ids: Vec<String> =
+                        live.iter().map(|w| format!("#{}", w.task_id)).collect();
+                    return Err(Error::Invalid(format!(
+                        "can't change the repo of project \"{}\" while it has workspaces on disk for {}; remove its workspaces first",
+                        before.name,
+                        ids.join(", ")
+                    )));
+                }
+            }
             let renamed = p.name != before.name;
             let task_before: Vec<Task> = if renamed {
                 db::list_tasks(tx, &TaskFilter::default())?
