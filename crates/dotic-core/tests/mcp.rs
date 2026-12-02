@@ -1273,6 +1273,13 @@ async fn list_projects_visible_to_agents() {
         .unwrap();
     assert!(beta["repo_path"].is_null() && beta["base_branch"].is_null());
     assert_eq!(beta["launchers"], json!([]));
+    let msg = c
+        .rpc_msg(
+            "tools/call",
+            json!({"name": "list_projects", "arguments": {"bogus": 1}}),
+        )
+        .await;
+    assert!(msg.to_string().contains("unknown field `bogus`"), "{msg}");
 }
 
 fn env_repo() -> &'static str {
@@ -1381,8 +1388,16 @@ async fn handoff_launcher_name_resolves_within_task_project() {
         )
         .await;
     assert!(!err, "{text}");
-    let first: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
-    let _ = first;
+    let new_id = serde_json::from_str::<Value>(&text).unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let stored = env
+        .svc
+        .get_task(&Actor::Human, new_id)
+        .unwrap()
+        .check
+        .unwrap();
+    assert_eq!(stored.def.handoff_launcher_id, Some(xa));
     // Without a project only General launchers resolve.
     let (err, text) = c
         .call(

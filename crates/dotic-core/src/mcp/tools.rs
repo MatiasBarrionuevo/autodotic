@@ -56,6 +56,11 @@ pub struct ListTasksArgs {
     pub due_before: Option<DateTime<Utc>>,
 }
 
+/// For tools without arguments; any argument is an error.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NoArgs {}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 // Unknown arguments are an error, not silently ignored.
 #[serde(deny_unknown_fields)]
@@ -654,7 +659,11 @@ impl DoticTools {
     #[tool(
         description = "Projects Matias set up. Set a task's `project` to one of these names; hand-offs of that task can use its launchers and the General ones."
     )]
-    async fn list_projects(&self, Extension(parts): Extension<Parts>) -> ToolResult {
+    async fn list_projects(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(_): Parameters<NoArgs>,
+    ) -> ToolResult {
         let svc = self.service.clone();
         run(&parts, move |actor| {
             let launchers = svc.list_launchers(actor)?;
