@@ -377,12 +377,13 @@ impl Scheduler {
             Some(plan) => self
                 .prepare_workspace(id, run_id, plan, &cancel)
                 .await
-                .map(Some),
-            None => Ok(launcher.working_dir.as_ref().map(PathBuf::from)),
+                .map(|(wt, setup)| (Some(wt), setup)),
+            None => Ok((launcher.working_dir.as_ref().map(PathBuf::from), None)),
         };
         let (output, interrupted) = match prepared {
-            Ok(dir) => {
-                self.runner
+            Ok((dir, setup)) => {
+                let (out, interrupted) = self
+                    .runner
                     .run_cancellable(
                         &command,
                         dir.as_deref(),
@@ -390,7 +391,8 @@ impl Scheduler {
                         cancel,
                         &self.groups,
                     )
-                    .await
+                    .await;
+                (with_setup_output(setup, out), interrupted)
             }
             Err(failed) => failed,
         };
@@ -429,17 +431,29 @@ impl Scheduler {
         run_id: i64,
         plan: &WorkspacePlan,
         cancel: &CancellationToken,
-    ) -> std::result::Result<PathBuf, (RunOutput, bool)> {
+    ) -> std::result::Result<(PathBuf, Option<RunOutput>), (RunOutput, bool)> {
         let fail = |msg: String| (failed_output(msg), false);
         let Some((git, root)) = &self.workspaces else {
             return Err(fail("workspaces are not configured".into()));
         };
         let git = git.as_ref();
         let repo = Path::new(&plan.repo_path);
-        let live = self
+        let mut live = self
             .service
             .live_workspace(task_id, &plan.repo_path)
             .map_err(|e| fail(e.to_string()))?;
+        // Never touch a worktree a cleanup is removing: wait, then re-read
+        // the row (it may be gone now, or kept live by the re-check because
+        // this run exists). New cleanups skip it while this run is unfinished.
+        if let Some(w) = &live {
+            if !self.wait_for_cleanup(w.id, cancel).await {
+                return Err((interrupted_output(), true));
+            }
+            live = self
+                .service
+                .live_workspace(task_id, &plan.repo_path)
+                .map_err(|e| fail(e.to_string()))?;
+        }
         let reusable = match live {
             Some(w) if workspace::is_worktree_of(git, repo, Path::new(&w.path)).await => Some(w),
             _ => None,
@@ -471,6 +485,7 @@ impl Scheduler {
             .attach_workspace(run_id, ws.id)
             .map_err(|e| fail(e.to_string()))?;
         let wt = PathBuf::from(&ws.path);
+        let mut setup_output = None;
         if let Some(setup) = plan.setup_command.as_deref().filter(|_| !ws.setup_ok) {
             let (out, interrupted) = self
                 .runner
@@ -488,20 +503,22 @@ impl Scheduler {
                     return Err(fail(e.to_string()));
                 }
             }
+            let mut stored = RunOutput {
+                stdout: prefix_lines(SETUP_PREFIX, &out.stdout),
+                stderr: prefix_lines(SETUP_PREFIX, &out.stderr),
+                ..out
+            };
             if !ok {
-                let reason = failure_reason(&out, interrupted);
-                let stderr = format!("setup: {reason}\n{}", out.stderr);
-                return Err((
-                    RunOutput {
-                        stdout: prefix_lines("setup: ", &out.stdout),
-                        stderr,
-                        ..out
-                    },
-                    interrupted,
-                ));
+                // No stderr to show: say why, so the reason reads "setup: …".
+                if stored.stderr.is_empty() {
+                    stored.stderr =
+                        format!("{SETUP_PREFIX}{}\n", failure_reason(&stored, interrupted));
+                }
+                return Err((stored, interrupted));
             }
+            setup_output = Some(stored);
         }
-        Ok(wt)
+        Ok((wt, setup_output))
     }
 
     /// Starts one cleanup per live workspace of a closed task that isn't
@@ -566,11 +583,40 @@ impl Scheduler {
                 return Ok(());
             }
         }
+        // The task may have been reopened and relaunched while git ran: a
+        // launch fired from now on waits for this cleanup (`cleaning`).
+        if !self
+            .service
+            .workspace_removable(w.id)
+            .map_err(|e| e.to_string())?
+        {
+            return Ok(());
+        }
         // A missing folder is already gone: this only prunes git's record.
         workspace::remove_worktree(git, repo, path, false).await?;
         self.service
             .workspace_removed(w.id)
+            .map(|_| ())
             .map_err(|e| e.to_string())
+    }
+
+    /// Waits until no cleanup is working on workspace `id`. False if the
+    /// launch was cancelled meanwhile.
+    async fn wait_for_cleanup(&self, id: i64, cancel: &CancellationToken) -> bool {
+        loop {
+            if !self
+                .cleaning
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains(&id)
+            {
+                return true;
+            }
+            tokio::select! {
+                _ = cancel.cancelled() => return false,
+                _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+        }
     }
 
     /// Fires each due time hand-off and starts its launch in its own task.
@@ -848,8 +894,29 @@ fn failed_output(msg: String) -> RunOutput {
     }
 }
 
+/// Marks setup output stored on a launch run.
+const SETUP_PREFIX: &str = "setup: ";
+
+/// Each non-blank line of `s` with `prefix`, newline-terminated.
 fn prefix_lines(prefix: &str, s: &str) -> String {
-    s.lines().map(|l| format!("{prefix}{l}\n")).collect()
+    s.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| format!("{prefix}{l}\n"))
+        .collect()
+}
+
+/// The launcher's output with a successful setup's (already prefixed)
+/// stdout and stderr lines in front of its stdout. Stderr stays the
+/// launcher's own, so `failure_reason` still names the launcher's error.
+fn with_setup_output(setup: Option<RunOutput>, out: RunOutput) -> RunOutput {
+    match setup {
+        None => out,
+        Some(s) => RunOutput {
+            stdout: s.stdout + &s.stderr + &out.stdout,
+            truncated: s.truncated || out.truncated,
+            ..out
+        },
+    }
 }
 
 fn interrupted_output() -> RunOutput {

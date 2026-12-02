@@ -114,13 +114,15 @@ impl Service {
 
     /// Keeps the workspace for `reason`. Returns whether it was not kept
     /// already (only then is it logged and worth a notification).
+    /// Applies only while it is still a cleanup candidate (the task may have
+    /// been reopened and relaunched since the sweep picked it).
     pub fn keep_workspace(&self, id: i64, reason: &str) -> Result<bool> {
         let now = self.clock.now();
         self.store.tx(|tx| {
-            let mut w = load_ws(tx, id)?;
-            if w.keep_reason.is_some() || w.removed_at.is_some() {
+            if !wdb::is_cleanup_candidate(tx, id)? {
                 return Ok(false);
             }
+            let mut w = load_ws(tx, id)?;
             wdb::set_keep_reason(tx, id, Some(reason))?;
             w.keep_reason = Some(reason.to_string());
             log_workspace(tx, &Actor::System, "workspace_kept", &w, now)?;
@@ -128,18 +130,27 @@ impl Service {
         })
     }
 
-    /// Marks the workspace removed (its folder is gone) and logs it.
-    pub fn workspace_removed(&self, id: i64) -> Result<()> {
+    /// The sweep removed the workspace's folder: marks the row removed and
+    /// logs it, only while it is still a cleanup candidate. Returns whether
+    /// it applied; when not (a launch started meanwhile), the row stays live
+    /// and that launch re-creates the folder.
+    pub fn workspace_removed(&self, id: i64) -> Result<bool> {
         let now = self.clock.now();
         self.store.tx(|tx| {
-            let mut w = load_ws(tx, id)?;
-            if w.removed_at.is_some() {
-                return Ok(());
+            if !wdb::is_cleanup_candidate(tx, id)? {
+                return Ok(false);
             }
+            let mut w = load_ws(tx, id)?;
             wdb::mark_removed(tx, id, now)?;
             w.removed_at = Some(now);
-            log_workspace(tx, &Actor::System, "workspace_removed", &w, now)
+            log_workspace(tx, &Actor::System, "workspace_removed", &w, now)?;
+            Ok(true)
         })
+    }
+
+    /// Whether the sweep may still remove this workspace.
+    pub fn workspace_removable(&self, id: i64) -> Result<bool> {
+        self.store.tx(|tx| wdb::is_cleanup_candidate(tx, id))
     }
 
     /// Live, unkept workspaces of done or cancelled tasks with no launch

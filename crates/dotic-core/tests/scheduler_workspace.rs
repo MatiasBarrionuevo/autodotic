@@ -10,7 +10,7 @@ use dotic_core::notify::RecordingNotifier;
 use dotic_core::projects::Project;
 use dotic_core::scheduler::{FakeRunner, Scheduler};
 use dotic_core::service::*;
-use dotic_core::workspace::{worktree_dir, ShellGit};
+use dotic_core::workspace::{worktree_dir, Git, ShellGit};
 use dotic_core::*;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -81,6 +81,15 @@ struct Env {
 }
 
 fn setup(label: &str, setup_cmd: Option<&str>, runner: FakeRunner) -> Env {
+    setup_git(
+        label,
+        setup_cmd,
+        runner,
+        Arc::new(ShellGit::with_shell("/bin/sh")),
+    )
+}
+
+fn setup_git(label: &str, setup_cmd: Option<&str>, runner: FakeRunner, git: Arc<dyn Git>) -> Env {
     let (base, repo) = repo(label);
     let clock = Arc::new(FakeClock::new(
         Utc.with_ymd_and_hms(2026, 12, 2, 9, 0, 0).unwrap(),
@@ -120,7 +129,10 @@ fn setup(label: &str, setup_cmd: Option<&str>, runner: FakeRunner) -> Env {
     let runner = Arc::new(runner);
     let notes = Arc::new(RecordingNotifier::default());
     let root = base.join("worktrees");
-    let sched = scheduler(&svc, &runner, &notes, &root);
+    let sched = Arc::new(
+        Scheduler::new(svc.clone(), runner.clone(), notes.clone())
+            .with_workspaces(git, root.clone()),
+    );
     Env {
         svc,
         runner,
@@ -190,6 +202,52 @@ fn out(code: i32, stderr: &str) -> RunOutput {
         timed_out: false,
         truncated: false,
     }
+}
+
+/// Real git that pauses once, before the first call `matches` picks, until
+/// the test resumes it.
+struct GatedGit {
+    inner: ShellGit,
+    matches: fn(&[&str]) -> bool,
+    armed: std::sync::atomic::AtomicBool,
+    paused: tokio::sync::Notify,
+    resume: tokio::sync::Notify,
+}
+
+impl GatedGit {
+    fn new(matches: fn(&[&str]) -> bool) -> Arc<Self> {
+        Arc::new(Self {
+            inner: ShellGit::with_shell("/bin/sh"),
+            matches,
+            armed: false.into(),
+            paused: Default::default(),
+            resume: Default::default(),
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl Git for GatedGit {
+    async fn git(&self, args: &[&str], cwd: Option<&Path>, timeout: Duration) -> RunOutput {
+        if (self.matches)(args) && self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.paused.notify_one();
+            self.resume.notified().await;
+        }
+        self.inner.git(args, cwd, timeout).await
+    }
+}
+
+fn reopen(env: &Env, id: i64) {
+    env.svc
+        .update_task(
+            &Actor::Human,
+            id,
+            TaskPatch {
+                status: Some(Status::Open),
+                ..Default::default()
+            },
+        )
+        .unwrap();
 }
 
 fn agent() -> Actor {
@@ -270,7 +328,10 @@ async fn setup_failure_fails_run_without_launcher() {
     assert_eq!(env.runner.dirs(), vec![Some(wt(&env, id))]);
     let run = &runs(&env, id)[0];
     assert!(run.ended_at.is_some());
-    assert!(run.output.as_ref().unwrap().stderr.starts_with("setup: "));
+    assert_eq!(
+        run.output.as_ref().unwrap().stderr,
+        "setup: npm ERR! missing lockfile\nsetup: more\n"
+    );
     let ws = env
         .svc
         .live_workspace(id, env.repo.to_str().unwrap())
@@ -505,4 +566,147 @@ async fn workspace_activity_logged() {
         .map(|(_, act)| act)
         .collect();
     assert_eq!(sys, vec!["workspace_created", "workspace_removed"]);
+}
+
+#[tokio::test]
+async fn setup_output_stored_on_run_prefixed() {
+    let setup_out = RunOutput {
+        exit_code: Some(0),
+        stdout: "installed\n\n".into(),
+        stderr: "warn deprecated\n".into(),
+        timed_out: false,
+        truncated: false,
+    };
+    let launcher_out = RunOutput {
+        exit_code: Some(1),
+        stdout: "agent log\n".into(),
+        stderr: "boom\n".into(),
+        timed_out: false,
+        truncated: false,
+    };
+    let env = setup(
+        "setupout",
+        Some("make deps"),
+        FakeRunner::with_outputs(vec![setup_out, launcher_out]),
+    );
+    let id = task(&env);
+    let outcome = env.sched.launch(ticket(&env, id)).await;
+
+    // The launcher's own error names the failure, not the setup's warnings.
+    assert_eq!(outcome, LaunchOutcome::Failed("boom".into()));
+    let stored = runs(&env, id)[0].output.clone().unwrap();
+    assert_eq!(
+        stored.stdout,
+        "setup: installed\nsetup: warn deprecated\nagent log\n"
+    );
+    assert_eq!(stored.stderr, "boom\n");
+}
+
+fn is_rev_list(args: &[&str]) -> bool {
+    args.first() == Some(&"rev-list")
+}
+
+fn is_worktree_remove(args: &[&str]) -> bool {
+    args.starts_with(&["worktree", "remove"])
+}
+
+/// Closes the task, starts a tick and waits until its cleanup pauses at the gate.
+async fn close_and_pause_cleanup(
+    env: &Env,
+    gate: &GatedGit,
+    id: i64,
+) -> dotic_core::scheduler::Tick {
+    env.svc.complete_task(&Actor::Human, id).unwrap();
+    gate.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    let tick = env.sched.tick().unwrap();
+    assert_eq!(tick.cleanups.len(), 1);
+    gate.paused.notified().await;
+    tick
+}
+
+#[tokio::test]
+async fn cleanup_rechecks_before_removing_when_task_relaunched() {
+    let gate = GatedGit::new(is_rev_list);
+    let env = setup_git(
+        "race-a",
+        None,
+        FakeRunner::with_exit_codes(&[0]),
+        gate.clone(),
+    );
+    let id = task(&env);
+    env.sched.launch(ticket(&env, id)).await;
+    let ws = env
+        .svc
+        .live_workspace(id, env.repo.to_str().unwrap())
+        .unwrap()
+        .unwrap();
+
+    // Paused between `git status` and `rev-list` (unsaved_work).
+    let tick = close_and_pause_cleanup(&env, &gate, id).await;
+    reopen(&env, id);
+    let sched = env.sched.clone();
+    let t = ticket(&env, id);
+    let launch = tokio::spawn(async move { sched.launch(t).await });
+    gate.resume.notify_one();
+    tick.finish().await;
+    launch.await.unwrap();
+
+    let dir = wt(&env, id);
+    assert!(dir.exists(), "relaunched worktree is not removed");
+    let live = env
+        .svc
+        .live_workspace(id, env.repo.to_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(live.id, ws.id);
+    assert!(live.keep_reason.is_none());
+    assert_eq!(runs(&env, id)[0].workspace_id, Some(ws.id));
+    assert_eq!(env.runner.dirs().last().unwrap(), &Some(dir));
+}
+
+#[tokio::test]
+async fn launch_waits_for_cleanup_removing_its_worktree() {
+    let gate = GatedGit::new(is_worktree_remove);
+    let env = setup_git(
+        "race-b",
+        None,
+        FakeRunner::with_exit_codes(&[0]),
+        gate.clone(),
+    );
+    let id = task(&env);
+    env.sched.launch(ticket(&env, id)).await;
+    let ws = env
+        .svc
+        .live_workspace(id, env.repo.to_str().unwrap())
+        .unwrap()
+        .unwrap();
+
+    // Paused after the re-check passed, just before `git worktree remove`.
+    let tick = close_and_pause_cleanup(&env, &gate, id).await;
+    reopen(&env, id);
+    let sched = env.sched.clone();
+    let t = ticket(&env, id);
+    let launch = tokio::spawn(async move { sched.launch(t).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(env.runner.calls(), 1, "the launch waits for the cleanup");
+
+    gate.resume.notify_one();
+    tick.finish().await;
+    launch.await.unwrap();
+
+    let dir = wt(&env, id);
+    assert!(dir.join("a.txt").exists(), "re-created for the new launch");
+    assert!(sh(&env.repo, &["worktree", "list"]).contains(dir.to_str().unwrap()));
+    let live = env
+        .svc
+        .live_workspace(id, env.repo.to_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(live.id, ws.id, "the row stayed live");
+    assert_eq!(runs(&env, id)[0].workspace_id, Some(ws.id));
+    assert_eq!(env.runner.calls(), 2);
+    assert_eq!(env.runner.dirs().last().unwrap(), &Some(dir));
+    assert!(!activity(&env, id)
+        .iter()
+        .any(|(_, a)| a == "workspace_removed"));
 }

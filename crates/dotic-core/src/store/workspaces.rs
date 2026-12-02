@@ -119,19 +119,24 @@ pub fn mark_removed(tx: &Transaction, id: i64, now: DateTime<Utc>) -> Result<()>
 
 /// Live workspaces nobody asked to keep, whose task is done or cancelled and
 /// has no launch run still going.
+const CANDIDATE: &str = "w.removed_at IS NULL AND w.keep_reason IS NULL \
+     AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = w.task_id \
+                 AND t.status IN ('done','cancelled')) \
+     AND NOT EXISTS (SELECT 1 FROM launch_runs r \
+                     WHERE r.task_id = w.task_id AND r.ended_at IS NULL)";
+
 pub fn cleanup_candidates(tx: &Transaction) -> Result<Vec<TaskWorkspace>> {
-    let sql = format!(
-        "SELECT {COLS} FROM task_workspaces w \
-         WHERE w.removed_at IS NULL AND w.keep_reason IS NULL \
-           AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = w.task_id \
-                       AND t.status IN ('done','cancelled')) \
-           AND NOT EXISTS (SELECT 1 FROM launch_runs r \
-                           WHERE r.task_id = w.task_id AND r.ended_at IS NULL) \
-         ORDER BY w.id"
-    );
+    let sql = format!("SELECT {COLS} FROM task_workspaces w WHERE {CANDIDATE} ORDER BY w.id");
     let mut stmt = tx.prepare(&sql)?;
     let rows = stmt.query_map([], |r| Ok(row_to_workspace(r)))?;
     rows.map(|r| r?).collect()
+}
+
+/// Whether this workspace is (still) a cleanup candidate.
+pub fn is_cleanup_candidate(tx: &Transaction, id: i64) -> Result<bool> {
+    let sql =
+        format!("SELECT EXISTS (SELECT 1 FROM task_workspaces w WHERE w.id = ?1 AND {CANDIDATE})");
+    Ok(tx.query_row(&sql, [id], |r| r.get(0))?)
 }
 
 pub fn set_run_workspace(tx: &Transaction, run_id: i64, workspace_id: i64) -> Result<()> {
