@@ -205,18 +205,23 @@ fn workspace_basics_and_run_link() {
             wdb::mark_removed(tx, id, t0())?;
             assert!(wdb::live_workspace(tx, t, "/repos/my repo")?.is_none());
             assert!(wdb::live_workspaces_for_task(tx, t)?.is_empty());
-            // a task with a workspace row cannot be deleted
             let id2 = wdb::insert_workspace(tx, &ws(t, "/w/2"))?;
             assert!(id2 > id);
             Ok(())
         })
         .unwrap();
-    let err = store.tx(|tx| {
-        let t = tdb::insert_task(tx, &task(None, Status::Open))?;
-        wdb::insert_workspace(tx, &ws(t, "/w/3"))?;
-        tdb::delete_task(tx, t)
-    });
-    assert!(err.is_err(), "ON DELETE RESTRICT should refuse");
+    // The FK cascades (the service refuses deleting a task with a live
+    // workspace); removed rows must never block deleting their task.
+    store
+        .tx(|tx| {
+            let t = tdb::insert_task(tx, &task(None, Status::Open))?;
+            let w = wdb::insert_workspace(tx, &ws(t, "/w/3"))?;
+            wdb::mark_removed(tx, w, t0())?;
+            tdb::delete_task(tx, t)?;
+            assert!(wdb::get_workspace(tx, w)?.is_none());
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]

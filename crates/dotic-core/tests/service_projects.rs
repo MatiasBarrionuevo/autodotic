@@ -665,3 +665,17 @@ async fn validate_repo_writes_back_the_trimmed_base() {
     // blank: needs a detectable default, which a fresh repo lacks
     assert!(validate_repo(&ShellGit::new(), i).await.is_err());
 }
+
+#[test]
+fn delete_task_succeeds_after_its_workspace_was_removed() {
+    let env = setup();
+    let h = Actor::Human;
+    let (task, ws, _run) = with_run(&env, true, Some(SESSION));
+    // Refused while the workspace is live.
+    let e = env.svc.delete_task(&h, task).unwrap_err();
+    assert!(e.to_string().contains("remove its workspace first"), "{e}");
+    env.svc.remove_workspace_manually(&h, ws).unwrap();
+    env.svc.delete_task(&h, task).unwrap();
+    assert!(env.store.tx(|tx| wdb::get_workspace(tx, ws)).unwrap().is_none());
+    assert!(matches!(env.svc.get_task(&h, task), Err(Error::NotFound)));
+}

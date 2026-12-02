@@ -27,7 +27,7 @@ UPDATE tasks SET handoff_project = project;
 
 CREATE TABLE task_workspaces (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    task_id     INTEGER NOT NULL REFERENCES tasks(id) ON DELETE RESTRICT,
+    task_id     INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
     project_id  INTEGER REFERENCES projects(id) ON DELETE SET NULL,
     repo_path   TEXT NOT NULL,
     path        TEXT NOT NULL,
