@@ -353,3 +353,37 @@ async fn shell_git_takes_no_optional_locks() {
     assert_eq!(o.exit_code, Some(0), "{}", o.stderr);
     assert_eq!(o.stdout, "0");
 }
+
+#[tokio::test]
+async fn ensure_keeps_metadata_of_other_missing_worktrees() {
+    let fx = fixture("keep-other");
+    // The user's own worktree, on a drive that is unplugged right now.
+    let mine = fx.base.join("mine");
+    sh(
+        &fx.main,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "mine",
+            mine.to_str().unwrap(),
+            "main",
+        ],
+    );
+    std::fs::remove_dir_all(&mine).unwrap();
+    let wt = fx.base.join("wt").join("task-9");
+    ensure_worktree(&git(), &fx.main, &wt, "main")
+        .await
+        .unwrap();
+    assert!(
+        sh(&fx.main, &["worktree", "list", "--porcelain"]).contains(mine.to_str().unwrap()),
+        "the user's worktree is still registered"
+    );
+    // ... and re-creating our own missing worktree leaves it alone too.
+    std::fs::remove_dir_all(&wt).unwrap();
+    ensure_worktree(&git(), &fx.main, &wt, "main")
+        .await
+        .unwrap();
+    assert!(wt.join("a.txt").exists());
+    assert!(sh(&fx.main, &["worktree", "list", "--porcelain"]).contains(mine.to_str().unwrap()));
+}

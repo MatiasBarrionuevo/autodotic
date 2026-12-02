@@ -1036,3 +1036,22 @@ async fn session_cleared_when_setup_fails_but_kept_when_the_launcher_ran() {
     env.sched.launch(t).await;
     assert_eq!(runs(&env, id)[0].session_id, Some(sid));
 }
+
+#[tokio::test]
+async fn relaunch_recreates_a_worktree_whose_folder_went_missing() {
+    let env = setup(
+        "recreate-missing",
+        None,
+        FakeRunner::with_exit_codes(&[0, 0]),
+    );
+    let id = task(&env);
+    env.sched.launch(ticket(&env, id)).await;
+    let dir = wt(&env, id);
+    std::fs::remove_dir_all(&dir).unwrap();
+    env.sched.launch(ticket(&env, id)).await;
+    assert!(
+        dir.join("a.txt").exists(),
+        "the launcher never runs in a missing folder"
+    );
+    assert_eq!(env.runner.dirs(), vec![Some(dir.clone()), Some(dir)]);
+}

@@ -501,7 +501,13 @@ impl Scheduler {
                 .map_err(|e| fail(e.to_string()))?;
         }
         let reusable = match live {
-            Some(w) if workspace::is_worktree_of(git, repo, Path::new(&w.path)).await => Some(w),
+            // A folder deleted by hand is still registered: recreate it.
+            Some(w)
+                if Path::new(&w.path).is_dir()
+                    && workspace::is_worktree_of(git, repo, Path::new(&w.path)).await =>
+            {
+                Some(w)
+            }
             _ => None,
         };
         let ws = match reusable {

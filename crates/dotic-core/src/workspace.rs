@@ -214,7 +214,8 @@ pub async fn ensure_worktree(
     let _ = g
         .git(&["fetch", "origin", base], Some(repo), FETCH_TIMEOUT)
         .await;
-    let _ = g.git(&["worktree", "prune"], Some(repo), GIT_TIMEOUT).await;
+    // No `worktree prune` here: it would also drop the records of the user's
+    // own worktrees whose folders are missing for now.
 
     let remote_ref = format!("origin/{base}");
     if path.exists() && is_worktree_of(g, repo, path).await {
@@ -240,23 +241,28 @@ pub async fn ensure_worktree(
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     }
-    let first = g
-        .git(
-            &["worktree", "add", "--detach", s(path), &remote_ref],
-            Some(repo),
-            GIT_TIMEOUT,
-        )
-        .await;
+    // Our own worktree's folder went missing but git still has it registered:
+    // `add` refuses that path unless forced. With `--detach`, `--force` only
+    // overrides that safeguard, and only for this path.
+    let stale = !path.exists() && is_worktree_of(g, repo, path).await;
+    let add = |rev: &str| {
+        let mut args = vec!["worktree", "add", "--detach"];
+        if stale {
+            args.push("--force");
+        }
+        args.push(s(path));
+        args.push(rev);
+        args.into_iter().map(String::from).collect::<Vec<_>>()
+    };
+    let run = |args: Vec<String>| async move {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        g.git(&args, Some(repo), GIT_TIMEOUT).await
+    };
+    let first = run(add(&remote_ref)).await;
     if ok(&first) {
         return Ok(remote_ref);
     }
-    let second = g
-        .git(
-            &["worktree", "add", "--detach", s(path), base],
-            Some(repo),
-            GIT_TIMEOUT,
-        )
-        .await;
+    let second = run(add(base)).await;
     if ok(&second) {
         Ok(base.to_string())
     } else {
@@ -264,8 +270,18 @@ pub async fn ensure_worktree(
     }
 }
 
+/// Canonical form of `p`; for a missing path, its canonical parent joined
+/// with its name (git records worktrees by their real path).
 fn canon(p: &Path) -> PathBuf {
-    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+    p.canonicalize().unwrap_or_else(|_| {
+        match (
+            p.parent().and_then(|d| d.canonicalize().ok()),
+            p.file_name(),
+        ) {
+            (Some(dir), Some(name)) => dir.join(name),
+            _ => p.to_path_buf(),
+        }
+    })
 }
 
 /// Whether `path` is a registered worktree of `repo`.
