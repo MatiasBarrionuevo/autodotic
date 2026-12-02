@@ -3,14 +3,16 @@
 //! scheduler, outside any transaction.
 
 use super::Service;
+use crate::launchers::LaunchRun;
 use crate::projects::{Project, TaskWorkspace};
+use crate::store::launchers as ldb;
 use crate::store::projects as pdb;
 use crate::store::tasks as db;
 use crate::store::workspaces as wdb;
-use crate::{ActivityEntry, Actor, Error, Result};
+use crate::{ActivityEntry, Actor, Error, Result, Status};
 use chrono::{DateTime, Utc};
 use rusqlite::Transaction;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::WorkspacePlan;
 
@@ -190,4 +192,118 @@ impl Service {
     pub fn workspace_cleanup_candidates(&self) -> Result<Vec<TaskWorkspace>> {
         self.store.tx(wdb::cleanup_candidates)
     }
+
+    /// The folder for Continue config files, when configured.
+    pub fn launch_mcp_dir(&self) -> Option<&Path> {
+        self.launch_mcp_dir.as_deref()
+    }
+
+    /// The task's live workspaces, oldest first.
+    pub fn task_workspaces(&self, actor: &Actor, task_id: i64) -> Result<Vec<TaskWorkspace>> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            crate::perms::authorize(actor, None, &crate::perms::Action::Read, now)?;
+            wdb::live_workspaces_for_task(tx, task_id)
+        })
+    }
+
+    /// A live workspace by id (Open in Finder).
+    pub fn live_workspace_by_id(&self, actor: &Actor, id: i64) -> Result<TaskWorkspace> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            crate::perms::authorize(actor, None, &crate::perms::Action::Read, now)?;
+            let w = load_ws(tx, id)?;
+            if w.removed_at.is_some() {
+                return Err(Error::Invalid("workspace already removed".into()));
+            }
+            Ok(w)
+        })
+    }
+
+    /// One launch run (to find its session).
+    pub fn launch_run(&self, actor: &Actor, run_id: i64) -> Result<LaunchRun> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            crate::perms::authorize(actor, None, &crate::perms::Action::Read, now)?;
+            ldb::get_launch_run(tx, run_id)?.ok_or(Error::NotFound)
+        })
+    }
+
+    /// What Continue would open: the run's live workspace folder and its
+    /// Claude session id. Human only. Refused unless the task is open or in
+    /// progress, the workspace is live, the run has a session and no launch
+    /// of the task is still running.
+    pub fn continue_target(&self, actor: &Actor, run_id: i64) -> Result<(PathBuf, String)> {
+        self.store.tx(|tx| {
+            super::projects::forbid_non_human(actor, self.clock.now())?;
+            let run = ldb::get_launch_run(tx, run_id)?.ok_or(Error::NotFound)?;
+            if ldb::has_unfinished_launch(tx, run.task_id)? {
+                return Err(running(run.task_id));
+            }
+            let session = run.session_id.clone().ok_or_else(|| {
+                Error::Invalid(format!("launch #{run_id} has no session to continue"))
+            })?;
+            let ws = run
+                .workspace_id
+                .map(|id| wdb::get_workspace(tx, id))
+                .transpose()?
+                .flatten()
+                .filter(|w| w.removed_at.is_none())
+                .ok_or_else(|| Error::Invalid(format!("launch #{run_id}'s workspace is gone")))?;
+            let open = db::get_task(tx, run.task_id)?
+                .is_some_and(|t| matches!(t.status, Status::Open | Status::InProgress));
+            if !open {
+                return Err(Error::Invalid(
+                    "the task is closed; reopen it to continue".into(),
+                ));
+            }
+            Ok((PathBuf::from(ws.path), session))
+        })
+    }
+
+    /// The live workspace a manual Remove would act on, before any folder is
+    /// touched. Human only; refused while a launch of the task is running.
+    pub fn workspace_for_removal(&self, actor: &Actor, id: i64) -> Result<TaskWorkspace> {
+        self.store.tx(|tx| {
+            super::projects::forbid_non_human(actor, self.clock.now())?;
+            let w = load_ws(tx, id)?;
+            if w.removed_at.is_some() {
+                return Err(Error::Invalid("workspace already removed".into()));
+            }
+            if ldb::has_unfinished_launch(tx, w.task_id)? {
+                return Err(running(w.task_id));
+            }
+            Ok(w)
+        })
+    }
+
+    /// The user removed the workspace's folder by hand (any task status, kept
+    /// or not): marks the row removed, logs `workspace_removed` by the human
+    /// and deletes its Continue tokens and file. The "no launch running"
+    /// check is repeated here, inside the transaction, so it cannot race a
+    /// launch the scheduler just started.
+    pub fn remove_workspace_manually(&self, actor: &Actor, id: i64) -> Result<()> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            super::projects::forbid_non_human(actor, now)?;
+            let mut w = load_ws(tx, id)?;
+            if w.removed_at.is_some() {
+                return Err(Error::Invalid("workspace already removed".into()));
+            }
+            if ldb::has_unfinished_launch(tx, w.task_id)? {
+                return Err(running(w.task_id));
+            }
+            wdb::mark_removed(tx, id, now)?;
+            w.removed_at = Some(now);
+            log_workspace(tx, actor, "workspace_removed", &w, now)?;
+            crate::tokens::delete_workspace_tokens(tx, id)?;
+            Ok(())
+        })?;
+        self.remove_continue_file(id);
+        Ok(())
+    }
+}
+
+fn running(task_id: i64) -> Error {
+    Error::Invalid(format!("a launch is still running for #{task_id}"))
 }

@@ -11,6 +11,10 @@ import type {
   LauncherDto,
   LauncherInput,
   NewTask,
+  Project,
+  ProjectInput,
+  TaskWorkspaceDto,
+  TranscriptEntry,
   Settings,
   TokenDto,
   PendingCheckDto,
@@ -77,6 +81,26 @@ export const listLaunchRuns = (args: { taskId?: number; launcherId?: number; lim
     launcherId: args.launcherId ?? null,
     limit: args.limit,
   });
+export const listProjects = () => invoke<Project[]>("list_projects");
+export const createProject = (input: ProjectInput) =>
+  invoke<Project>("create_project", { input });
+export const updateProject = (id: number, input: ProjectInput) =>
+  invoke<Project>("update_project", { id, input });
+export const deleteProject = (id: number) => invoke<void>("delete_project", { id });
+export const unconfiguredProjects = () => invoke<string[]>("unconfigured_projects");
+/** Copies a launcher into a project (`null` = General). */
+export const copyLauncher = (id: number, toProject: number | null) =>
+  invoke<LauncherDto>("copy_launcher", { id, toProject });
+export const taskWorkspaces = (taskId: number) =>
+  invoke<TaskWorkspaceDto[]>("task_workspaces", { taskId });
+/** Rejects with `unsaved: <reason>` when work would be lost and `force` is false. */
+export const removeWorkspace = (id: number, force: boolean) =>
+  invoke<void>("remove_workspace", { id, force });
+export const openWorkspace = (id: number) => invoke<void>("open_workspace", { id });
+/** `null` when the run has no session or its transcript file is gone. */
+export const readTranscript = (runId: number) =>
+  invoke<TranscriptEntry[] | null>("read_transcript", { runId });
+export const continueSession = (runId: number) => invoke<void>("continue_session", { runId });
 export const listTokens = () => invoke<TokenDto[]>("list_tokens");
 export const createToken = (name: string) => invoke<CreatedTokenDto>("create_token", { name });
 export const revokeToken = (id: number) => invoke<void>("revoke_token", { id });

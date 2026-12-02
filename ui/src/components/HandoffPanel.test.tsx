@@ -38,6 +38,8 @@ function run(over: Partial<LaunchRun> = {}): LaunchRun {
     started_at: NOW_ISO,
     ended_at: NOW_ISO,
     output: { exit_code: 2, stdout: "out text", stderr: "boom", timed_out: false, truncated: false },
+    session_id: null,
+    workspace_id: null,
     interrupted: false,
     ...over,
   };
@@ -82,7 +84,7 @@ describe("HandoffPanel", () => {
     mocked.cancelHandoff.mockResolvedValue(humanTask);
     const t = mkTask({
       id: 5, title: "t",
-      handoff: { at: NOW_ISO, launcher_id: 1, state: "scheduled", handed_off_at: null },
+      handoff: { at: NOW_ISO, launcher_id: 1, state: "scheduled", handed_off_at: null, project: null },
     });
     render(<HandoffPanel task={t} check={null} launchers={launchers} />);
     expect(screen.getByText("claude", { selector: "strong" })).toBeInTheDocument();
@@ -139,7 +141,7 @@ describe("HandoffPanel", () => {
     mocked.handOffNow.mockResolvedValue(humanTask);
     const t = mkTask({
       id: 5, title: "t", agent_policy: "agent_ok",
-      handoff: { at: null, launcher_id: 1, state: "failed", handed_off_at: NOW_ISO },
+      handoff: { at: null, launcher_id: 1, state: "failed", handed_off_at: NOW_ISO, project: null },
     });
     render(<HandoffPanel task={t} check={null} launchers={launchers} />);
     expect(await screen.findByText(/exit 2/)).toBeInTheDocument();
@@ -153,7 +155,7 @@ describe("HandoffPanel", () => {
     mocked.handOffNow.mockRejectedValue("launcher is disabled");
     const t = mkTask({
       id: 5, title: "t", agent_policy: "agent_ok",
-      handoff: { at: null, launcher_id: 3, state: "incomplete", handed_off_at: NOW_ISO },
+      handoff: { at: null, launcher_id: 3, state: "incomplete", handed_off_at: NOW_ISO, project: null },
     });
     render(<HandoffPanel task={t} check={null} launchers={launchers} />);
     expect(await screen.findByText(/interrupted/)).toBeInTheDocument();
@@ -167,7 +169,7 @@ describe("HandoffPanel", () => {
     mocked.listLaunchRuns.mockResolvedValue([run({ output: { exit_code: 0, stdout: "", stderr: "", timed_out: false, truncated: false } })]);
     const t = mkTask({
       id: 5, title: "t", agent_policy: "agent_ok",
-      handoff: { at: null, launcher_id: 1, state: "fired", handed_off_at: NOW_ISO },
+      handoff: { at: null, launcher_id: 1, state: "fired", handed_off_at: NOW_ISO, project: null },
     });
     render(<HandoffPanel task={t} check={null} launchers={launchers} />);
     expect(await screen.findByText(/exit 0/)).toBeInTheDocument();
@@ -195,7 +197,7 @@ describe("HandoffPanel", () => {
     for (const status of ["done", "cancelled"] as const) {
       const t = mkTask({
         id: 5, title: "t", status,
-        handoff: { at: null, launcher_id: 1, state: "failed", handed_off_at: NOW_ISO },
+        handoff: { at: null, launcher_id: 1, state: "failed", handed_off_at: NOW_ISO, project: null },
       });
       const def = { ...mkCheck().def, notify_mode: "on_match_handoff" as const, handoff_launcher_id: 2 };
       const { unmount } = render(

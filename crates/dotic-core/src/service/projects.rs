@@ -77,7 +77,7 @@ pub(super) fn autofill_project(tx: &Transaction, t: &mut Task) -> Result<()> {
     Ok(())
 }
 
-fn forbid_non_human(actor: &Actor, now: DateTime<Utc>) -> Result<()> {
+pub(super) fn forbid_non_human(actor: &Actor, now: DateTime<Utc>) -> Result<()> {
     authorize(actor, None, &Action::ManageProjects, now)
 }
 

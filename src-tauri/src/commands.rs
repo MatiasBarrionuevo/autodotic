@@ -6,16 +6,21 @@ use crate::startup::McpServer;
 use crate::{notifier, tray};
 use chrono::{DateTime, Utc};
 use dotic_core::checks::{Check, CheckDef, CheckRun};
+use dotic_core::launch_mcp;
 use dotic_core::launchers::{LaunchRun, LaunchTrigger, Launcher};
+use dotic_core::projects::{Project, TaskWorkspace};
+use dotic_core::service::ProjectInput;
 use dotic_core::service::{
     ApproveAllResult, LauncherInput, NewTask, ProposalView, Service, TaskDetail, TaskPatch,
 };
 use dotic_core::tokens::{self, AgentToken};
+use dotic_core::transcript::{self, TranscriptEntry};
+use dotic_core::workspace::{self, ShellGit};
 use dotic_core::{
     ActivityEntry, Actor, AgentPolicy, Comment, SourceContext, Status, Store, Task, TaskFilter,
 };
 use serde::{Deserialize, Deserializer, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::ManagerExt as _;
@@ -315,6 +320,14 @@ pub struct CreatedTokenDto {
     pub plaintext: String,
 }
 
+/// A live workspace plus what removing it would lose, computed on demand.
+#[derive(Debug, Serialize)]
+pub struct TaskWorkspaceDto {
+    #[serde(flatten)]
+    pub workspace: TaskWorkspace,
+    pub unsaved: Option<String>,
+}
+
 // ---- Commands ----------------------------------------------------------
 
 #[tauri::command]
@@ -563,6 +576,229 @@ pub async fn list_launch_runs(
         .service
         .list_launch_runs(&HUMAN, task_id, launcher_id, limit)
         .map_err(err)
+}
+
+#[tauri::command]
+pub async fn list_projects(state: State<'_, AppState>) -> CmdResult<Vec<Project>> {
+    state.service.list_projects(&HUMAN).map_err(err)
+}
+
+#[tauri::command]
+pub async fn create_project(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: ProjectInput,
+) -> CmdResult<Project> {
+    let input = workspace::validate_repo(&ShellGit::new(), input).await?;
+    let p = state.service.create_project(&HUMAN, input).map_err(err)?;
+    publish_change(&app);
+    Ok(p)
+}
+
+#[tauri::command]
+pub async fn update_project(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+    input: ProjectInput,
+) -> CmdResult<Project> {
+    let input = workspace::validate_repo(&ShellGit::new(), input).await?;
+    let p = state
+        .service
+        .update_project(&HUMAN, id, input)
+        .map_err(err)?;
+    publish_change(&app);
+    Ok(p)
+}
+
+#[tauri::command]
+pub async fn delete_project(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
+    state.service.delete_project(&HUMAN, id).map_err(err)?;
+    publish_change(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn unconfigured_projects(state: State<'_, AppState>) -> CmdResult<Vec<String>> {
+    state.service.unconfigured_project_names().map_err(err)
+}
+
+#[tauri::command]
+pub async fn copy_launcher(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+    to_project: Option<i64>,
+) -> CmdResult<LauncherDto> {
+    let l = state
+        .service
+        .copy_launcher(&HUMAN, id, to_project)
+        .map_err(err)?;
+    publish_change(&app);
+    launcher_dto(&state, l)
+}
+
+/// The task's live workspaces, each with what removing it would lose.
+#[tauri::command]
+pub async fn task_workspaces(
+    state: State<'_, AppState>,
+    task_id: i64,
+) -> CmdResult<Vec<TaskWorkspaceDto>> {
+    let all = state
+        .service
+        .task_workspaces(&HUMAN, task_id)
+        .map_err(err)?;
+    let git = ShellGit::new();
+    let mut out = Vec::with_capacity(all.len());
+    for workspace in all {
+        // A missing folder or a failing git leaves "unknown" (null).
+        let unsaved = workspace::unsaved_work(&git, Path::new(&workspace.path))
+            .await
+            .ok()
+            .flatten();
+        out.push(TaskWorkspaceDto { workspace, unsaved });
+    }
+    Ok(out)
+}
+
+/// Removes the workspace's folder and marks it removed. Without `force`, work
+/// that would be lost returns `unsaved: <reason>` so the UI can offer
+/// "Remove anyway".
+#[tauri::command]
+pub async fn remove_workspace(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+    force: bool,
+) -> CmdResult<()> {
+    let w = state
+        .service
+        .workspace_for_removal(&HUMAN, id)
+        .map_err(err)?;
+    let git = ShellGit::new();
+    let path = Path::new(&w.path);
+    if !force && path.exists() {
+        match workspace::unsaved_work(&git, path).await {
+            Ok(Some(reason)) => return Err(format!("unsaved: {reason}")),
+            Ok(None) => {}
+            Err(e) => return Err(format!("couldn't check for unsaved work: {e}")),
+        }
+    }
+    workspace::remove_worktree(&git, Path::new(&w.repo_path), path, force).await?;
+    // Re-checks "no launch running" inside its transaction.
+    state
+        .service
+        .remove_workspace_manually(&HUMAN, id)
+        .map_err(err)?;
+    publish_change(&app);
+    Ok(())
+}
+
+/// Reveals the workspace folder in the file manager. The path is only ever a
+/// separate process argument.
+#[tauri::command]
+pub async fn open_workspace(state: State<'_, AppState>, id: i64) -> CmdResult<()> {
+    let w = state
+        .service
+        .live_workspace_by_id(&HUMAN, id)
+        .map_err(err)?;
+    let mut cmd = reveal_command(Path::new(&w.path));
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("couldn't open {}: {e}", w.path))
+}
+
+fn reveal_command(path: &Path) -> std::process::Command {
+    if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("open");
+        c.arg("-R").arg(path);
+        c
+    } else {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(path);
+        c
+    }
+}
+
+/// The run's saved Claude session as transcript entries; `None` when the run
+/// has no session or its file is gone.
+#[tauri::command]
+pub async fn read_transcript(
+    state: State<'_, AppState>,
+    run_id: i64,
+) -> CmdResult<Option<Vec<TranscriptEntry>>> {
+    let run = state.service.launch_run(&HUMAN, run_id).map_err(err)?;
+    let Some(session) = run.session_id else {
+        return Ok(None);
+    };
+    let Some(home) = std::env::var_os("HOME") else {
+        return Ok(None);
+    };
+    Ok(read_session(&PathBuf::from(home).join(".claude"), &session))
+}
+
+fn read_session(claude_home: &Path, session_id: &str) -> Option<Vec<TranscriptEntry>> {
+    let file = transcript::find_transcript(claude_home, session_id)?;
+    let text = std::fs::read_to_string(file).ok()?;
+    Some(transcript::parse_transcript(&text))
+}
+
+/// Resumes the run's Claude session in a new Terminal window, with the run's
+/// own MCP identity. Task text never reaches the shell: the folder, session
+/// id and config path are separate `osascript` arguments, quoted there with
+/// `quoted form of`.
+#[tauri::command]
+pub async fn continue_session(state: State<'_, AppState>, run_id: i64) -> CmdResult<()> {
+    if !cfg!(target_os = "macos") {
+        return Err("Continue is only supported on macOS".into());
+    }
+    let (dir, session) = state.service.continue_target(&HUMAN, run_id).map_err(err)?;
+    let port = state.mcp.current_port();
+    if port == 0 {
+        return Err("the AuTo-DoTic MCP server isn't running".into());
+    }
+    let mcp_dir = state
+        .service
+        .launch_mcp_dir()
+        .ok_or("launch MCP folder is not configured")?
+        .to_path_buf();
+    let m = state.service.continue_mcp(run_id, &mcp_dir).map_err(err)?;
+    launch_mcp::write_config(&m.path, port, &m.token)
+        .map_err(|e| format!("couldn't write the MCP config: {e}"))?;
+    let mut cmd = std::process::Command::new("osascript");
+    cmd.args(continue_osascript_args(&dir, &session, &m.path));
+    let out = tauri::async_runtime::spawn_blocking(move || cmd.output())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("couldn't run osascript: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "Terminal didn't open: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+/// argv for `osascript`: the script lines, then (folder, session id, config).
+fn continue_osascript_args(dir: &Path, session: &str, config: &Path) -> Vec<std::ffi::OsString> {
+    let mut a: Vec<std::ffi::OsString> = [
+        "-e",
+        "on run argv",
+        "-e",
+        "tell application \"Terminal\" to do script (\"cd \" & quoted form of item 1 of argv & \" && claude --resume \" & quoted form of item 2 of argv & \" --mcp-config \" & quoted form of item 3 of argv)",
+        "-e",
+        "tell application \"Terminal\" to activate",
+        "-e",
+        "end run",
+    ]
+    .iter()
+    .map(Into::into)
+    .collect();
+    a.push(dir.into());
+    a.push(session.into());
+    a.push(config.into());
+    a
 }
 
 #[tauri::command]
@@ -865,6 +1101,50 @@ mod tests {
             ["created_at", "id", "last_used_at", "name", "revoked"]
         );
         assert_eq!(v["revoked"], json!(true));
+    }
+
+    #[test]
+    fn osascript_gets_paths_and_session_as_separate_arguments() {
+        let evil = Path::new("/w/a b; rm -rf ~/'x'");
+        let a = continue_osascript_args(
+            evil,
+            "0b9c1a2e-3d4f-4a5b-8c6d-7e8f9a0b1c2d",
+            Path::new("/c.json"),
+        );
+        assert_eq!(a.len(), 11);
+        assert_eq!(a[8], evil.as_os_str());
+        assert_eq!(a[9], "0b9c1a2e-3d4f-4a5b-8c6d-7e8f9a0b1c2d");
+        assert_eq!(a[10], "/c.json");
+        // None of the script lines carries a path or id.
+        assert!(a[..8]
+            .iter()
+            .all(|l| !l.to_string_lossy().contains("rm -rf")));
+        assert_eq!(a[1], "on run argv");
+        assert!(a[3]
+            .to_string_lossy()
+            .contains("quoted form of item 3 of argv"));
+    }
+
+    #[test]
+    fn reveal_passes_the_path_as_one_argument() {
+        let c = reveal_command(Path::new("/w/a b"));
+        let args: Vec<_> = c.get_args().collect();
+        assert_eq!(args.last().unwrap(), &Path::new("/w/a b").as_os_str());
+    }
+
+    #[test]
+    fn read_session_is_none_for_a_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read_session(dir.path(), "0b9c1a2e-3d4f-4a5b-8c6d-7e8f9a0b1c2d").is_none());
+        let p = dir.path().join("projects").join("x");
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(
+            p.join("0b9c1a2e-3d4f-4a5b-8c6d-7e8f9a0b1c2d.jsonl"),
+            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+        )
+        .unwrap();
+        let got = read_session(dir.path(), "0b9c1a2e-3d4f-4a5b-8c6d-7e8f9a0b1c2d").unwrap();
+        assert_eq!(got, vec![TranscriptEntry::User { text: "hi".into() }]);
     }
 
     #[test]

@@ -134,7 +134,7 @@ pub async fn default_base(g: &dyn Git, repo: &Path) -> Result<String, String> {
 }
 
 /// Canonicalises the repo path; a blank base branch needs a detectable default
-/// (the field itself stays blank).
+/// (the field is then cleared); a given base is written back trimmed.
 pub async fn validate_repo(g: &dyn Git, mut input: ProjectInput) -> Result<ProjectInput, String> {
     let repo = match input.repo_path.as_deref().map(str::trim) {
         Some(r) if !r.is_empty() => r.to_string(),
@@ -142,9 +142,13 @@ pub async fn validate_repo(g: &dyn Git, mut input: ProjectInput) -> Result<Proje
     };
     let top = repo_toplevel(g, Path::new(&repo)).await?;
     match input.base_branch.as_deref().map(str::trim) {
-        Some(b) if !b.is_empty() => check_base(g, &top, b).await?,
+        Some(b) if !b.is_empty() => {
+            check_base(g, &top, b).await?;
+            input.base_branch = Some(b.to_string());
+        }
         _ => {
             default_base(g, &top).await?;
+            input.base_branch = None;
         }
     }
     input.repo_path = Some(s(&top).to_string());

@@ -222,7 +222,7 @@ async fn validate_repo_canonicalises_and_requires_base() {
         .await
         .unwrap();
     assert_eq!(out.repo_path.as_deref(), Some(fx.main.to_str().unwrap()));
-    assert_eq!(out.base_branch.as_deref(), Some(""));
+    assert_eq!(out.base_branch.as_deref(), None);
     sh(&fx.main, &["remote", "set-head", "origin", "-d"]);
     assert!(validate_repo(&git(), input(&fx.main, None)).await.is_err());
     assert!(validate_repo(&git(), input(&fx.main, Some("main")))

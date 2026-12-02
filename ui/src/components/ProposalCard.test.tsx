@@ -48,7 +48,7 @@ describe("ProposalCard", () => {
     const handoffAt = "2026-12-02T09:00:00.000Z";
     const t = mkTask({
       id: 1, title: "x",
-      handoff: { at: handoffAt, launcher_id: 1, state: "scheduled", handed_off_at: null },
+      handoff: { at: handoffAt, launcher_id: 1, state: "scheduled", handed_off_at: null, project: null },
     });
     render(
       <ProposalCard task={t}
@@ -70,7 +70,7 @@ describe("ProposalCard", () => {
   it("no_handoff_hint_after_it_fired", () => {
     const t = mkTask({
       id: 1, title: "x",
-      handoff: { at: "2026-12-02T09:00:00.000Z", launcher_id: 1, state: "fired", handed_off_at: null },
+      handoff: { at: "2026-12-02T09:00:00.000Z", launcher_id: 1, state: "fired", handed_off_at: null, project: null },
     });
     render(
       <ProposalCard task={t}

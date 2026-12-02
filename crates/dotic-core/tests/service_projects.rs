@@ -1,7 +1,8 @@
 use chrono::{TimeZone, Utc};
+use dotic_core::launchers::{LaunchRun, LaunchTrigger};
 use dotic_core::projects::TaskWorkspace;
 use dotic_core::service::*;
-use dotic_core::store::{tasks as tdb, workspaces as wdb};
+use dotic_core::store::{launchers as ldb, tasks as tdb, workspaces as wdb};
 use dotic_core::*;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -461,4 +462,206 @@ fn unconfigured_names() {
         env.svc.unconfigured_project_names().unwrap(),
         ["Abe", "Zed"]
     );
+}
+
+// ---- Continue / manual Remove ------------------------------------------
+
+const SESSION: &str = "0b9c1a2e-3d4f-4a5b-8c6d-7e8f9a0b1c2d";
+
+/// A task with one live workspace and one launch run on it. `ended` decides
+/// whether the run has finished.
+fn with_run(env: &Env, ended: bool, session: Option<&str>) -> (i64, i64, i64) {
+    let t = env
+        .svc
+        .create_task(&Actor::Human, new_task(None, None))
+        .unwrap();
+    let now = Utc::now();
+    let (ws, run) = env
+        .store
+        .tx(|tx| {
+            let ws = wdb::insert_workspace(
+                tx,
+                &TaskWorkspace {
+                    id: 0,
+                    task_id: t.id,
+                    project_id: None,
+                    repo_path: "/r".into(),
+                    path: "/w/task".into(),
+                    base_ref: "main".into(),
+                    setup_ok: true,
+                    created_at: now,
+                    removed_at: None,
+                    keep_reason: None,
+                },
+            )?;
+            let run = ldb::insert_launch_run(
+                tx,
+                &LaunchRun {
+                    id: 0,
+                    task_id: t.id,
+                    launcher_id: None,
+                    launcher_name: "Claude".into(),
+                    command: "x".into(),
+                    trigger: LaunchTrigger::Manual,
+                    started_at: now,
+                    ended_at: ended.then_some(now),
+                    output: None,
+                    interrupted: false,
+                    session_id: session.map(Into::into),
+                    workspace_id: Some(ws),
+                },
+            )?;
+            Ok((ws, run))
+        })
+        .unwrap();
+    (t.id, ws, run)
+}
+
+#[test]
+fn continue_target_returns_path_and_session() {
+    let env = setup();
+    let (_, _, run) = with_run(&env, true, Some(SESSION));
+    let (path, sid) = env.svc.continue_target(&Actor::Human, run).unwrap();
+    assert_eq!(path, PathBuf::from("/w/task"));
+    assert_eq!(sid, SESSION);
+    assert!(matches!(
+        env.svc.continue_target(&agent(), run),
+        Err(Error::Forbidden(_))
+    ));
+}
+
+#[test]
+fn continue_target_refused_when_task_done() {
+    let env = setup();
+    let (task, _, run) = with_run(&env, true, Some(SESSION));
+    env.svc.complete_task(&Actor::Human, task).unwrap();
+    let e = env.svc.continue_target(&Actor::Human, run).unwrap_err();
+    assert!(matches!(e, Error::Invalid(_)), "{e}");
+}
+
+#[test]
+fn continue_target_refused_while_launch_runs() {
+    let env = setup();
+    let (task, _, run) = with_run(&env, false, Some(SESSION));
+    let e = env.svc.continue_target(&Actor::Human, run).unwrap_err();
+    assert!(
+        e.to_string()
+            .ends_with(&format!("a launch is still running for #{task}")),
+        "{e}"
+    );
+}
+
+#[test]
+fn continue_target_refused_without_session_or_live_workspace() {
+    let env = setup();
+    let (_, _, run) = with_run(&env, true, None);
+    assert!(env.svc.continue_target(&Actor::Human, run).is_err());
+    let (_, ws, run) = with_run(&env, true, Some(SESSION));
+    env.svc
+        .remove_workspace_manually(&Actor::Human, ws)
+        .unwrap();
+    assert!(env.svc.continue_target(&Actor::Human, run).is_err());
+}
+
+#[test]
+fn manual_remove_marks_row_logs_and_works_on_open_tasks() {
+    let env = setup();
+    let (_, ws, _) = with_run(&env, true, None);
+    // An open task: the sweep would not touch it, a manual Remove may.
+    assert!(!env.svc.workspace_removed(ws).unwrap());
+    env.svc
+        .remove_workspace_manually(&Actor::Human, ws)
+        .unwrap();
+    let w = env
+        .store
+        .tx(|tx| wdb::get_workspace(tx, ws))
+        .unwrap()
+        .unwrap();
+    assert!(w.removed_at.is_some());
+    assert_eq!(activity(&env, "workspace_removed"), 1);
+    let actor: String = env
+        .store
+        .tx(|tx| {
+            Ok(tx.query_row(
+                "SELECT actor FROM activity WHERE action='workspace_removed'",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(actor, "human");
+    // Already gone: refused, not logged twice.
+    assert!(env
+        .svc
+        .remove_workspace_manually(&Actor::Human, ws)
+        .is_err());
+    assert_eq!(activity(&env, "workspace_removed"), 1);
+}
+
+#[test]
+fn manual_remove_refused_while_launch_runs_and_for_agents() {
+    let env = setup();
+    let (task, ws, _) = with_run(&env, false, None);
+    let want = format!("a launch is still running for #{task}");
+    let e = env
+        .svc
+        .remove_workspace_manually(&Actor::Human, ws)
+        .unwrap_err();
+    assert!(e.to_string().ends_with(&want), "{e}");
+    let e = env
+        .svc
+        .workspace_for_removal(&Actor::Human, ws)
+        .unwrap_err();
+    assert!(e.to_string().ends_with(&want), "{e}");
+    let (_, ws2, _) = with_run(&env, true, None);
+    assert!(matches!(
+        env.svc.remove_workspace_manually(&agent(), ws2),
+        Err(Error::Forbidden(_))
+    ));
+}
+
+#[test]
+fn manual_remove_deletes_continue_tokens_and_file() {
+    let dir = tmp_dir("rm");
+    let clock = Arc::new(FakeClock::new(
+        Utc.with_ymd_and_hms(2026, 12, 2, 9, 0, 0).unwrap(),
+    ));
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let svc = Service::new(store.clone(), clock).with_launch_mcp_dir(dir.clone());
+    let env = Env {
+        svc: svc.clone(),
+        store: store.clone(),
+    };
+    let (_, ws, run) = with_run(&env, true, Some(SESSION));
+    let m = svc.continue_mcp(run, &dir).unwrap();
+    launch_mcp::write_config(&m.path, 1, &m.token).unwrap();
+    assert!(m.path.exists());
+    svc.remove_workspace_manually(&Actor::Human, ws).unwrap();
+    assert!(!m.path.exists());
+    assert!(tokens::verify_token(&store, &m.token, Utc::now())
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn validate_repo_writes_back_the_trimmed_base() {
+    use dotic_core::workspace::{validate_repo, ShellGit};
+    let dir = tmp_dir("trim");
+    let git = |args: &[&str]| {
+        let o = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    let mut i = input("A", Some(&dir));
+    i.base_branch = Some("  main \n".into());
+    let out = validate_repo(&ShellGit::new(), i).await.unwrap();
+    assert_eq!(out.base_branch.as_deref(), Some("main"));
+    let mut i = input("A", Some(&dir));
+    i.base_branch = Some("   ".into());
+    // blank: needs a detectable default, which a fresh repo lacks
+    assert!(validate_repo(&ShellGit::new(), i).await.is_err());
 }

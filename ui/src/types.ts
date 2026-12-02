@@ -26,6 +26,8 @@ export interface HandoffInfo {
   launcher_id: number | null;
   state: HandoffState;
   handed_off_at: string | null;
+  /** Name of the project pinned when the hand-off was armed. */
+  project: string | null;
 }
 
 export interface Task {
@@ -194,6 +196,10 @@ export interface Launcher {
   timeout_secs: number;
   is_default: boolean;
   enabled: boolean;
+  /** null = General (usable by every task). */
+  project_id: number | null;
+  /** Refuse to launch a task whose project has no repo. */
+  needs_repo: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -210,6 +216,9 @@ export interface LauncherInput {
   working_dir?: string | null;
   timeout_secs?: number | null;
   enabled: boolean;
+  /** Fixed once created; use `copyLauncher` to move. */
+  project_id?: number | null;
+  needs_repo?: boolean;
 }
 
 export type LaunchTrigger = "manual" | "time" | "check_match";
@@ -225,6 +234,9 @@ export interface LaunchRun {
   ended_at: string | null;
   output: RunOutput | null;
   interrupted: boolean;
+  /** Claude session id, when the launcher command uses `{session_id}`. */
+  session_id: string | null;
+  workspace_id: number | null;
 }
 
 export interface TokenDto {
@@ -278,3 +290,48 @@ export interface TaskPatch {
   source?: SourceContext;
   status?: Status;
 }
+
+export interface Project {
+  id: number;
+  name: string;
+  repo_path: string | null;
+  base_branch: string | null;
+  extra_dirs: string[];
+  setup_command: string | null;
+  setup_timeout_secs: number;
+  default_launcher_id: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** `setup_timeout_secs` omitted/null = the backend default (600 s). */
+export interface ProjectInput {
+  name: string;
+  repo_path?: string | null;
+  base_branch?: string | null;
+  extra_dirs?: string[];
+  setup_command?: string | null;
+  setup_timeout_secs?: number | null;
+  default_launcher_id?: number | null;
+}
+
+/** A task's live worktree; `unsaved` is why removing it would lose work. */
+export interface TaskWorkspaceDto {
+  id: number;
+  task_id: number;
+  project_id: number | null;
+  repo_path: string;
+  path: string;
+  base_ref: string;
+  setup_ok: boolean;
+  created_at: string;
+  removed_at: string | null;
+  keep_reason: string | null;
+  unsaved: string | null;
+}
+
+export type TranscriptEntry =
+  | { kind: "user"; text: string }
+  | { kind: "assistant"; text: string }
+  | { kind: "tool_call"; name: string; summary: string; input: unknown }
+  | { kind: "tool_result"; text: string; is_error: boolean };

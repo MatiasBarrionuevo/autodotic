@@ -1,4 +1,12 @@
-import type { CheckDto, LauncherDto, ProposalDto, Task } from "./types";
+import type {
+  CheckDto,
+  LaunchRun,
+  LauncherDto,
+  Project,
+  ProposalDto,
+  Task,
+  TaskWorkspaceDto,
+} from "./types";
 
 export const NOW_ISO = "2026-11-28T10:00:00.000Z";
 
@@ -14,7 +22,7 @@ export function mkTask(over: Partial<Task> & { id: number; title: string }): Tas
     created_by: "human",
     source: null,
     claim: null,
-    handoff: { at: null, launcher_id: null, state: "none", handed_off_at: null },
+    handoff: { at: null, launcher_id: null, state: "none", handed_off_at: null, project: null },
     created_at: NOW_ISO,
     updated_at: NOW_ISO,
     ...over,
@@ -55,6 +63,8 @@ export function mkLauncher(over: Partial<LauncherDto> = {}): LauncherDto {
     timeout_secs: 1800,
     is_default: false,
     enabled: true,
+    project_id: null,
+    needs_repo: false,
     created_at: NOW_ISO,
     updated_at: NOW_ISO,
     used_by: [],
@@ -77,6 +87,57 @@ export function mkProposal(over: Partial<ProposalDto> = {}): ProposalDto {
     decided_at: null,
     notified: false,
     stale_fields: [],
+    ...over,
+  };
+}
+
+export function mkProject(over: Partial<Project> = {}): Project {
+  return {
+    id: 1,
+    name: "My App",
+    repo_path: "/Users/me/code/my-app",
+    base_branch: "main",
+    extra_dirs: [],
+    setup_command: null,
+    setup_timeout_secs: 600,
+    default_launcher_id: null,
+    created_at: NOW_ISO,
+    updated_at: NOW_ISO,
+    ...over,
+  };
+}
+
+export function mkWorkspace(over: Partial<TaskWorkspaceDto> = {}): TaskWorkspaceDto {
+  return {
+    id: 1,
+    task_id: 1,
+    project_id: 1,
+    repo_path: "/Users/me/code/my-app",
+    path: "/Users/me/.auto-dotic/worktrees/my-app-1/task-1",
+    base_ref: "origin/main",
+    setup_ok: true,
+    created_at: NOW_ISO,
+    removed_at: null,
+    keep_reason: null,
+    unsaved: null,
+    ...over,
+  };
+}
+
+export function mkLaunchRun(over: Partial<LaunchRun> = {}): LaunchRun {
+  return {
+    id: 1,
+    task_id: 1,
+    launcher_id: 1,
+    launcher_name: "claude",
+    command: "claude -p 'work on task 1'",
+    trigger: "manual",
+    started_at: NOW_ISO,
+    ended_at: NOW_ISO,
+    output: null,
+    interrupted: false,
+    session_id: null,
+    workspace_id: null,
     ...over,
   };
 }

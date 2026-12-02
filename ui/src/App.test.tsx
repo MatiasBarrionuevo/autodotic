@@ -51,7 +51,7 @@ function task(over: Partial<TaskListItem> & { id: number; title: string }): Task
     created_by: "human",
     source: null,
     claim: null,
-    handoff: { at: null, launcher_id: null, state: "none", handed_off_at: null },
+    handoff: { at: null, launcher_id: null, state: "none", handed_off_at: null, project: null },
     created_at: iso(NOW),
     updated_at: iso(NOW),
     has_check: false,
