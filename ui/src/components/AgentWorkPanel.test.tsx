@@ -69,6 +69,18 @@ describe("AgentWorkPanel", () => {
     expect(mocked.openWorkspace).toHaveBeenCalledWith(4);
   });
 
+  it("labels a keep reason as kept and live unsaved work as unsaved", async () => {
+    mocked.taskWorkspaces.mockResolvedValue([
+      mkWorkspace({ id: 4, task_id: 7, keep_reason: "2 unpushed commits", unsaved: "2 unpushed commits" }),
+      mkWorkspace({ id: 5, task_id: 7, path: "/wt/other", unsaved: "uncommitted changes" }),
+    ]);
+    renderPanel();
+    expect(await screen.findByText("kept: 2 unpushed commits")).toBeInTheDocument();
+    expect(screen.queryByText("unsaved: 2 unpushed commits")).not.toBeInTheDocument();
+    expect(screen.getByText("unsaved: uncommitted changes")).toBeInTheDocument();
+    expect(screen.queryByText("kept: uncommitted changes")).not.toBeInTheDocument();
+  });
+
   it("continue_hidden_when_task_done", async () => {
     mocked.taskWorkspaces.mockResolvedValue([mkWorkspace({ id: 4, task_id: 7 })]);
     mocked.listLaunchRuns.mockResolvedValue([mkLaunchRun({ id: 9, task_id: 7, session_id: "s", workspace_id: 4, output: finished })]);

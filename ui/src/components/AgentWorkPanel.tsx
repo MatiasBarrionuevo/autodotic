@@ -174,8 +174,9 @@ export default function AgentWorkPanel({ task, projects, onOpenProjects, reloadK
                   ) : (
                     <button onClick={() => void remove(w.id, false)}>Remove</button>
                   )}
-                  {(w.keep_reason || w.unsaved) && (
-                    <div className="aw-kept">kept: {w.keep_reason ?? w.unsaved}</div>
+                  {w.keep_reason && <div className="aw-kept">kept: {w.keep_reason}</div>}
+                  {w.unsaved && w.unsaved !== w.keep_reason && (
+                    <div className="aw-kept">unsaved: {w.unsaved}</div>
                   )}
                 </div>
               ))}
