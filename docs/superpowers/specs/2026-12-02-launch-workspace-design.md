@@ -58,13 +58,15 @@ Chosen: **1**, picked by Matias. Earlier in the conversation Matias also chose *
 
 ## 5. Decided with Matias
 1. Repos are approved once, in Settings-like configuration only Matias edits — as **Projects** (his idea): a project holds repo info **and its launchers**.
-2. A task's workspace is a git worktree; it stays until the task closes and is removed automatically when the task reaches **done** (cancelled too — my proposal, see §6.5, not objected to).
+2. A task's workspace is a git worktree; it stays until the task closes and is removed automatically when the task reaches **done** (cancelled too — my proposal, see §6.4, not objected to).
 3. `source` stays, as the record of where a task came from; it no longer decides anything about launches. Matias wants a **place inside the task** to see it (→ Agent work panel).
 4. Saved session: each launch can be **read** in the app and **continued** (asked again) in Terminal.
 5. Starter launchers: prompt says notes = approved scope, work on a new branch in the worktree, comment instead of asking, finish with a **draft PR** and comment its link; three starters (read-only, code, code + tests).
 6. "PR merged → task done" stays in project **B**.
 7. Approach 1.
 8. Tests in a fresh worktree: a per-project **setup command** run once in each new worktree (not symlinks into his checkout; not left out).
+9. The old starter launchers are upgraded in place and disabled; he re-enables them himself.
+10. A workspace is removed when its task is done even if a session was continued in Terminal (the unpushed-work guard still applies).
 
 ## 6. Design
 
@@ -113,7 +115,7 @@ Table changes: `project_id` (NULL = General), `needs_repo` (bool).
 
 ### 6.3 Starter launchers (items 4, 9)
 
-Migration seeds three **new**, **disabled** General launchers with `needs_repo = true`. An existing 005 seed (`read-only`, `git + gh`) is updated in place (same id) to the new starter only if its command still equals the 005 seed exactly **and** it is disabled, not the default, and not saved on any task or armed on any check. Otherwise it is left exactly as is and the new starter is added under a free name (e.g. `read-only (worktree)`). *(My call; never touches anything Matias enabled, edited or uses.)*
+Migration seeds three **new**, **disabled** General launchers with `needs_repo = true`. The two 005 seeds are **upgraded in place** (same id) and **disabled**, whether or not Matias edited or enabled them *(Matias's decision; he re-checks and re-enables them)*: `read-only` gets the new read-only starter, `git + gh` is renamed `code` and gets the code starter; both move to General with `needs_repo = true`; `code + tests` is added new. The previous row of each is written to the activity log (as `launcher_updated`, actor `system`) so an edited command can be recovered. Consequences, accepted: if one of them was the default, the default flag is cleared (no default until Matias picks one; a manual hand-off without a launcher asks him to pick); a hand-off armed with one of them is refused at fire time with "launcher disabled" (existing failed-launch path) until he re-enables it. If a launcher already uses the name `code`, the renamed one becomes `code (starter)`.
 
 Shared prompt (in `--append-system-prompt`, so it outranks AGENTS.md "ask first"):
 
@@ -149,7 +151,7 @@ The worktree is **detached**: the agent creates its own branch (the prompt says 
 - *Manual*: **Remove** in the panel (human only; refused while a launch runs). If the guard would keep it, the button becomes an inline ConfirmButton "Remove anyway (2 unpushed commits)" → `worktree remove --force`.
 - If the folder is already gone, the row is just marked removed.
 - *Deleting a task* with a live workspace is refused: "remove its workspace first" *(my call; keeps the never-lose-work rule and the FK simple)*.
-- *Continued sessions* *(my call)*: pressing Continue in Terminal marks the workspace `keep_reason = "continued in Terminal"`, so automatic cleanup skips it (the app can't tell whether that Terminal is still open). Matias removes it with Remove.
+- *Continued sessions* *(Matias's decision)*: having pressed Continue in Terminal does not keep a workspace. When the task reaches done (or cancelled) it is removed like any other; only the unpushed/uncommitted guard keeps it. An open Terminal there is simply left in a deleted folder.
 - Reopening a done task does not recreate anything; the next launch creates a fresh worktree.
 
 **Open** reveals the folder in Finder (Tauri opener).
@@ -208,5 +210,5 @@ In the task detail, after the Hand off panel; replaces the current "Came from" b
 - Setup command: runs once on create, not on reuse, re-runs if it failed before; failure/timeout → failed run, launcher not started.
 - Pinning: agent changes `project` after arming → launch refused.
 - Placeholders and session id recorded; Read with fixture JSONL; missing transcript.
-- Migration on a copy of a v1 DB: projects seeded, existing launchers in General and unchanged, edited seeds untouched.
+- Migration on a copy of a v1 DB: projects seeded; non-seed launchers in General and unchanged; both 005 seeds upgraded in place and disabled (edited or not), old rows in the activity log, default flag cleared if set.
 - UI: Projects tab CRUD, copy launcher, panel sections hidden/shown, Continue disabled states.
