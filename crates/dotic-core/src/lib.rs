@@ -13,6 +13,7 @@ pub mod scheduler;
 pub mod service;
 pub mod store;
 pub mod tokens;
+pub mod transcript;
 pub mod workspace;
 
 #[cfg(feature = "testing")]
