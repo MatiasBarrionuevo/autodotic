@@ -562,7 +562,8 @@ impl Scheduler {
 
     /// Starts one cleanup per live workspace of a closed task that isn't
     /// already being cleaned. Each keeps the worktree if it holds unsaved
-    /// work (notifying once), else removes it; errors are retried next tick.
+    /// work or can't be checked (repo missing, git failing), notifying once;
+    /// else removes it. Other errors are retried next tick.
     fn cleanup_workspaces(self: &Arc<Self>) -> Vec<(i64, JoinHandle<()>)> {
         // Continue tokens outlive nothing: drop those of removed workspaces
         // and closed or deleted tasks (kept workspaces included).
@@ -611,8 +612,24 @@ impl Scheduler {
         let git = git.as_ref();
         let repo = Path::new(&w.repo_path);
         let path = Path::new(&w.path);
+        let repo_missing = !repo.is_dir();
         if path.exists() {
-            if let Some(reason) = workspace::unsaved_work(git, path).await? {
+            // Without the repo (moved or deleted) or a working git, the
+            // worktree can't be checked: keep it, say so once, and leave the
+            // decision to a manual "Remove anyway".
+            let checked = if repo_missing {
+                Err(repo_missing_msg(&w.repo_path))
+            } else {
+                workspace::unsaved_work(git, path).await
+            };
+            let reason = match checked {
+                Ok(r) => r,
+                Err(e) => Some(format!(
+                    "{UNCHECKED}: {}",
+                    e.lines().next().unwrap_or_default()
+                )),
+            };
+            if let Some(reason) = reason {
                 let newly = self
                     .service
                     .keep_workspace(w.id, &reason)
@@ -636,8 +653,11 @@ impl Scheduler {
         {
             return Ok(());
         }
-        // A missing folder is already gone: this only prunes git's record.
-        workspace::remove_worktree(git, repo, path, false).await?;
+        // A missing folder is already gone: this only prunes git's record
+        // (nothing to prune when the repo itself is gone).
+        if !repo_missing {
+            workspace::remove_worktree(git, repo, path, false).await?;
+        }
         self.service
             .workspace_removed(w.id)
             .map(|_| ())
@@ -654,7 +674,7 @@ impl Scheduler {
         id: i64,
         force: bool,
     ) -> std::result::Result<(), String> {
-        let Some((git, _)) = &self.workspaces else {
+        let Some((git, root)) = &self.workspaces else {
             return Err("workspaces are not configured".into());
         };
         if !self
@@ -672,14 +692,27 @@ impl Scheduler {
             .map_err(|e| e.to_string())?;
         let git = git.as_ref();
         let path = Path::new(&w.path);
-        if !force && path.exists() {
-            match workspace::unsaved_work(git, path).await {
-                Ok(Some(reason)) => return Err(format!("unsaved: {reason}")),
-                Ok(None) => {}
-                Err(e) => return Err(format!("couldn't check for unsaved work: {e}")),
+        let repo = Path::new(&w.repo_path);
+        if !repo.is_dir() {
+            // git can't help without the repo. A folder that is gone already
+            // just needs the row marked removed; one still there is deleted
+            // only on "Remove anyway", and only inside the worktrees root.
+            if path.exists() {
+                if !force {
+                    return Err(repo_missing_msg(&w.repo_path));
+                }
+                remove_orphan_worktree(root, path)?;
             }
+        } else {
+            if !force && path.exists() {
+                match workspace::unsaved_work(git, path).await {
+                    Ok(Some(reason)) => return Err(format!("unsaved: {reason}")),
+                    Ok(None) => {}
+                    Err(e) => return Err(format!("{UNCHECKED}: {e}")),
+                }
+            }
+            workspace::remove_worktree(git, repo, path, force).await?;
         }
-        workspace::remove_worktree(git, Path::new(&w.repo_path), path, force).await?;
         // Re-checks "no launch running" inside its transaction.
         self.service
             .remove_workspace_manually(actor, id)
@@ -973,6 +1006,31 @@ impl Scheduler {
 }
 
 /// A run that never started, failing for `msg`.
+const UNCHECKED: &str = "couldn't check for unsaved work";
+
+fn repo_missing_msg(repo: &str) -> String {
+    format!("the project's repo folder is missing: {repo}")
+}
+
+/// Deletes a worktree folder whose repo is gone, refusing any path that is
+/// not strictly inside the app's worktrees `root` (both canonicalised), so
+/// nothing of the user's own can be deleted this way.
+fn remove_orphan_worktree(root: &Path, path: &Path) -> std::result::Result<(), String> {
+    let refuse = || {
+        format!(
+            "refusing to delete {}: it is not in the app's worktrees folder",
+            path.display()
+        )
+    };
+    let root = root.canonicalize().map_err(|_| refuse())?;
+    let target = path.canonicalize().map_err(|_| refuse())?;
+    if target == root || !target.starts_with(&root) {
+        return Err(refuse());
+    }
+    std::fs::remove_dir_all(&target)
+        .map_err(|e| format!("couldn't delete {}: {e}", target.display()))
+}
+
 fn failed_output(msg: String) -> RunOutput {
     RunOutput {
         stderr: msg,

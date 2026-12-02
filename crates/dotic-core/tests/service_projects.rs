@@ -676,7 +676,11 @@ fn delete_task_succeeds_after_its_workspace_was_removed() {
     assert!(e.to_string().contains("remove its workspace first"), "{e}");
     env.svc.remove_workspace_manually(&h, ws).unwrap();
     env.svc.delete_task(&h, task).unwrap();
-    assert!(env.store.tx(|tx| wdb::get_workspace(tx, ws)).unwrap().is_none());
+    assert!(env
+        .store
+        .tx(|tx| wdb::get_workspace(tx, ws))
+        .unwrap()
+        .is_none());
     assert!(matches!(env.svc.get_task(&h, task), Err(Error::NotFound)));
 }
 

@@ -142,6 +142,17 @@ describe("AgentWorkPanel", () => {
     await waitFor(() => expect(mocked.removeWorkspace).toHaveBeenLastCalledWith(4, true));
   });
 
+  it("offers a forced remove when the project's repo folder is missing", async () => {
+    mocked.taskWorkspaces.mockResolvedValue([mkWorkspace({ id: 4, task_id: 7 })]);
+    mocked.removeWorkspace.mockRejectedValueOnce("the project's repo folder is missing: /w/london").mockResolvedValue(undefined);
+    renderPanel();
+    await userEvent.click(await screen.findByRole("button", { name: "Remove" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Remove anyway (repo folder missing)" }));
+    expect(screen.getByText(/repo folder is missing, so unsaved work can't be checked/)).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("button", { name: "Remove anyway" }));
+    await waitFor(() => expect(mocked.removeWorkspace).toHaveBeenLastCalledWith(4, true));
+  });
+
   it("shows other remove errors inline without the invalid: prefix", async () => {
     mocked.taskWorkspaces.mockResolvedValue([mkWorkspace({ id: 4, task_id: 7 })]);
     mocked.removeWorkspace.mockRejectedValue("invalid: a launch is still running for #7");

@@ -17,6 +17,8 @@ interface Props {
 const RUN_LIMIT = 20;
 const UNSAVED = "unsaved: ";
 const UNCHECKED = "couldn't check for unsaved work";
+const REPO_MISSING = "the project's repo folder is missing";
+const REPO_MISSING_LABEL = "repo folder missing";
 
 function outcome(r: LaunchRun): string {
   if (r.interrupted) return "interrupted";
@@ -77,6 +79,9 @@ export default function AgentWorkPanel({ task, projects, onOpenProjects, reloadK
         setError(null);
       } else if (!force && msg.startsWith(UNCHECKED)) {
         setForceReason((m) => ({ ...m, [id]: UNCHECKED }));
+        setError(null);
+      } else if (!force && msg.startsWith(REPO_MISSING)) {
+        setForceReason((m) => ({ ...m, [id]: REPO_MISSING_LABEL }));
         setError(null);
       } else {
         setError(msg);
@@ -159,7 +164,9 @@ export default function AgentWorkPanel({ task, projects, onOpenProjects, reloadK
                       question={
                         forceReason[w.id] === UNCHECKED
                           ? "Unsaved work could not be checked, so it may be lost. Remove it anyway?"
-                          : `Unsaved work will be lost (${forceReason[w.id]}). Remove it anyway?`
+                          : forceReason[w.id] === REPO_MISSING_LABEL
+                            ? "The project's repo folder is missing, so unsaved work can't be checked and the workspace folder will be deleted. Remove it anyway?"
+                            : `Unsaved work will be lost (${forceReason[w.id]}). Remove it anyway?`
                       }
                       confirmLabel="Remove anyway"
                       onConfirm={() => remove(w.id, true)}

@@ -799,3 +799,153 @@ async fn manual_remove_without_race_removes_folder_and_row() {
         .iter()
         .any(|(a, n)| *a == Actor::Human && n == "workspace_removed"));
 }
+
+fn live(env: &Env, id: i64) -> Option<dotic_core::projects::TaskWorkspace> {
+    env.svc
+        .live_workspace(id, env.repo.to_str().unwrap())
+        .unwrap()
+}
+
+/// Moves the project's repo away (its worktrees' git links break).
+fn move_repo(env: &Env) -> PathBuf {
+    let moved = env.repo.with_file_name("main-moved");
+    std::fs::rename(&env.repo, &moved).unwrap();
+    moved
+}
+
+fn kept_notes(env: &Env) -> Vec<String> {
+    env.notes
+        .all()
+        .into_iter()
+        .map(|n| n.body)
+        .filter(|b| b.starts_with("Kept workspace"))
+        .collect()
+}
+
+#[tokio::test]
+async fn sweep_marks_removed_when_repo_and_folder_are_gone() {
+    let env = setup("sweep-repo-gone", None, FakeRunner::with_exit_codes(&[0]));
+    let id = task(&env);
+    env.sched.launch(ticket(&env, id)).await;
+    move_repo(&env);
+    std::fs::remove_dir_all(wt(&env, id)).unwrap();
+    env.svc.complete_task(&Actor::Human, id).unwrap();
+    tick(&env).await;
+    assert!(live(&env, id).is_none());
+    env.svc.delete_task(&Actor::Human, id).unwrap();
+}
+
+#[tokio::test]
+async fn sweep_keeps_and_notifies_once_when_repo_is_missing() {
+    let env = setup("sweep-repo-moved", None, FakeRunner::with_exit_codes(&[0]));
+    let id = task(&env);
+    env.sched.launch(ticket(&env, id)).await;
+    move_repo(&env);
+    env.svc.complete_task(&Actor::Human, id).unwrap();
+    tick(&env).await;
+    tick(&env).await;
+    assert!(wt(&env, id).exists());
+    let reason = format!(
+        "couldn't check for unsaved work: the project's repo folder is missing: {}",
+        env.repo.display()
+    );
+    assert_eq!(
+        live(&env, id).unwrap().keep_reason.as_deref(),
+        Some(&*reason)
+    );
+    assert_eq!(
+        kept_notes(&env),
+        vec![format!("Kept workspace for #{id}: {reason}")]
+    );
+}
+
+#[tokio::test]
+async fn sweep_keeps_and_notifies_once_when_git_check_fails() {
+    let env = setup("sweep-git-fails", None, FakeRunner::with_exit_codes(&[0]));
+    let id = task(&env);
+    env.sched.launch(ticket(&env, id)).await;
+    // The worktree's git link is broken: `git status` fails there.
+    std::fs::write(wt(&env, id).join(".git"), "gitdir: /nonexistent/dotic\n").unwrap();
+    env.svc.complete_task(&Actor::Human, id).unwrap();
+    tick(&env).await;
+    tick(&env).await;
+    assert!(wt(&env, id).exists());
+    let reason = live(&env, id).unwrap().keep_reason.unwrap();
+    assert!(
+        reason.starts_with("couldn't check for unsaved work: "),
+        "{reason}"
+    );
+    assert!(!reason.contains('\n'));
+    assert_eq!(
+        kept_notes(&env),
+        vec![format!("Kept workspace for #{id}: {reason}")]
+    );
+}
+
+#[tokio::test]
+async fn manual_remove_with_repo_missing_needs_force_then_deletes_folder() {
+    let env = setup("manual-repo-moved", None, FakeRunner::with_exit_codes(&[0]));
+    let id = task(&env);
+    env.sched.launch(ticket(&env, id)).await;
+    let moved = move_repo(&env);
+    let ws = live(&env, id).unwrap();
+    let e = env
+        .sched
+        .remove_workspace_manually(&Actor::Human, ws.id, false)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e,
+        format!(
+            "the project's repo folder is missing: {}",
+            env.repo.display()
+        )
+    );
+    assert!(wt(&env, id).exists());
+    assert!(live(&env, id).is_some());
+    env.sched
+        .remove_workspace_manually(&Actor::Human, ws.id, true)
+        .await
+        .unwrap();
+    assert!(!wt(&env, id).exists());
+    assert!(live(&env, id).is_none());
+    assert!(
+        moved.join("a.txt").exists(),
+        "the user's checkout is untouched"
+    );
+    env.svc.delete_task(&Actor::Human, id).unwrap();
+}
+
+#[tokio::test]
+async fn manual_remove_with_repo_and_folder_gone_just_marks_removed() {
+    let env = setup("manual-all-gone", None, FakeRunner::with_exit_codes(&[0]));
+    let id = task(&env);
+    env.sched.launch(ticket(&env, id)).await;
+    move_repo(&env);
+    std::fs::remove_dir_all(wt(&env, id)).unwrap();
+    let ws = live(&env, id).unwrap();
+    env.sched
+        .remove_workspace_manually(&Actor::Human, ws.id, false)
+        .await
+        .unwrap();
+    assert!(live(&env, id).is_none());
+}
+
+#[tokio::test]
+async fn forced_remove_with_repo_missing_never_deletes_outside_the_root() {
+    let env = setup("manual-outside", None, FakeRunner::with_exit_codes(&[0]));
+    let id = task(&env);
+    env.sched.launch(ticket(&env, id)).await;
+    move_repo(&env);
+    let ws = live(&env, id).unwrap();
+    // A scheduler whose worktrees root does not contain this workspace.
+    let other_root = tmp("other-root");
+    let other = scheduler(&env.svc, &env.runner, &env.notes, &other_root);
+    let e = other
+        .remove_workspace_manually(&Actor::Human, ws.id, true)
+        .await
+        .unwrap_err();
+    assert!(e.starts_with("refusing to delete"), "{e}");
+    assert!(wt(&env, id).exists());
+    assert!(live(&env, id).is_some());
+}
