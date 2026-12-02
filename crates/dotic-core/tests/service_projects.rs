@@ -93,6 +93,41 @@ fn activity(env: &Env, action: &str) -> usize {
         .unwrap()
 }
 
+/// Non-task activity rows with this action: (actor, has_before, has_after).
+fn global_activity(env: &Env, action: &str) -> Vec<(String, bool, bool)> {
+    env.store
+        .tx(|tx| {
+            let mut stmt = tx.prepare(
+                "SELECT actor, before IS NOT NULL, after IS NOT NULL FROM activity \
+                 WHERE task_id IS NULL AND action = ?1 ORDER BY id",
+            )?;
+            let rows = stmt.query_map([action], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .unwrap()
+}
+
+#[test]
+fn project_changes_are_logged() {
+    let env = setup();
+    let h = Actor::Human;
+    let p = env.svc.create_project(&h, input("A", None)).unwrap();
+    assert_eq!(
+        global_activity(&env, "project_created"),
+        [("human".to_string(), false, true)]
+    );
+    env.svc.update_project(&h, p.id, input("A2", None)).unwrap();
+    assert_eq!(
+        global_activity(&env, "project_updated"),
+        [("human".to_string(), true, true)]
+    );
+    env.svc.delete_project(&h, p.id).unwrap();
+    assert_eq!(
+        global_activity(&env, "project_deleted"),
+        [("human".to_string(), true, false)]
+    );
+}
+
 #[test]
 fn agents_cannot_change_projects() {
     let env = setup();
@@ -182,6 +217,19 @@ fn rename_rewrites_tasks_and_pins() {
         })
         .unwrap();
     assert_eq!(activity(&env, "project_renamed"), 2);
+    for id in [t1.id, t2.id] {
+        env.store
+            .tx(|tx| {
+                let a = tdb::list_activity(tx, id)?
+                    .into_iter()
+                    .find(|a| a.action == "project_renamed")
+                    .unwrap();
+                assert_eq!(a.actor, Actor::Human);
+                assert!(a.before.is_some() && a.after.is_some());
+                Ok(())
+            })
+            .unwrap();
+    }
 }
 
 #[test]
@@ -209,10 +257,9 @@ fn delete_refused_with_live_workspace() {
             )
         })
         .unwrap();
-    assert!(matches!(
-        env.svc.delete_project(&h, p.id),
-        Err(Error::Invalid(_))
-    ));
+    let e = env.svc.delete_project(&h, p.id).unwrap_err();
+    assert!(matches!(e, Error::Invalid(_)));
+    assert!(e.to_string().contains("workspaces on disk"), "{e}");
     // and deleting the task is refused too
     let e = env.svc.delete_task(&h, t.id).unwrap_err();
     assert!(e.to_string().contains("remove its workspace first"), "{e}");
@@ -277,9 +324,9 @@ fn delete_refused_when_launcher_armed() {
     env.svc.set_handoff(&h, t.id, at, Some(l.id)).unwrap();
     let e = env.svc.delete_project(&h, p.id).unwrap_err();
     assert!(matches!(e, Error::Invalid(_)), "{e}");
+    assert!(e.to_string().contains("used by armed hand-offs"), "{e}");
     env.svc.cancel_handoff(&h, t.id).unwrap();
     env.svc.delete_project(&h, p.id).unwrap();
-    assert_eq!(activity(&env, "project_deleted"), 0); // not task-scoped
     assert!(env.svc.list_projects(&h).unwrap().is_empty());
 }
 

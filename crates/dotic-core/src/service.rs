@@ -28,9 +28,9 @@ mod handoff;
 pub(crate) use handoff::refusal_reason;
 pub use handoff::{failure_reason, CheckHandoff, HandoffTicket, LaunchOutcome, LauncherInput};
 mod projects;
+pub use projects::ProjectInput;
 #[allow(unused_imports)]
 pub(crate) use projects::{canonical, project_for_task};
-pub use projects::ProjectInput;
 mod proposals;
 pub use proposals::{ApproveAllResult, EditOutcome, ProposalView};
 
