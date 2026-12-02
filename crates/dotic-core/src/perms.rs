@@ -31,6 +31,7 @@ pub enum Action {
     DeleteCheck,
     ManageTokens,
     ManageLaunchers,
+    ManageProjects,
     CancelHandoff,
     /// Queue an edit on a human-only task for human approval.
     ProposeEdit,
@@ -55,7 +56,10 @@ pub fn authorize(
     now: DateTime<Utc>,
 ) -> Result<(), Error> {
     let task = match (action, task) {
-        (Action::ManageTokens | Action::ManageLaunchers | Action::Read, t) => t,
+        (
+            Action::ManageTokens | Action::ManageLaunchers | Action::ManageProjects | Action::Read,
+            t,
+        ) => t,
         (_, Some(t)) => Some(t),
         (a, None) => {
             return Err(Error::Invalid(format!("{a:?} requires a task")));
@@ -98,6 +102,7 @@ pub fn authorize(
         Action::DeleteCheck => forbidden("agents cannot delete checks"),
         Action::ManageTokens => forbidden("agents cannot manage tokens"),
         Action::ManageLaunchers => forbidden("agents cannot manage launchers"),
+        Action::ManageProjects => forbidden("agents cannot manage projects"),
         Action::Claim => {
             let t = task.expect("task presence checked above");
             require_agent_ok(t)?;

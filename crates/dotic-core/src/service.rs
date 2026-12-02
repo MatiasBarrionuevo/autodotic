@@ -9,6 +9,7 @@ use crate::proposals::Proposal;
 use crate::store::checks as cdb;
 use crate::store::proposals as pdb;
 use crate::store::tasks as db;
+use crate::store::workspaces as wdb;
 use crate::{
     ActivityEntry, Actor, AgentPolicy, Claim, Clock, Comment, Error, Result, SourceContext, Status,
     Store, Task, TaskFilter,
@@ -26,6 +27,10 @@ pub const MAX_CHECK_RUNS: usize = 200;
 mod handoff;
 pub(crate) use handoff::refusal_reason;
 pub use handoff::{failure_reason, CheckHandoff, HandoffTicket, LaunchOutcome, LauncherInput};
+mod projects;
+#[allow(unused_imports)]
+pub(crate) use projects::{canonical, project_for_task};
+pub use projects::ProjectInput;
 mod proposals;
 pub use proposals::{ApproveAllResult, EditOutcome, ProposalView};
 
@@ -301,6 +306,11 @@ impl Service {
         self.store.tx(|tx| {
             let before = load(tx, id)?;
             authorize(actor, Some(&before), &Action::Delete, now)?;
+            if !wdb::live_workspaces_for_task(tx, id)?.is_empty() {
+                return Err(Error::Invalid(format!(
+                    "#{id} has a workspace on disk; remove its workspace first"
+                )));
+            }
             db::delete_task(tx, id)?;
             log(tx, actor, id, "deleted", Some(&before), None, now)
         })
@@ -842,6 +852,7 @@ fn update_in_tx(
     }
     if let Some(v) = patch.source {
         t.source = Some(v);
+        projects::autofill_project(tx, &mut t)?;
     }
     if let Some(v) = patch.status {
         t.status = v;
@@ -909,6 +920,7 @@ fn insert_new_task(
         created_at: now,
         updated_at: now,
     };
+    projects::autofill_project(tx, &mut t)?;
     t.id = db::insert_task(tx, &t)?;
     log(tx, actor, t.id, "created", None, Some(&t), now)?;
     Ok(t)

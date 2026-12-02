@@ -77,6 +77,18 @@ pub fn live_workspaces_for_task(tx: &Transaction, task_id: i64) -> Result<Vec<Ta
     rows.map(|r| r?).collect()
 }
 
+pub fn live_workspaces_for_project(
+    tx: &Transaction,
+    project_id: i64,
+) -> Result<Vec<TaskWorkspace>> {
+    let sql = format!(
+        "SELECT {COLS} FROM task_workspaces WHERE project_id = ?1 AND removed_at IS NULL ORDER BY id"
+    );
+    let mut stmt = tx.prepare(&sql)?;
+    let rows = stmt.query_map([project_id], |r| Ok(row_to_workspace(r)))?;
+    rows.map(|r| r?).collect()
+}
+
 fn expect_one(n: usize) -> Result<()> {
     if n == 0 {
         return Err(Error::NotFound);
