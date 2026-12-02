@@ -44,7 +44,7 @@ impl Store {
 
     /// Migrates up to `target` migrations (all when `None`) with foreign keys
     /// OFF, so table rebuilds can't fire ON DELETE actions; then turns them ON
-    /// and fails if any existing row violates one.
+    /// and, if this open applied a migration, fails if any row violates one.
     fn init_to(mut conn: Connection, target: Option<usize>) -> Result<Store> {
         // Returns the resulting mode (e.g. "memory" for in-memory DBs); ignore it.
         conn.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
@@ -55,7 +55,11 @@ impl Store {
     }
 
     fn run_migrations(conn: &mut Connection, target: Option<usize>) -> Result<()> {
+        let version = |c: &Connection| -> Result<i64> {
+            Ok(c.query_row("PRAGMA user_version", [], |r| r.get(0))?)
+        };
         conn.pragma_update(None, "foreign_keys", "OFF")?;
+        let before = version(conn)?;
         let m = migrations();
         match target {
             Some(v) => m.to_version(conn, v),
@@ -63,6 +67,11 @@ impl Store {
         }
         .map_err(|e| crate::Error::Invalid(format!("migration failed: {e}")))?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        // Only a migration run can have broken a reference; on other opens
+        // the check could only stop the app from starting.
+        if version(conn)? == before {
+            return Ok(());
+        }
         let violation: Option<String> = conn
             .query_row("PRAGMA foreign_key_check", [], |r| {
                 Ok(format!(

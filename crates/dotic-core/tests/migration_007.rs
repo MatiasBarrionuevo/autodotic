@@ -230,3 +230,31 @@ fn backfills_handoff_pin_so_armed_handoffs_still_fire() {
         .unwrap();
     assert_eq!(tk.task.handoff.state, HandoffState::Fired);
 }
+
+/// Adds a comment on a task that doesn't exist, behind the FK's back.
+fn add_dangling_comment(path: &std::path::Path) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+    conn.execute(
+        "INSERT INTO comments (task_id, author, text, created_at) \
+         VALUES (999, 'human', 'x', '2026-11-29T00:00:00+00:00')",
+        [],
+    )
+    .unwrap();
+}
+
+#[test]
+fn foreign_key_check_runs_only_when_migrations_were_applied() {
+    // Up to date: an old dangling row must not stop the app from starting.
+    let path = temp_db("fkcheck-current");
+    drop(Store::open(&path).unwrap());
+    add_dangling_comment(&path);
+    Store::open(&path).unwrap();
+
+    // This open migrates: the check runs and fails it.
+    let path = temp_db("fkcheck-migrating");
+    drop(Store::open_at_version(&path, 6).unwrap());
+    add_dangling_comment(&path);
+    let e = Store::open(&path).err().expect("migrating open checks FKs");
+    assert!(e.to_string().contains("foreign key check failed"), "{e}");
+}
