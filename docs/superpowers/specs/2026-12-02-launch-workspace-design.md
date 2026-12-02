@@ -161,7 +161,7 @@ The worktree is **detached**: the agent creates its own branch (the prompt says 
 `launch_runs` gains `session_id` (nullable) and `workspace_id` (nullable FK to `task_workspaces`). `session_id` is set in `fire()` only if the launcher command contains `{session_id}`.
 
 - **Read**: a Tauri command finds `~/.claude/projects/*/<session_id>.jsonl` (glob on the file name; don't reimplement Claude's folder-name encoding), parses JSONL and returns a simplified list: user text, assistant text in full, tool calls as collapsed rows (tool name + one-line input summary, expandable), tool results collapsed. Unknown entry types are skipped. If the file is missing: "Transcript no longer available". Read-only, opened as an overlay from the run row; works after the worktree is gone. Large transcripts: render the last N entries with "show earlier" (builder picks N).
-- **Continue in Terminal**: enabled only while the run's workspace is live and no launch for the task is running. Opens Terminal.app running `cd '<worktree>' && claude --resume <session_id>` (path quoted by the app; both values app-made). Via AppleScript `tell application "Terminal" to do script …` or a temporary `.command` file — builder's choice. This is an interactive session Matias drives; the launcher's `--allowedTools` don't apply.
+- **Continue in Terminal**: shown only while the task is open or in progress and the run's workspace is live; disabled while a launch for the task is running. Once the task is done or cancelled (or the workspace is gone) the button is **hidden** and only **Read** remains *(Matias's decision)*. Opens Terminal.app running `cd '<worktree>' && claude --resume <session_id>` (path quoted by the app; both values app-made). Via AppleScript `tell application "Terminal" to do script …` or a temporary `.command` file — builder's choice. This is an interactive session Matias drives; the launcher's `--allowedTools` don't apply.
 - `source.session_url` is untouched: it is where the task came from, not a launch.
 
 ### 6.6 Agent work panel
@@ -184,7 +184,7 @@ In the task detail, after the Hand off panel; replaces the current "Came from" b
 - **Came from** = the four `source` fields (as today's block).
 - **Project** = name + repo summary, or "not set up" with a link to Projects, or nothing if the task has no project.
 - **Workspace** = live workspace(s) with Open/Remove and any keep reason; removed ones are not shown.
-- **Launches** = existing run history (trigger, launcher, outcome, output) plus Read/Continue.
+- **Launches** = existing run history (trigger, launcher, outcome, output) plus Read, and Continue only on open/in-progress tasks with a live workspace.
 - Hidden when all sections are empty. Uses the existing panel styling and tokens.
 
 ### 6.7 Data & migration (`007_launch_workspace.sql`)
@@ -211,4 +211,4 @@ In the task detail, after the Hand off panel; replaces the current "Came from" b
 - Pinning: agent changes `project` after arming → launch refused.
 - Placeholders and session id recorded; Read with fixture JSONL; missing transcript.
 - Migration on a copy of a v1 DB: projects seeded; non-seed launchers in General and unchanged; both 005 seeds upgraded in place and disabled (edited or not), old rows in the activity log, default flag cleared if set.
-- UI: Projects tab CRUD, copy launcher, panel sections hidden/shown, Continue disabled states.
+- UI: Projects tab CRUD, copy launcher, panel sections hidden/shown, Continue hidden on done/cancelled or without a workspace and disabled while a launch runs.
