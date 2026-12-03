@@ -256,6 +256,7 @@ fn delete_refused_with_live_workspace() {
                     created_at: Utc::now(),
                     removed_at: None,
                     keep_reason: None,
+                    branch: None,
                 },
             )
         })
@@ -289,6 +290,7 @@ fn delete_task_refused_with_live_workspace() {
                     created_at: Utc::now(),
                     removed_at: None,
                     keep_reason: None,
+                    branch: None,
                 },
             )
         })
@@ -494,6 +496,7 @@ fn with_run(env: &Env, ended: bool, session: Option<&str>) -> (i64, i64, i64) {
                     created_at: now,
                     removed_at: None,
                     keep_reason: None,
+                    branch: None,
                 },
             )?;
             let run = ldb::insert_launch_run(
@@ -728,6 +731,7 @@ fn repo_change_refused_while_project_has_live_workspaces() {
                     created_at: Utc::now(),
                     removed_at: None,
                     keep_reason: None,
+                    branch: None,
                 },
             )
         })

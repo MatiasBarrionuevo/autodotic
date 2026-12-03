@@ -22,6 +22,10 @@ fn base(title: &str) -> Task {
         review_required: false,
         pr_linked_at: None,
         pr_linked_by: None,
+        ticket: None,
+        branch: None,
+        branch_generated: false,
+        out_of_scope: String::new(),
         created_at: t0,
         updated_at: t0,
     }
@@ -240,4 +244,47 @@ fn system_actor_roundtrips_through_activity() {
         })
         .unwrap();
     assert_eq!(Actor::System.to_string(), "system");
+}
+
+#[test]
+fn roundtrips_task_fields() {
+    let store = Store::open_in_memory().unwrap();
+    store
+        .tx(|tx| {
+            let mut t = base("fields");
+            t.ticket = Some("ABC-12".into());
+            t.branch = Some("me/ABC-12_fields".into());
+            t.branch_generated = true;
+            t.out_of_scope = "the billing module".into();
+            let id = insert_task(tx, &t)?;
+            let got = get_task(tx, id)?.unwrap();
+            assert_eq!(got.ticket.as_deref(), Some("ABC-12"));
+            assert_eq!(got.branch.as_deref(), Some("me/ABC-12_fields"));
+            assert!(got.branch_generated);
+            assert_eq!(got.out_of_scope, "the billing module");
+
+            let mut upd = got.clone();
+            upd.ticket = None;
+            upd.branch = Some("me/other".into());
+            upd.branch_generated = false;
+            upd.out_of_scope = String::new();
+            update_task(tx, &upd)?;
+            assert_eq!(get_task(tx, id)?.unwrap(), upd);
+
+            // branch_holder: another task holds it; itself and cancelled ones don't count.
+            let b = "me/shared";
+            let holder = {
+                let mut h = base("holder");
+                h.branch = Some(b.into());
+                insert_task(tx, &h)?
+            };
+            assert_eq!(branch_holder(tx, b, id)?, Some(holder));
+            assert_eq!(branch_holder(tx, b, holder)?, None);
+            let mut h = get_task(tx, holder)?.unwrap();
+            h.status = Status::Cancelled;
+            update_task(tx, &h)?;
+            assert_eq!(branch_holder(tx, b, id)?, None);
+            Ok(())
+        })
+        .unwrap();
 }

@@ -25,6 +25,7 @@ fn migrations() -> Migrations<'static> {
         M::up(include_str!("../../migrations/007_launch_workspace.sql")),
         M::up(include_str!("../../migrations/008_task_lifecycle.sql")),
         M::up(include_str!("../../migrations/009_lifecycle_starters.sql")),
+        M::up(include_str!("../../migrations/010_task_fields.sql")),
     ])
 }
 

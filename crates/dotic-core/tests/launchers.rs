@@ -39,6 +39,10 @@ fn base_task() -> Task {
         review_required: false,
         pr_linked_at: None,
         pr_linked_by: None,
+        ticket: None,
+        branch: None,
+        branch_generated: false,
+        out_of_scope: String::new(),
         created_at: t0(),
         updated_at: t0(),
     }

@@ -33,4 +33,7 @@ pub struct TaskWorkspace {
     pub created_at: DateTime<Utc>,
     pub removed_at: Option<DateTime<Utc>>,
     pub keep_reason: Option<String>,
+    /// The branch the worktree was made on, if it was created for one.
+    #[serde(default)]
+    pub branch: Option<String>,
 }

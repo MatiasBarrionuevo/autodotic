@@ -104,6 +104,18 @@ pub struct Task {
     /// Who last set `pr_url` (`None` without a link).
     #[serde(default)]
     pub pr_linked_by: Option<Actor>,
+    /// Issue-tracker key such as `ABC-123`.
+    #[serde(default)]
+    pub ticket: Option<String>,
+    /// Git branch the task's work happens on.
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// Whether `branch` was derived from the task rather than written.
+    #[serde(default)]
+    pub branch_generated: bool,
+    /// What the agent must not touch.
+    #[serde(default)]
+    pub out_of_scope: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

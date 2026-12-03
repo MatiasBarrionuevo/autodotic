@@ -1174,6 +1174,10 @@ mod tests {
             review_required: false,
             pr_linked_at: None,
             pr_linked_by: None,
+            ticket: None,
+            branch: None,
+            branch_generated: false,
+            out_of_scope: String::new(),
             updated_at: now,
         };
         let v = serde_json::to_value(TaskListItemDto::from(dotic_core::service::TaskListEntry {

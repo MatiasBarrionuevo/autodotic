@@ -1140,6 +1140,10 @@ fn insert_new_task(
         review_required: false,
         pr_linked_at: None,
         pr_linked_by: None,
+        ticket: None,
+        branch: None,
+        branch_generated: false,
+        out_of_scope: String::new(),
         created_at: now,
         updated_at: now,
     };

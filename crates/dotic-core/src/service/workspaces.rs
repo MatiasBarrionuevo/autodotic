@@ -101,6 +101,7 @@ impl Service {
                 created_at: now,
                 removed_at: None,
                 keep_reason: None,
+                branch: None,
             };
             w.id = wdb::insert_workspace(tx, &w)?;
             log_workspace(tx, &Actor::System, "workspace_created", &w, now)?;

@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::{params, OptionalExtension, Row, Transaction};
 
 const COLS: &str = "id, task_id, project_id, repo_path, path, base_ref, setup_ok, created_at, \
-     removed_at, keep_reason";
+     removed_at, keep_reason, branch";
 
 fn row_to_workspace(r: &Row) -> Result<TaskWorkspace> {
     Ok(TaskWorkspace {
@@ -21,6 +21,7 @@ fn row_to_workspace(r: &Row) -> Result<TaskWorkspace> {
         created_at: parse_ts(&r.get::<_, String>(7)?)?,
         removed_at: opt_ts(r.get(8)?)?,
         keep_reason: r.get(9)?,
+        branch: r.get(10)?,
     })
 }
 
@@ -28,7 +29,7 @@ fn row_to_workspace(r: &Row) -> Result<TaskWorkspace> {
 pub fn insert_workspace(tx: &Transaction, w: &TaskWorkspace) -> Result<i64> {
     tx.execute(
         "INSERT INTO task_workspaces (task_id, project_id, repo_path, path, base_ref, setup_ok, \
-         created_at, removed_at, keep_reason) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+         created_at, removed_at, keep_reason, branch) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
         params![
             w.task_id,
             w.project_id,
@@ -39,6 +40,7 @@ pub fn insert_workspace(tx: &Transaction, w: &TaskWorkspace) -> Result<i64> {
             ts(&w.created_at),
             w.removed_at.as_ref().map(ts),
             w.keep_reason,
+            w.branch,
         ],
     )?;
     Ok(tx.last_insert_rowid())

@@ -103,7 +103,8 @@ const TASK_COLS: &str =
     "id, title, notes, status, agent_policy, due_at, remind_at, project, tags, \
      created_by, source, claim_agent, claimed_at, lease_expires_at, created_at, updated_at, \
      handoff_at, handoff_launcher_id, handoff_state, handed_off_at, handoff_project, \
-     pr_url, review_required, pr_linked_at, pr_linked_by";
+     pr_url, review_required, pr_linked_at, pr_linked_by, ticket, branch, branch_generated, \
+     out_of_scope";
 
 fn row_to_task(r: &Row) -> Result<Task> {
     let source: Option<String> = r.get(10)?;
@@ -149,6 +150,10 @@ fn row_to_task(r: &Row) -> Result<Task> {
             .as_deref()
             .map(parse_actor)
             .transpose()?,
+        ticket: r.get(25)?,
+        branch: r.get(26)?,
+        branch_generated: r.get(27)?,
+        out_of_scope: r.get(28)?,
         created_at: parse_ts(&r.get::<_, String>(14)?)?,
         updated_at: parse_ts(&r.get::<_, String>(15)?)?,
     })
@@ -160,9 +165,10 @@ pub fn insert_task(tx: &Transaction, t: &Task) -> Result<i64> {
         "INSERT INTO tasks (title, notes, status, agent_policy, due_at, remind_at, project, tags, \
          created_by, source, claim_agent, claimed_at, lease_expires_at, created_at, updated_at, \
          handoff_at, handoff_launcher_id, handoff_state, handed_off_at, handoff_project, \
-         pr_url, review_required, pr_linked_at, pr_linked_by) \
+         pr_url, review_required, pr_linked_at, pr_linked_by, ticket, branch, branch_generated, \
+         out_of_scope) \
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,\
-         ?23,?24)",
+         ?23,?24,?25,?26,?27,?28)",
         params![
             t.title,
             t.notes,
@@ -192,6 +198,10 @@ pub fn insert_task(tx: &Transaction, t: &Task) -> Result<i64> {
             t.review_required,
             t.pr_linked_at.as_ref().map(ts),
             t.pr_linked_by.as_ref().map(actor_str),
+            t.ticket,
+            t.branch,
+            t.branch_generated,
+            t.out_of_scope,
         ],
     )?;
     Ok(tx.last_insert_rowid())
@@ -211,7 +221,8 @@ pub fn update_task(tx: &Transaction, t: &Task) -> Result<()> {
          project=?8, tags=?9, source=?10, claim_agent=?11, claimed_at=?12, \
          lease_expires_at=?13, updated_at=?14, handoff_at=?15, handoff_launcher_id=?16, \
          handoff_state=?17, handed_off_at=?18, handoff_project=?19, pr_url=?20, \
-         review_required=?21, pr_linked_at=?22, pr_linked_by=?23 WHERE id=?1",
+         review_required=?21, pr_linked_at=?22, pr_linked_by=?23, ticket=?24, branch=?25, \
+         branch_generated=?26, out_of_scope=?27 WHERE id=?1",
         params![
             t.id,
             t.title,
@@ -236,12 +247,28 @@ pub fn update_task(tx: &Transaction, t: &Task) -> Result<()> {
             t.review_required,
             t.pr_linked_at.as_ref().map(ts),
             t.pr_linked_by.as_ref().map(actor_str),
+            t.ticket,
+            t.branch,
+            t.branch_generated,
+            t.out_of_scope,
         ],
     )?;
     if n == 0 {
         return Err(Error::NotFound);
     }
     Ok(())
+}
+
+/// A task other than `except_task` that holds `branch` and isn't cancelled.
+pub fn branch_holder(tx: &Transaction, branch: &str, except_task: i64) -> Result<Option<i64>> {
+    Ok(tx
+        .query_row(
+            "SELECT id FROM tasks WHERE branch = ?1 AND id <> ?2 AND status <> 'cancelled' \
+             ORDER BY id LIMIT 1",
+            params![branch, except_task],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 pub fn delete_task(tx: &Transaction, id: i64) -> Result<()> {

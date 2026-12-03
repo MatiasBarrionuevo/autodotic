@@ -12,6 +12,18 @@ fn temp_db(name: &str) -> PathBuf {
 const OLD: &str = "then comment the PR link on the task and complete the task";
 const NEW: &str = "then set the task's pr_url with update_task and complete the task";
 
+/// Migration 010 rewrites the branch/scope wording after 009 ran.
+fn then_010(s: String) -> String {
+    s.replace(
+        "create a new branch here for your work.",
+        "you are on the task's branch (see branch in get_task); commit there and push that branch. Do not create or switch branches.",
+    )
+    .replace(
+        "When something is unclear",
+        "The task's out_of_scope lists what not to touch: comment on the task instead of doing it. When something is unclear",
+    )
+}
+
 #[test]
 fn starters_with_007_text_updated_edited_left_alone() {
     let store = Store::open_at_version(&temp_db("starters"), 8).unwrap();
@@ -51,14 +63,14 @@ fn starters_with_007_text_updated_edited_left_alone() {
         .tx(|tx| {
             let ls = ldb::list_launchers(tx)?;
             let code = ls.iter().find(|l| l.name == "code").unwrap();
-            assert_eq!(code.command, code_cmd.replace(OLD, NEW));
+            assert_eq!(code.command, then_010(code_cmd.replace(OLD, NEW)));
             assert!(code.enabled && code.is_default, "flags are kept");
             let ct = ldb::get_launcher(tx, tests_id)?.unwrap();
             assert!(ct.command.contains(OLD) && ct.command.ends_with("--extra"));
             let mine = ls.iter().find(|l| l.name == "mine").unwrap();
             assert_eq!(
                 mine.command,
-                copy_cmd.replace(OLD, NEW),
+                then_010(copy_cmd.replace(OLD, NEW)),
                 "the exact 007 text is updated wherever it is"
             );
             let ro = ls.iter().find(|l| l.name == "read-only").unwrap();
