@@ -390,11 +390,12 @@ async fn is_ancestor(g: &dyn Git, repo: &Path, a: &str, b: &str) -> Result<bool,
 }
 
 /// The worktrees git has registered (missing folders included) whose HEAD
-/// is `refs/heads/<branch>`, as git lists them.
+/// is `refs/heads/<branch>`, as git lists them. Reads the NUL-separated
+/// listing, so paths with newlines can't be misread.
 async fn holders_of(g: &dyn Git, repo: &Path, branch: &str) -> Result<Vec<String>, String> {
     let o = g
         .git(
-            &["worktree", "list", "--porcelain"],
+            &["worktree", "list", "--porcelain", "-z"],
             Some(repo),
             GIT_TIMEOUT,
         )
@@ -405,12 +406,12 @@ async fn holders_of(g: &dyn Git, repo: &Path, branch: &str) -> Result<Vec<String
     let want = format!("branch refs/heads/{branch}");
     let mut holders = Vec::new();
     let mut current: Option<&str> = None;
-    for line in o.stdout.lines() {
-        if let Some(p) = line.strip_prefix("worktree ") {
+    for field in o.stdout.split('\0') {
+        if let Some(p) = field.strip_prefix("worktree ") {
             current = Some(p);
-        } else if line.is_empty() {
+        } else if field.is_empty() {
             current = None;
-        } else if line == want {
+        } else if field == want {
             if let Some(p) = current {
                 holders.push(p.to_string());
             }
@@ -419,12 +420,33 @@ async fn holders_of(g: &dyn Git, repo: &Path, branch: &str) -> Result<Vec<String
     Ok(holders)
 }
 
+/// `worktree add` checks files out: big repos need longer than metadata commands.
+const ADD_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// How the worktree is added once every check passed.
+enum Add {
+    /// The existing local branch, as is (`start` names the start point).
+    Local { start: String },
+    /// The local branch, fast-forwarded to `origin/<branch>` first.
+    FastForward { to: String },
+    /// A new local branch made by this call from `rev` (`sha`), tracking it
+    /// or not.
+    New {
+        rev: String,
+        sha: String,
+        track: bool,
+        start: String,
+    },
+}
+
 /// Creates (or keeps) a worktree at `path` on `branch`, never touching the
 /// user's checkout or any branch that isn't the task's (§6.4, §6.4a).
 /// Returns the start point used.
 ///
 /// - The branch checked out in any other worktree (the user's checkout, a
 ///   worktree whose folder is missing) fails; it is never forced.
+/// - `path` must be our own worktree, missing, or an empty folder: anything
+///   else is refused before git runs.
 /// - An existing local or `origin/` branch is used only when `ours` (the app
 ///   made it for this task).
 /// - A local branch is never reset: equal to or ahead of `origin/<branch>`
@@ -433,6 +455,11 @@ async fn holders_of(g: &dyn Git, repo: &Path, branch: &str) -> Result<Vec<String
 /// - Only `origin/<branch>`: a new local branch tracking it.
 /// - Neither: a new branch from `origin/<base>`, else local `<base>`, not
 ///   tracking the base.
+///
+/// A failed `worktree add` is undone: our registration of `path` and its
+/// folder are removed, and a branch this call created is deleted only while
+/// it still points at the commit it was created on. So a retry starts from
+/// the same state and no branch is left without its task.
 pub async fn ensure_branch_worktree(
     g: &dyn Git,
     repo: &Path,
@@ -453,7 +480,6 @@ pub async fn ensure_branch_worktree(
 
     let local_ref = format!("refs/heads/{branch}");
     let remote_ref = format!("refs/remotes/origin/{branch}");
-    let remote_name = format!("origin/{branch}");
     let want = canon(path);
     let mut own_holder = false;
     for h in holders_of(g, repo, branch).await? {
@@ -463,16 +489,28 @@ pub async fn ensure_branch_worktree(
             return Err(format!("branch {branch} is checked out at {h}"));
         }
     }
-    if path.exists() && is_worktree_of(g, repo, path).await {
-        // Our own folder is already a worktree: keep it only if it's on the branch.
-        return if own_holder {
-            Ok(branch.to_string())
-        } else {
-            Err(format!(
-                "{} is already a worktree on another branch; remove it first",
+    let registered = is_worktree_of(g, repo, path).await;
+    if path.exists() {
+        if registered {
+            // Our own folder is already a worktree: keep it only if it's on the branch.
+            return if own_holder {
+                Ok(branch.to_string())
+            } else {
+                Err(format!(
+                    "{} is already a worktree on another branch; remove it first",
+                    path.display()
+                ))
+            };
+        }
+        let empty = std::fs::read_dir(path)
+            .map(|mut d| d.next().is_none())
+            .unwrap_or(false);
+        if !empty {
+            return Err(format!(
+                "{} already exists and isn't a worktree of the repo; move it away",
                 path.display()
-            ))
-        };
+            ));
+        }
     }
 
     let has_local = has_commit(g, repo, &local_ref).await;
@@ -483,34 +521,79 @@ pub async fn ensure_branch_worktree(
         ));
     }
 
-    let mut start = branch.to_string();
-    if has_local && has_remote {
+    let add = if has_local && has_remote {
         let local = commit_of(g, repo, &local_ref).await?;
         let remote = commit_of(g, repo, &remote_ref).await?;
         let local_in_remote = is_ancestor(g, repo, &local, &remote).await?;
         let remote_in_local = is_ancestor(g, repo, &remote, &local).await?;
         match (local_in_remote, remote_in_local) {
-            (_, true) => {} // equal or ahead: used as is
-            (true, false) => {
-                // Strictly behind and checked out nowhere: fast-forward the
-                // ref (git itself refuses if a worktree has it checked out).
-                let o = g
-                    .git(
-                        &["branch", "-f", "--", branch, &remote],
-                        Some(repo),
-                        GIT_TIMEOUT,
-                    )
-                    .await;
-                if !ok(&o) {
-                    return Err(first_err(&o));
-                }
-                start = remote_name.clone();
-            }
+            (_, true) => Add::Local {
+                start: branch.to_string(),
+            },
+            (true, false) => Add::FastForward { to: remote },
             (false, false) => {
                 return Err(format!(
                     "branch {branch} has diverged from origin; reconcile it first"
                 ))
             }
+        }
+    } else if has_local {
+        Add::Local {
+            start: branch.to_string(),
+        }
+    } else if has_remote {
+        Add::New {
+            sha: commit_of(g, repo, &remote_ref).await?,
+            rev: remote_ref.clone(),
+            track: true,
+            start: format!("origin/{branch}"),
+        }
+    } else {
+        let base_remote = format!("refs/remotes/origin/{base}");
+        let (rev, start) = if has_commit(g, repo, &base_remote).await {
+            (base_remote, format!("origin/{base}"))
+        } else {
+            (format!("refs/heads/{base}"), base.to_string())
+        };
+        Add::New {
+            sha: commit_of(g, repo, &rev).await?,
+            rev,
+            track: false,
+            start,
+        }
+    };
+
+    // Our own worktree's folder went missing but git still has it
+    // registered (holding the branch, maybe): drop that registration, ours
+    // only, instead of forcing `add`. Nothing else is forced.
+    if registered {
+        let p = s(path);
+        let o = g
+            .git(
+                &["worktree", "remove", "--force", "--", p],
+                Some(repo),
+                GIT_TIMEOUT,
+            )
+            .await;
+        if !ok(&o) {
+            return Err(format!(
+                "cannot clear the stale worktree record of {}: {}",
+                path.display(),
+                first_err(&o)
+            ));
+        }
+    }
+    if let Add::FastForward { to } = &add {
+        // Strictly behind and checked out nowhere: fast-forward the ref
+        // (git itself refuses if a worktree has it checked out).
+        let o = g
+            .git(&["branch", "-f", "--", branch, to], Some(repo), GIT_TIMEOUT)
+            .await;
+        if !ok(&o) {
+            return Err(format!(
+                "cannot fast-forward branch {branch} to origin: {}",
+                first_err(&o)
+            ));
         }
     }
 
@@ -518,52 +601,85 @@ pub async fn ensure_branch_worktree(
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     }
-    // Our own worktree's folder went missing but git still has it registered:
-    // `add` refuses that path (and the branch it holds) unless forced. The
-    // only holder of the branch is that path (checked above), so `--force`
-    // overrides the safeguard for our own path only. It never resets: no -B.
-    let stale = !path.exists() && is_worktree_of(g, repo, path).await;
-    let mut args: Vec<String> = vec!["worktree".into(), "add".into()];
-    if stale {
-        args.push("--force".into());
-    }
     let p = s(path).to_string();
-    if has_local {
-        args.extend(["--".into(), p, branch.into()]);
-    } else if has_remote {
-        args.extend([
-            "--track".into(),
-            "-b".into(),
-            branch.into(),
-            "--".into(),
-            p,
-            remote_ref.clone(),
-        ]);
-        start = remote_name;
-    } else {
-        let base_remote = format!("refs/remotes/origin/{base}");
-        let (rev, used) = if has_commit(g, repo, &base_remote).await {
-            (base_remote, format!("origin/{base}"))
-        } else {
-            (format!("refs/heads/{base}"), base.to_string())
-        };
-        args.extend([
-            "--no-track".into(),
-            "-b".into(),
-            branch.into(),
-            "--".into(),
-            p,
-            rev,
-        ]);
-        start = used;
-    }
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let o = g.git(&args, Some(repo), GIT_TIMEOUT).await;
+    let mut args: Vec<String> = vec!["worktree".into(), "add".into()];
+    let start = match &add {
+        Add::Local { start } => {
+            args.extend(["--".into(), p, branch.into()]);
+            start.clone()
+        }
+        Add::FastForward { .. } => {
+            args.extend(["--".into(), p, branch.into()]);
+            format!("origin/{branch}")
+        }
+        Add::New {
+            rev, track, start, ..
+        } => {
+            let track = if *track { "--track" } else { "--no-track" };
+            args.extend([
+                track.into(),
+                "-b".into(),
+                branch.into(),
+                "--".into(),
+                p,
+                rev.clone(),
+            ]);
+            start.clone()
+        }
+    };
+    let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+    let o = g.git(&argv, Some(repo), ADD_TIMEOUT).await;
     if ok(&o) {
-        Ok(start)
-    } else {
-        Err(first_err(&o))
+        return Ok(start);
     }
+    let err = first_err(&o);
+    let created = match &add {
+        Add::New { sha, .. } => Some((local_ref.as_str(), sha.as_str())),
+        _ => None,
+    };
+    match undo_add(g, repo, path, created).await {
+        Ok(()) => Err(err),
+        Err(e) => Err(format!("{err} (cleanup failed: {e})")),
+    }
+}
+
+/// Undoes a failed `worktree add` at `path`, which was missing or an empty
+/// folder before: removes git's record of it and the folder, then deletes
+/// the branch the add created, only while it is still at `created`'s commit
+/// (compare-and-delete, so no work on it can be lost).
+async fn undo_add(
+    g: &dyn Git,
+    repo: &Path,
+    path: &Path,
+    created: Option<(&str, &str)>,
+) -> Result<(), String> {
+    if is_worktree_of(g, repo, path).await {
+        let o = g
+            .git(
+                &["worktree", "remove", "--force", "--", s(path)],
+                Some(repo),
+                GIT_TIMEOUT,
+            )
+            .await;
+        if !ok(&o) {
+            return Err(first_err(&o));
+        }
+    }
+    if path.exists() {
+        std::fs::remove_dir_all(path)
+            .map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
+    }
+    if let Some((r, sha)) = created {
+        if has_commit(g, repo, r).await {
+            let o = g
+                .git(&["update-ref", "-d", r, sha], Some(repo), GIT_TIMEOUT)
+                .await;
+            if !ok(&o) {
+                return Err(first_err(&o));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Canonical form of `p`; for a missing path, its canonical parent joined

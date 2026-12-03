@@ -1291,3 +1291,125 @@ async fn branch_checked_out_in_main_checkout_fails() {
         "dev/fix-it"
     );
 }
+
+// ---- Failed adds leave nothing half-made (fix round 1) ----
+
+/// Real git, except that the first `worktree add -b` only creates the branch
+/// and then fails (what git 2.43 does when the folder isn't empty).
+struct BranchThenFail {
+    inner: ShellGit,
+    armed: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl Git for BranchThenFail {
+    async fn git(&self, args: &[&str], cwd: Option<&Path>, timeout: Duration) -> RunOutput {
+        if args.starts_with(&["worktree", "add"])
+            && self.armed.swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            let b = args[args.iter().position(|a| *a == "-b").unwrap() + 1];
+            sh(
+                cwd.unwrap(),
+                &["branch", "--no-track", b, args.last().unwrap()],
+            );
+            return out(128, "fatal: simulated failure after creating the branch");
+        }
+        self.inner.git(args, cwd, timeout).await
+    }
+}
+
+#[tokio::test]
+async fn non_empty_folder_at_worktree_path_then_second_launch() {
+    let env = setup("br-nonempty", None, FakeRunner::with_exit_codes(&[0]));
+    let id = task(&env);
+    let dir = wt(&env, id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("stray.txt"), "x").unwrap();
+    let outcome = env.sched.launch(ticket(&env, id)).await;
+    let copy = format!(
+        "{} already exists and isn't a worktree of the repo; move it away",
+        dir.display()
+    );
+    assert_eq!(outcome, LaunchOutcome::Failed(copy));
+    assert!(!git_ok(
+        &env.repo,
+        &["rev-parse", "--verify", "--quiet", "refs/heads/dev/fix-it"]
+    ));
+    assert!(live(&env, id).is_none());
+    assert!(
+        dir.join("stray.txt").exists(),
+        "the folder is left as it was"
+    );
+
+    std::fs::remove_dir_all(&dir).unwrap();
+    let outcome = env.sched.launch(ticket(&env, id)).await;
+    assert_eq!(outcome, LaunchOutcome::Incomplete);
+    assert_eq!(sh(&dir, &["symbolic-ref", "HEAD"]), "refs/heads/dev/fix-it");
+}
+
+#[tokio::test]
+async fn branch_created_but_add_failed_then_retry_succeeds() {
+    let env = setup_git(
+        "br-retry",
+        None,
+        FakeRunner::with_exit_codes(&[0]),
+        Arc::new(BranchThenFail {
+            inner: ShellGit::with_shell("/bin/sh"),
+            armed: true.into(),
+        }),
+    );
+    let id = task(&env);
+    let outcome = env.sched.launch(ticket(&env, id)).await;
+    assert_eq!(
+        outcome,
+        LaunchOutcome::Failed("fatal: simulated failure after creating the branch".into())
+    );
+    assert!(!git_ok(
+        &env.repo,
+        &["rev-parse", "--verify", "--quiet", "refs/heads/dev/fix-it"]
+    ));
+    assert!(!wt(&env, id).exists());
+    assert!(live(&env, id).is_none());
+
+    let outcome = env.sched.launch(ticket(&env, id)).await;
+    assert_eq!(outcome, LaunchOutcome::Incomplete);
+    assert_eq!(
+        sh(&wt(&env, id), &["symbolic-ref", "HEAD"]),
+        "refs/heads/dev/fix-it"
+    );
+    assert_eq!(
+        live(&env, id).unwrap().branch.as_deref(),
+        Some("dev/fix-it")
+    );
+}
+
+#[tokio::test]
+async fn re_made_worktree_on_another_branch_keeps_the_old_rows_branch() {
+    let env = setup("br-provenance", None, FakeRunner::with_exit_codes(&[0]));
+    let id = task(&env);
+    let plan = WorkspacePlan {
+        project_id: env.project.id,
+        repo_path: env.repo.to_str().unwrap().into(),
+        base_branch: None,
+        setup_command: None,
+        setup_timeout_secs: 600,
+    };
+    let dir = wt(&env, id);
+    let a = env
+        .svc
+        .begin_workspace(id, &plan, &dir, "origin/main", Some("dev/a"))
+        .unwrap();
+    let same = env
+        .svc
+        .begin_workspace(id, &plan, &dir, "origin/main", Some("dev/a"))
+        .unwrap();
+    assert_eq!(same.id, a.id, "same path and branch: same row");
+    let b = env
+        .svc
+        .begin_workspace(id, &plan, &dir, "origin/main", Some("dev/b"))
+        .unwrap();
+    assert_ne!(b.id, a.id);
+    assert_eq!(live(&env, id).unwrap().id, b.id);
+    assert!(env.svc.branch_made_for_task(id, "dev/a").unwrap());
+    assert!(env.svc.branch_made_for_task(id, "dev/b").unwrap());
+}

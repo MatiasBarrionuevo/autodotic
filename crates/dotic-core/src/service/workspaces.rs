@@ -125,10 +125,12 @@ impl Service {
     }
 
     /// Records the worktree just made at `path` on `branch`: the task's live
-    /// row for the repo when it points there (setup must run again: the
-    /// folder is new; its branch is updated), else a new row (logged
-    /// `workspace_created`). A live row elsewhere (the project was renamed)
-    /// is marked removed first.
+    /// row for the repo when it points there on the same branch (setup must
+    /// run again: the folder is new), else a new row (logged
+    /// `workspace_created`). A live row elsewhere or on another branch (the
+    /// project was renamed; an old detached worktree was re-made on the
+    /// branch) is marked removed first, so it still records which branch
+    /// it was made on (§6.4a).
     pub fn begin_workspace(
         &self,
         task_id: i64,
@@ -143,14 +145,10 @@ impl Service {
         let ws = self.store.tx(|tx| {
             replaced = None;
             if let Some(mut w) = wdb::live_workspace(tx, task_id, &plan.repo_path)? {
-                if w.path == path {
+                if w.path == path && w.branch.as_deref() == branch {
                     if w.setup_ok {
                         wdb::set_setup_ok(tx, w.id, false)?;
                         w.setup_ok = false;
-                    }
-                    if w.branch.as_deref() != branch {
-                        wdb::set_branch(tx, w.id, branch)?;
-                        w.branch = branch.map(String::from);
                     }
                     return Ok(w);
                 }

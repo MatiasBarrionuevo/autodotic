@@ -116,13 +116,6 @@ pub fn set_setup_ok(tx: &Transaction, id: i64, ok: bool) -> Result<()> {
     )?)
 }
 
-pub fn set_branch(tx: &Transaction, id: i64, branch: Option<&str>) -> Result<()> {
-    expect_one(tx.execute(
-        "UPDATE task_workspaces SET branch=?2 WHERE id=?1",
-        params![id, branch],
-    )?)
-}
-
 /// Whether any workspace row of the task, removed or not, was made on `branch`.
 pub fn task_had_branch(tx: &Transaction, task_id: i64, branch: &str) -> Result<bool> {
     Ok(tx

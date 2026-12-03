@@ -684,3 +684,216 @@ async fn bad_branch_names_are_refused_without_touching_the_repo() {
     assert!(!wt.exists());
     assert_eq!(before, local_branches(&fx.main));
 }
+
+// ---- Failed adds leave nothing half-made (fix round 1) ----
+
+/// Real git, except that the first `worktree add` runs `before` (real git,
+/// in the repo) and then fails as if it timed out, optionally after really
+/// running the add.
+struct FailAdd {
+    inner: ShellGit,
+    run_add: bool,
+    after: fn(&Path, &[&str]),
+    armed: std::sync::atomic::AtomicBool,
+}
+
+impl FailAdd {
+    fn new(run_add: bool, after: fn(&Path, &[&str])) -> Self {
+        Self {
+            inner: git(),
+            run_add,
+            after,
+            armed: true.into(),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Git for FailAdd {
+    async fn git(
+        &self,
+        args: &[&str],
+        cwd: Option<&Path>,
+        timeout: std::time::Duration,
+    ) -> dotic_core::checks::RunOutput {
+        if args.starts_with(&["worktree", "add"])
+            && self.armed.swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            if self.run_add {
+                self.inner.git(args, cwd, timeout).await;
+            }
+            (self.after)(cwd.unwrap(), args);
+            return dotic_core::checks::RunOutput {
+                exit_code: None,
+                stdout: String::new(),
+                stderr: String::new(),
+                timed_out: true,
+                truncated: false,
+            };
+        }
+        self.inner.git(args, cwd, timeout).await
+    }
+}
+
+fn nothing(_: &Path, _: &[&str]) {}
+
+/// What git 2.43 does for `worktree add -b` into a non-empty folder: the
+/// branch is created, then the add fails.
+fn create_branch_only(repo: &Path, args: &[&str]) {
+    let b = args[args.iter().position(|a| *a == "-b").unwrap() + 1];
+    let rev = args.last().unwrap();
+    sh(repo, &["branch", "--no-track", b, rev]);
+}
+
+fn has_branch(repo: &Path, b: &str) -> bool {
+    ok_git(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{b}"),
+        ],
+    )
+}
+
+#[tokio::test]
+async fn non_empty_folder_at_path_refused_before_git() {
+    let fx = fixture("br-nonempty");
+    let wt = fx.base.join("wt").join("task-1");
+    std::fs::create_dir_all(&wt).unwrap();
+    std::fs::write(wt.join("keep.txt"), "mine\n").unwrap();
+    let e = ensure_branch_worktree(&git(), &fx.main, &wt, "main", "dev/n", false)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e,
+        format!(
+            "{} already exists and isn't a worktree of the repo; move it away",
+            wt.display()
+        )
+    );
+    assert!(!has_branch(&fx.main, "dev/n"), "no branch left behind");
+    assert_eq!(
+        std::fs::read_to_string(wt.join("keep.txt")).unwrap(),
+        "mine\n"
+    );
+    // Moved away: the retry works, the branch still counts as new.
+    std::fs::remove_dir_all(&wt).unwrap();
+    std::fs::create_dir_all(&wt).unwrap(); // an empty folder is fine
+    ensure_branch_worktree(&git(), &fx.main, &wt, "main", "dev/n", false)
+        .await
+        .unwrap();
+    assert_eq!(sh(&wt, &["symbolic-ref", "HEAD"]), "refs/heads/dev/n");
+}
+
+#[tokio::test]
+async fn branch_created_but_add_failed_is_undone_and_retry_works() {
+    let fx = fixture("br-undo-branch");
+    let wt = fx.base.join("wt").join("task-1");
+    let g = FailAdd::new(false, create_branch_only);
+    assert!(
+        ensure_branch_worktree(&g, &fx.main, &wt, "main", "dev/u", false)
+            .await
+            .is_err()
+    );
+    assert!(!has_branch(&fx.main, "dev/u"), "the branch it made is gone");
+    assert!(!wt.exists());
+    // The retry sees a new branch again (not "wasn't made for this task").
+    ensure_branch_worktree(&git(), &fx.main, &wt, "main", "dev/u", false)
+        .await
+        .unwrap();
+    assert_eq!(sh(&wt, &["symbolic-ref", "HEAD"]), "refs/heads/dev/u");
+}
+
+#[tokio::test]
+async fn timed_out_add_leaves_no_registration_folder_or_branch() {
+    let fx = fixture("br-undo-timeout");
+    let before = snapshot(&fx.main);
+    let wt = fx.base.join("wt").join("task-1");
+    let g = FailAdd::new(true, nothing);
+    let e = ensure_branch_worktree(&g, &fx.main, &wt, "main", "dev/t", false)
+        .await
+        .unwrap_err();
+    assert_eq!(e, "git timed out");
+    assert!(!is_worktree_of(&git(), &fx.main, &wt).await);
+    assert!(!wt.exists());
+    assert!(!has_branch(&fx.main, "dev/t"));
+    assert_eq!(before, snapshot(&fx.main));
+    ensure_branch_worktree(&git(), &fx.main, &wt, "main", "dev/t", false)
+        .await
+        .unwrap();
+    assert_eq!(sh(&wt, &["symbolic-ref", "HEAD"]), "refs/heads/dev/t");
+}
+
+/// Something committed on the new branch before the add "failed".
+fn commit_in_new_worktree(_repo: &Path, args: &[&str]) {
+    let wt = Path::new(args[args.iter().position(|a| *a == "--").unwrap() + 1]);
+    config(wt);
+    sh(wt, &["commit", "--allow-empty", "-m", "work"]);
+}
+
+#[tokio::test]
+async fn undo_never_deletes_a_branch_that_moved() {
+    let fx = fixture("br-undo-moved");
+    let wt = fx.base.join("wt").join("task-1");
+    let g = FailAdd::new(true, commit_in_new_worktree);
+    let e = ensure_branch_worktree(&g, &fx.main, &wt, "main", "dev/m", false)
+        .await
+        .unwrap_err();
+    assert!(e.contains("cleanup failed"), "{e}");
+    assert!(has_branch(&fx.main, "dev/m"), "work on it is kept");
+    assert_ne!(
+        sh(&fx.main, &["rev-parse", "dev/m"]),
+        sh(&fx.main, &["rev-parse", "origin/main"])
+    );
+}
+
+#[tokio::test]
+async fn failed_add_of_existing_branch_keeps_the_branch() {
+    let fx = fixture("br-undo-local");
+    let extra = commit_on(&fx.main, "main", "agent work");
+    sh(&fx.main, &["branch", "dev/k", &extra]);
+    let wt = fx.base.join("wt").join("task-1");
+    let g = FailAdd::new(true, nothing);
+    assert!(
+        ensure_branch_worktree(&g, &fx.main, &wt, "main", "dev/k", true)
+            .await
+            .is_err()
+    );
+    assert!(!is_worktree_of(&git(), &fx.main, &wt).await);
+    assert!(!wt.exists());
+    assert_eq!(sh(&fx.main, &["rev-parse", "dev/k"]), extra);
+}
+
+#[tokio::test]
+async fn behind_branch_held_by_own_stale_registration_is_fast_forwarded() {
+    let fx = fixture("br-stale-behind");
+    let wt = fx.base.join("wt").join("task-1");
+    ensure_branch_worktree(&git(), &fx.main, &wt, "main", "dev/sb", false)
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(&wt).unwrap();
+    let ahead = commit_on(&seed(&fx), "main", "pushed from elsewhere");
+    push_from_seed(&fx, &ahead, "dev/sb");
+    let mine = fx.base.join("mine");
+    sh(
+        &fx.main,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "user-wt",
+            mine.to_str().unwrap(),
+            "main",
+        ],
+    );
+    std::fs::remove_dir_all(&mine).unwrap();
+    let r = ensure_branch_worktree(&git(), &fx.main, &wt, "main", "dev/sb", true)
+        .await
+        .unwrap();
+    assert_eq!(r, "origin/dev/sb");
+    assert_eq!(sh(&wt, &["rev-parse", "HEAD"]), ahead);
+    // Only our own stale record was dropped.
+    assert!(sh(&fx.main, &["worktree", "list", "--porcelain"]).contains(mine.to_str().unwrap()));
+}
