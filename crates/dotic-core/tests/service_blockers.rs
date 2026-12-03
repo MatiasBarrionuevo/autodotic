@@ -419,3 +419,37 @@ fn no_unblocked_notice_when_handoff_armed() {
     // It still cleared.
     assert!(!env.svc.get_task(&Actor::Human, a).unwrap().blocked);
 }
+
+#[test]
+fn list_tasks_with_lifecycle_reports_blockers_and_pr_state() {
+    let env = setup();
+    let blocker = task(&env, AgentPolicy::HumanOnly);
+    let t = task(&env, AgentPolicy::HumanOnly);
+    let plain = task(&env, AgentPolicy::HumanOnly);
+    env.svc
+        .add_blockers(&Actor::Human, t, vec![BlockerRef::Task(blocker), pr(2173)])
+        .unwrap();
+    env.svc
+        .update_task(
+            &Actor::Human,
+            t,
+            TaskPatch {
+                pr_url: Some(Some("https://github.com/o/r/pull/9".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let got = env
+        .svc
+        .list_tasks_with_lifecycle(&Actor::Human, TaskFilter::default())
+        .unwrap();
+    let e = got.iter().find(|e| e.task.id == t).unwrap();
+    assert!(e.blocked);
+    let labels: Vec<_> = e.blockers.iter().map(|b| b.label.clone()).collect();
+    assert_eq!(labels, vec![format!("#{blocker}"), "o/r#2173".to_string()]);
+    let pr = e.pr.as_ref().unwrap();
+    assert_eq!(pr.pr_url, "https://github.com/o/r/pull/9");
+    assert_eq!(pr.state, dotic_core::lifecycle::PrState::Unknown);
+    let p = got.iter().find(|e| e.task.id == plain).unwrap();
+    assert!(!p.blocked && p.blockers.is_empty() && p.pr.is_none());
+}

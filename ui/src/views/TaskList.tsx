@@ -151,7 +151,7 @@ function Row({ task: t, pending, selected, onSelect, onToggleDone, now, showStat
   }
   if (pending?.checkPending) notes.push(<span key="cp" className="needs-you">Check waiting for approval</span>);
   if (t.blocked) {
-    const by = (t.blockers ?? [])
+    const by = t.blockers
       .filter((b) => !b.cleared)
       .map((b) => (b.blocker.kind === "pr" ? `PR ${b.label}` : b.label));
     notes.push(<span key="bl" className="agent">{by.length > 0 ? `Blocked by ${by.join(", ")}` : "Blocked"}</span>);

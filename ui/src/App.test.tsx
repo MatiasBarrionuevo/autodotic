@@ -60,6 +60,9 @@ function task(over: Partial<TaskListItem> & { id: number; title: string }): Task
     created_at: iso(NOW),
     updated_at: iso(NOW),
     has_check: false,
+    blockers: [],
+    blocked: false,
+    pr: null,
     ...over,
   };
 }

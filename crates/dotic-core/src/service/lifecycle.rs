@@ -37,6 +37,32 @@ pub enum CompleteOutcome {
     Proposed(ProposalView),
 }
 
+/// A task in the list with its check flag and lifecycle summary.
+#[derive(Debug, Clone)]
+pub struct TaskListEntry {
+    pub task: Task,
+    pub has_check: bool,
+    pub blockers: Vec<BlockerView>,
+    pub blocked: bool,
+    pub pr: Option<PullRequest>,
+}
+
+/// The task's linked PR as last polled (`Unknown` if never polled); `None` with no link.
+fn pr_of(tx: &Transaction, task: &Task) -> Result<Option<PullRequest>> {
+    match &task.pr_url {
+        Some(url) => Ok(Some(ldb::get_pr(tx, url)?.unwrap_or(PullRequest {
+            pr_url: url.clone(),
+            state: PrState::Unknown,
+            is_draft: None,
+            merged_at: None,
+            last_checked_at: None,
+            last_error: None,
+            error_notified: false,
+        }))),
+        None => Ok(None),
+    }
+}
+
 /// A blocker with what the UI and agents need to show it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BlockerView {
@@ -625,20 +651,34 @@ impl Service {
         self.store.tx(|tx| {
             let task = load(tx, task_id)?;
             authorize(actor, Some(&task), &Action::Read, now)?;
-            match task.pr_url {
-                Some(url) => Ok(Some(ldb::get_pr(tx, &url)?.unwrap_or(PullRequest {
-                    pr_url: url,
-                    state: PrState::Unknown,
-                    is_draft: None,
-                    merged_at: None,
-                    last_checked_at: None,
-                    last_error: None,
-                    error_notified: false,
-                }))),
-                None => Ok(None),
-            }
+            pr_of(tx, &task)
         })
     }
+
+    /// The task list with each task's lifecycle summary, read in one transaction.
+    pub fn list_tasks_with_lifecycle(
+        &self,
+        actor: &Actor,
+        filter: crate::TaskFilter,
+    ) -> Result<Vec<TaskListEntry>> {
+        authorize(actor, None, &Action::Read, self.clock.now())?;
+        self.store.tx(|tx| {
+            let with = cdb::task_ids_with_checks(tx)?;
+            db::list_tasks(tx, &filter)?
+                .into_iter()
+                .map(|task| {
+                    Ok(TaskListEntry {
+                        has_check: with.contains(&task.id),
+                        blockers: views(tx, task.id)?,
+                        blocked: is_blocked(tx, task.id)?,
+                        pr: pr_of(tx, &task)?,
+                        task,
+                    })
+                })
+                .collect()
+        })
+    }
+
 
     /// Adds blockers; one already on the task is skipped. Agents may add on
     /// any task they can see.

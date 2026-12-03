@@ -222,11 +222,21 @@ pub struct TaskListItemDto {
     #[serde(flatten)]
     pub task: Task,
     pub has_check: bool,
+    pub blockers: Vec<dotic_core::service::BlockerView>,
+    /// True while any blocker is uncleared.
+    pub blocked: bool,
+    pub pr: Option<PullRequest>,
 }
 
-impl From<(Task, bool)> for TaskListItemDto {
-    fn from((task, has_check): (Task, bool)) -> Self {
-        TaskListItemDto { task, has_check }
+impl From<dotic_core::service::TaskListEntry> for TaskListItemDto {
+    fn from(e: dotic_core::service::TaskListEntry) -> Self {
+        TaskListItemDto {
+            task: e.task,
+            has_check: e.has_check,
+            blockers: e.blockers,
+            blocked: e.blocked,
+            pr: e.pr,
+        }
     }
 }
 
@@ -377,7 +387,7 @@ pub async fn list_tasks(
     let filter = filter.unwrap_or_default().into();
     let tasks = state
         .service
-        .list_tasks_with_checks(&HUMAN, filter)
+        .list_tasks_with_lifecycle(&HUMAN, filter)
         .map_err(err)?;
     Ok(tasks.into_iter().map(Into::into).collect())
 }
@@ -1164,11 +1174,20 @@ mod tests {
             review_required: false,
             updated_at: now,
         };
-        let v = serde_json::to_value(TaskListItemDto::from((t, true))).unwrap();
+        let v = serde_json::to_value(TaskListItemDto::from(dotic_core::service::TaskListEntry {
+            task: t,
+            has_check: true,
+            blockers: vec![],
+            blocked: false,
+            pr: None,
+        })).unwrap();
         assert_eq!(v["id"], json!(4));
         assert_eq!(v["title"], json!("Check disk"));
         assert_eq!(v["status"], json!("open"));
         assert_eq!(v["has_check"], json!(true));
+        assert_eq!(v["blocked"], json!(false));
+        assert_eq!(v["blockers"], json!([]));
+        assert!(v["pr"].is_null());
         assert!(v.get("task").is_none(), "task fields are flattened");
     }
 

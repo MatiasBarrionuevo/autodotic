@@ -54,10 +54,10 @@ export interface Task {
 /** `Task` flattened plus `has_check` (TaskListItemDto): the list's ⏱ marker. */
 export interface TaskListItem extends Task {
   has_check: boolean;
-  /** Lifecycle summary for the row note; absent = nothing to show. */
-  blockers?: BlockerView[];
-  blocked?: boolean;
-  pr?: PrInfo | null;
+  blockers: BlockerView[];
+  /** True while any blocker is uncleared. */
+  blocked: boolean;
+  pr: PrInfo | null;
 }
 
 export interface Comment {
