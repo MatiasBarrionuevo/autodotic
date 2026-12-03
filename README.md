@@ -147,6 +147,29 @@ Details:
 - A check stops at the task's due time. If it never matched, the due
   notification says so.
 
+## Task lifecycle
+
+- **Blockers**: a task can wait on other tasks or on a GitHub PR. A task blocker
+  clears when that task is done, a PR blocker when the PR is merged. A cancelled
+  blocker task or a PR closed unmerged does not clear; you get one notification.
+  A blocked task can't be claimed and its ready check doesn't run. Agents add
+  blockers directly (`blocked_by_add`); removing one (`blocked_by_remove`) is a
+  proposal on a human-only task and refused on an agent-ok one.
+- **Ready and done checks**: a ready check (`propose_check` with role `ready`)
+  gates the hand-off: use the "When ready" row, or a command-less
+  `on_match_handoff` check, to hand off as soon as the blockers clear. A done
+  check (role `done`) with `on_match_complete` closes the task on its first
+  match. Both need your approval like any check.
+- **Awaiting review**: an agent's `complete_task` moves an agent-ok task to
+  Awaiting review (instead of done) when "Review before done" (`review_required`)
+  is on or a PR is linked (`pr_url`). A launch that ends there counts as completed.
+- **PR merge closes the task**: the app polls linked PRs with `gh`
+  (Settings: "Check GitHub PRs every [n] minutes", minimum 5). A merged PR moves
+  an Awaiting review task to done; a PR closed unmerged moves it back to Open.
+  If `gh` fails you get one "Can't check PR" notification and nothing changes.
+- A launcher that can merge PRs gets a warning ("This launcher can merge PRs; a
+  merge closes tasks that need your review.").
+
 ## Notifications
 
 You get a notification when:
@@ -247,6 +270,25 @@ End-to-end check with a real agent (not automated):
     already be gone; Read still works.
 19. Mark an open task done: Continue disappears and the worktree is removed on the
     next tick, or stays with "Kept..." if it has unpushed commits.
+
+20. Task lifecycle: create tasks A and B in London. Block B by A (blocker
+    field), then arm "When ready" on B with launcher `read-only`. B shows
+    "Waiting on #A". Mark A done: B hands off within about a tick, and you get
+    one notification.
+21. Hand off a task to the `code` starter. The run ends with the task in
+    Awaiting review and its PR link set (the agent opened a draft PR); no
+    "ready for review" notification, since a PR is linked.
+22. Settings: set "Check GitHub PRs every" to 5 minutes. Merge that PR on GitHub.
+    Within 5 minutes the task becomes done and you get "done (PR merged)".
+23. Repeat 21 with a new task, then close the PR on GitHub without merging.
+    Within 5 minutes the task goes back to Open with a "closed without merging"
+    notification.
+24. Run `gh auth logout`, then wait for a poll with a PR still open: exactly one
+    "Can't check PR" notification, and the task is unchanged. Run `gh auth login`
+    to restore.
+25. Projects > General: enable or edit the old `git + gh` launcher (any launcher
+    whose command allows `gh pr merge`). It shows "This launcher can merge PRs;
+    a merge closes tasks that need your review."
 
 ## Layout
 
