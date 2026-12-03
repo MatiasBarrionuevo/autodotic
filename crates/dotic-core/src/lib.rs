@@ -1,3 +1,4 @@
+pub mod branch;
 pub mod checks;
 pub mod clock;
 pub mod error;
