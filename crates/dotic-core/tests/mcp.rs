@@ -1,7 +1,7 @@
 use chrono::{TimeZone, Utc};
 use dotic_core::checks::ApprovalState;
 use dotic_core::mcp::serve_mcp;
-use dotic_core::service::Service;
+use dotic_core::service::{NewTask, Service};
 use dotic_core::tokens::create_token;
 use dotic_core::*;
 use reqwest::StatusCode;
@@ -1941,4 +1941,214 @@ async fn unknown_args_still_rejected() {
             "{rendered}"
         );
     }
+}
+
+async fn start_with_owner(owner: &str) -> Env {
+    let t0 = Utc.with_ymd_and_hms(2026, 11, 28, 9, 0, 0).unwrap();
+    let clock = Arc::new(FakeClock::new(t0));
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let o = owner.to_string();
+    let svc = Service::new(store.clone(), clock)
+        .with_launch_mcp_dir(std::env::temp_dir())
+        .with_branch_owner(Arc::new(move || Some(o.clone())));
+    let (_, token) = create_token(&store, "claude-code", t0).unwrap();
+    let shutdown = CancellationToken::new();
+    let addr = serve_mcp(svc.clone(), store, 0, shutdown.clone())
+        .await
+        .unwrap();
+    Env {
+        addr,
+        token,
+        svc,
+        shutdown,
+    }
+}
+
+fn human_seed(env: &Env, title: &str, notes: &str, ticket: Option<&str>) -> i64 {
+    env.svc
+        .create_task(
+            &Actor::Human,
+            NewTask {
+                title: title.into(),
+                notes: notes.into(),
+                due_at: None,
+                remind_at: None,
+                project: Some("safari".into()),
+                tags: vec![],
+                source: None,
+                agent_policy: Some(AgentPolicy::AgentOk),
+                review_required: None,
+                ticket: ticket.map(String::from),
+                branch: None,
+                out_of_scope: String::new(),
+            },
+        )
+        .unwrap()
+        .id
+}
+
+const SAFARI_TITLE: &str = "Fix Safari login redirect loop";
+const SAFARI_NOTES: &str = "LoginForm redirects back to /login after auth on Safari";
+
+#[tokio::test]
+async fn create_task_refusal_text() {
+    let env = start().await;
+    let id = human_seed(&env, SAFARI_TITLE, SAFARI_NOTES, Some("ABC-1"));
+    let mut c = connected(&env).await;
+    let (err, text) = c
+        .call(
+            "create_task",
+            json!({"title": SAFARI_TITLE, "notes": SAFARI_NOTES, "project": "safari"}),
+        )
+        .await;
+    assert!(!err, "{text}");
+    assert!(text.starts_with("NOT created:"), "{text}");
+    assert!(
+        text.contains(&format!("#{id} {SAFARI_TITLE} (open, safari, ABC-1)")),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("If your task is different work, call create_task again with the same arguments plus checked_duplicates: [ids]. If it is the same work, add a comment on that task instead (or propose edits to it)."),
+        "{text}"
+    );
+    let (_, list) = c.call("list_tasks", json!({})).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&list)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn create_task_with_checked_duplicates_creates() {
+    let env = start().await;
+    let id = human_seed(&env, SAFARI_TITLE, SAFARI_NOTES, None);
+    let mut c = connected(&env).await;
+    let (err, text) = c
+        .call(
+            "create_task",
+            json!({"title": SAFARI_TITLE, "notes": SAFARI_NOTES, "project": "safari",
+                "checked_duplicates": [id], "ticket": "abc-9", "out_of_scope": "billing"}),
+        )
+        .await;
+    assert!(!err, "{text}");
+    let t: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(t["ticket"], "ABC-9");
+    assert_eq!(t["out_of_scope"], "billing");
+}
+
+#[tokio::test]
+async fn invalid_branch_error_names_owner() {
+    let env = start_with_owner("mbarrionuevo").await;
+    let mut c = connected(&env).await;
+    let (err, text) = c
+        .call(
+            "create_task",
+            json!({"title": "t", "branch": "Bad Branch!"}),
+        )
+        .await;
+    assert!(err, "{text}");
+    assert!(text.contains("mbarrionuevo/"), "{text}");
+}
+
+#[tokio::test]
+async fn get_task_returns_fields() {
+    let env = start_with_owner("mbarrionuevo").await;
+    let mut c = connected(&env).await;
+    let (err, text) = c
+        .call(
+            "create_task",
+            json!({"title": "Add retries", "ticket": "ABC-7", "out_of_scope": "no schema changes"}),
+        )
+        .await;
+    assert!(!err, "{text}");
+    let id = serde_json::from_str::<Value>(&text).unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let (err, text) = c.call("get_task", json!({"task_id": id})).await;
+    assert!(!err, "{text}");
+    let t: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(t["task"]["ticket"], "ABC-7");
+    assert_eq!(t["task"]["branch"], "mbarrionuevo/ABC-7_add-retries");
+    assert_eq!(t["task"]["out_of_scope"], "no schema changes");
+}
+
+#[tokio::test]
+async fn update_clears_ticket_and_branch() {
+    let env = start_with_owner("mbarrionuevo").await;
+    let mut c = connected(&env).await;
+    let (_, text) = c
+        .call(
+            "create_task",
+            json!({"title": "Add retries", "ticket": "ABC-7"}),
+        )
+        .await;
+    let id = serde_json::from_str::<Value>(&text).unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    // Human-only: the edit is a proposal, nothing applied.
+    let (err, text) = c
+        .call("update_task", json!({"task_id": id, "ticket": ""}))
+        .await;
+    assert!(!err, "{text}");
+    assert!(text.contains("Pending human approval"), "{text}");
+}
+
+#[tokio::test]
+async fn list_tasks_ticket_filter() {
+    let env = start().await;
+    human_seed(&env, "one", "", Some("ABC-1"));
+    let two = human_seed(&env, "two", "", Some("ABC-2"));
+    let mut c = connected(&env).await;
+    let (err, text) = c.call("list_tasks", json!({"ticket": "abc-2"})).await;
+    assert!(!err, "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    let ids: Vec<i64> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids, vec![two]);
+}
+
+#[tokio::test]
+async fn unknown_new_args_rejected() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let msg = c
+        .rpc_msg(
+            "tools/call",
+            json!({"name": "create_task", "arguments": {"title": "t", "tickets": "x"}}),
+        )
+        .await;
+    let blob = msg.to_string();
+    assert!(blob.contains("unknown field"), "{blob}");
+}
+
+#[tokio::test]
+async fn descriptions_mention_branch_generation() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let r = c.rpc("tools/list", json!({})).await;
+    let desc = |name: &str| {
+        r["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap()["description"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let d = desc("create_task");
+    assert!(
+        d.contains("when `branch` is omitted one is generated as {owner}/{TICKET}_{slug}"),
+        "{d}"
+    );
+    assert!(desc("update_task").contains("{owner}/{TICKET}_{slug}"));
 }

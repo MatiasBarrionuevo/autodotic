@@ -9,8 +9,8 @@ use crate::lifecycle::{BlockerKind, PrState, PullRequest};
 use crate::proposals::{Proposal, ProposalField, ProposalState};
 use crate::prs::{parse_blocker_ref, BlockerRef};
 use crate::service::{
-    BlockerView, CompleteOutcome, EditOutcome, LauncherScope, NewTask, ProposalView, Service,
-    TaskDetail, TaskPatch,
+    BlockerView, CompleteOutcome, CreateOutcome, DuplicateCandidate, EditOutcome, LauncherScope,
+    NewTask, ProposalView, Service, TaskDetail, TaskPatch,
 };
 use crate::{
     ActivityEntry, Actor, AgentPolicy, Comment, Error, HandoffState, SourceContext, Status, Task,
@@ -66,6 +66,9 @@ pub struct ListTasksArgs {
     /// `true`: only tasks with an uncleared blocker; `false`: only tasks without one.
     #[serde(default)]
     pub blocked: Option<bool>,
+    /// Only tasks with this ticket (e.g. `ABC-123`; case-insensitive).
+    #[serde(default)]
+    pub ticket: Option<String>,
 }
 
 /// For tools without arguments; any argument is an error.
@@ -138,6 +141,20 @@ pub struct CreateTaskArgs {
     /// only turn this on.
     #[serde(default)]
     pub review_required: Option<bool>,
+    /// Issue-tracker key such as `ABC-123` (trimmed, upper-cased).
+    #[serde(default)]
+    pub ticket: Option<String>,
+    /// Git branch for the work, `{owner}/{TICKET}_{slug}`. Leave it out and
+    /// one is generated from the ticket and title.
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// What the agent working on this task must not touch.
+    #[serde(default)]
+    pub out_of_scope: String,
+    /// Ids of tasks a previous refusal listed that you checked and decided are
+    /// different work.
+    #[serde(default)]
+    pub checked_duplicates: Option<Vec<i64>>,
 }
 
 /// Omitted fields are left unchanged; `null` clears a clearable field.
@@ -183,6 +200,14 @@ pub struct UpdateTaskArgs {
     /// Agents can only turn this on.
     #[serde(default)]
     pub review_required: Option<bool>,
+    /// Issue-tracker key; `""` clears it.
+    #[serde(default)]
+    pub ticket: Option<String>,
+    /// Git branch; `""` clears it (a new one is generated).
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub out_of_scope: Option<String>,
 }
 
 /// The statuses an agent can set through `update_task`.
@@ -545,6 +570,28 @@ fn complete_texts(outcome: CompleteOutcome) -> crate::Result<Vec<String>> {
     }
 }
 
+/// Guidance that ends a duplicate refusal.
+pub const DUPLICATE_GUIDANCE: &str = "If your task is different work, call create_task again with the same arguments plus checked_duplicates: [ids]. If it is the same work, add a comment on that task instead (or propose edits to it).";
+
+/// The `create_task` refusal: a normal result, not a tool error.
+fn refusal_text(candidates: &[DuplicateCandidate]) -> String {
+    let mut out = String::from("NOT created: these existing tasks may be the same work:\n");
+    for c in candidates {
+        let status = serde_json::to_value(c.status)
+            .ok()
+            .and_then(|v| v.as_str().map(String::from))
+            .unwrap_or_default();
+        let project = c.project.as_deref().unwrap_or("no project");
+        out.push_str(&format!("#{} {} ({status}, {project}", c.id, c.title));
+        if let Some(t) = &c.ticket {
+            out.push_str(&format!(", {t}"));
+        }
+        out.push_str(")\n");
+    }
+    out.push_str(DUPLICATE_GUIDANCE);
+    out
+}
+
 fn tool_error(text: impl Into<String>) -> ToolResult {
     Ok(CallToolResult::error(vec![ContentBlock::text(text)]))
 }
@@ -618,8 +665,15 @@ impl DoticTools {
             due_before: a.due_before,
         };
         let blocked = a.blocked;
+        let ticket = a
+            .ticket
+            .map(|t| t.trim().to_uppercase())
+            .filter(|t| !t.is_empty());
         run(&parts, move |actor| {
             let mut tasks = svc.list_tasks(actor, filter)?;
+            if let Some(want) = &ticket {
+                tasks.retain(|t| t.ticket.as_deref() == Some(want.as_str()));
+            }
             if let Some(want) = blocked {
                 let mut kept = Vec::with_capacity(tasks.len());
                 for t in tasks {
@@ -653,7 +707,7 @@ impl DoticTools {
     }
 
     #[tool(
-        description = "Create a task, e.g. a follow-up you could not finish; tasks you create are always human-only until a human marks them agent-ok. If finishing it can be verified by a command (CI green, PR merged, deploy reachable, file exists), pass `check` too (same shape as propose_check's; `role` picks its ready or done slot): it lands pending human approval and the human is notified when it holds. `blocked_by_add` lists tasks (\"#30\") or PRs (\"owner/repo#12\") it waits for; `pr_url` links a PR; `review_required` asks for the human's review before it counts as done. To hand the task to an agent once the check holds, also pass handoff_launcher (a name from list_launchers); a hand-off check lands pending too and nothing launches until a human approves it."
+        description = "Create a task, e.g. a follow-up you could not finish; it is refused (\"NOT created:\", not an error) when it looks like an existing task: check the listed tasks, then retry with `checked_duplicates` set to their ids if it is different work. `ticket` (e.g. ABC-123), `branch` and `out_of_scope` are optional; when `branch` is omitted one is generated as {owner}/{TICKET}_{slug} (no ticket: {owner}/{slug}); tasks you create are always human-only until a human marks them agent-ok. If finishing it can be verified by a command (CI green, PR merged, deploy reachable, file exists), pass `check` too (same shape as propose_check's; `role` picks its ready or done slot): it lands pending human approval and the human is notified when it holds. `blocked_by_add` lists tasks (\"#30\") or PRs (\"owner/repo#12\") it waits for; `pr_url` links a PR; `review_required` asks for the human's review before it counts as done. To hand the task to an agent once the check holds, also pass handoff_launcher (a name from list_launchers); a hand-off check lands pending too and nothing launches until a human approves it."
     )]
     async fn create_task(
         &self,
@@ -671,10 +725,11 @@ impl DoticTools {
             source: a.source,
             agent_policy: None,
             review_required: a.review_required,
-            ticket: None,
-            branch: None,
-            out_of_scope: String::new(),
+            ticket: a.ticket,
+            branch: a.branch,
+            out_of_scope: a.out_of_scope,
         };
+        let checked = a.checked_duplicates.unwrap_or_default();
         let check = a.check;
         let role = a.role;
         let pr_url = a.pr_url;
@@ -702,7 +757,12 @@ impl DoticTools {
                 }
                 (None, None) => None,
             };
-            let (task, check) = svc.create_task_full(actor, input, check, blocked_by, pr_url)?;
+            let (task, check) = match svc.create_task_checked(
+                actor, input, check, blocked_by, pr_url, &checked,
+            )? {
+                CreateOutcome::Created(t, c) => (t, c),
+                CreateOutcome::PossibleDuplicates(c) => return Ok(vec![refusal_text(&c)]),
+            };
             let second = match check {
                 Some(c) => to_json(&AgentCheckView::new(c, &launcher_names(&svc, actor)?))?,
                 None => CHECK_HINT.to_string(),
@@ -713,7 +773,7 @@ impl DoticTools {
     }
 
     #[tool(
-        description = "Edit a task. On a human-only task this creates or updates a proposal the human must approve; nothing changes until then. On an agent-ok task you need an active claim. agent_policy can only be tightened to human_only; status accepts \"open\" (propose reopening a done human-only task) and \"awaiting_review\" (hand finished work to the human). pr_url links a PR (\"owner/repo#12\" or its URL; a bare number uses the project's repo), null unlinks; replacing or clearing a linked PR, or turning review_required off, needs the human (proposed on a human-only task). blocked_by_add / blocked_by_remove take tasks (\"#30\") or PRs (\"owner/repo#12\"); adding applies directly, removing is proposed on a human-only task. Fields are applied first, then removals, then additions; if a step fails the earlier ones stay applied."
+        description = "Edit a task, including ticket, branch (\"\" clears it; a cleared or generated branch follows {owner}/{TICKET}_{slug}) and out_of_scope. On a human-only task this creates or updates a proposal the human must approve; nothing changes until then. On an agent-ok task you need an active claim. agent_policy can only be tightened to human_only; status accepts \"open\" (propose reopening a done human-only task) and \"awaiting_review\" (hand finished work to the human). pr_url links a PR (\"owner/repo#12\" or its URL; a bare number uses the project's repo), null unlinks; replacing or clearing a linked PR, or turning review_required off, needs the human (proposed on a human-only task). blocked_by_add / blocked_by_remove take tasks (\"#30\") or PRs (\"owner/repo#12\"); adding applies directly, removing is proposed on a human-only task. Fields are applied first, then removals, then additions; if a step fails the earlier ones stay applied."
     )]
     async fn update_task(
         &self,
@@ -731,7 +791,10 @@ impl DoticTools {
             || a.source.is_some()
             || a.status.is_some()
             || a.pr_url.is_some()
-            || a.review_required.is_some();
+            || a.review_required.is_some()
+            || a.ticket.is_some()
+            || a.branch.is_some()
+            || a.out_of_scope.is_some();
         let add = parse_refs(a.blocked_by_add);
         let remove = parse_refs(a.blocked_by_remove);
         let patch = TaskPatch {
@@ -749,9 +812,9 @@ impl DoticTools {
             }),
             pr_url: a.pr_url,
             review_required: a.review_required,
-            ticket: None,
-            branch: None,
-            out_of_scope: None,
+            ticket: a.ticket.map(|t| Some(t).filter(|t| !t.trim().is_empty())),
+            branch: a.branch.map(|b| Some(b).filter(|b| !b.trim().is_empty())),
+            out_of_scope: a.out_of_scope,
         };
         run_texts(&parts, move |actor| {
             let (add, remove) = (add?, remove?);
