@@ -6,10 +6,10 @@
 use super::proposals::{propose, ProposalView};
 use super::{load, EditOutcome, Service, TaskPatch};
 use crate::checks::{ApprovalState, CheckRole, NotifyMode};
-use crate::lifecycle::{Blocker, BlockerKind, PrState};
+use crate::lifecycle::{Blocker, BlockerKind, PrState, PullRequest};
 use crate::perms::{authorize, Action};
 use crate::proposals::{blockers_removed, requested_changes_blockers};
-use crate::prs::{canonical_pr, parse_blocker_ref, short_pr, BlockerRef};
+use crate::prs::{canonical_pr, parse_blocker_ref, short_pr, BlockerRef, GhPr};
 use crate::store::checks as cdb;
 use crate::store::lifecycle as ldb;
 use crate::store::proposals as pdb;
@@ -431,6 +431,80 @@ pub(crate) fn settle_review(tx: &Transaction, task: &mut Task, now: DateTime<Utc
     ldb::push_notice(tx, id, &notice, now)
 }
 
+/// The UI's status label, lower-cased, for notices.
+fn status_label(s: Status) -> &'static str {
+    match s {
+        Status::Open => "open",
+        Status::InProgress => "in progress",
+        Status::AwaitingReview => "awaiting review",
+        Status::Done => "done",
+        Status::Cancelled => "cancelled",
+    }
+}
+
+/// The PR's new state is stored: moves the tasks linking it and re-evaluates
+/// the tasks it blocks. Runs only when the state changed.
+fn on_pr_state_change(
+    tx: &Transaction,
+    url: &str,
+    state: PrState,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let s = short_pr(url);
+    for id in ldb::tasks_linking_pr(tx, url)? {
+        let mut t = load(tx, id)?;
+        match (t.status, state) {
+            (Status::Done | Status::Cancelled, _) => {}
+            (Status::AwaitingReview, _) => settle_review(tx, &mut t, now)?,
+            (status, PrState::Merged) => {
+                let body = format!(
+                    "#{id}'s PR merged but the task is still {}",
+                    status_label(status)
+                );
+                ldb::push_notice(tx, id, &body, now)?;
+            }
+            (_, PrState::Closed) => {
+                let body = format!("#{id}'s PR was closed without merging");
+                ldb::push_notice(tx, id, &body, now)?;
+            }
+            _ => {}
+        }
+    }
+    for dep_id in ldb::tasks_blocked_by_pr(tx, url)? {
+        match state {
+            PrState::Merged => {
+                log(tx, &Actor::System, dep_id, "blocker_cleared", url, now)?;
+                let dep = load(tx, dep_id)?;
+                if !terminal(dep.status) && !is_blocked(tx, dep_id)? && !handoff_armed(tx, &dep)? {
+                    ldb::push_notice(tx, dep_id, &format!("#{dep_id} is unblocked"), now)?;
+                }
+            }
+            PrState::Closed => {
+                if !terminal(load(tx, dep_id)?.status) {
+                    let body = format!("#{dep_id}'s blocker PR {s} was closed without merging");
+                    ldb::push_notice(tx, dep_id, &body, now)?;
+                }
+            }
+            PrState::Unknown | PrState::Open => {}
+        }
+    }
+    Ok(())
+}
+
+/// The first non-terminal task referencing the PR (linking it, then
+/// blocked by it), for the one "can't check" notice.
+fn first_referencing_task(tx: &Transaction, url: &str) -> Result<Option<i64>> {
+    let ids = ldb::tasks_linking_pr(tx, url)?
+        .into_iter()
+        .chain(ldb::tasks_blocked_by_pr(tx, url)?);
+    for id in ids {
+        if !terminal(load(tx, id)?.status) {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
+}
+
 /// `#12` or `12`: a PR number that needs the repo's origin.
 fn is_bare_number(s: &str) -> bool {
     let n = s.strip_prefix('#').unwrap_or(s);
@@ -537,6 +611,86 @@ impl Service {
                 }
             }
             propose(tx, name, &task, requested_changes_blockers(all), now)
+        })
+    }
+
+    /// Canonical URLs of PRs to poll now, oldest check first: referenced by
+    /// a non-terminal task, not merged or closed (a closed one only after
+    /// Check now), and never checked or checked at least `interval` ago.
+    pub fn prs_due(&self, interval: std::time::Duration) -> Result<Vec<String>> {
+        let now = self.clock.now();
+        let interval = chrono::Duration::from_std(interval)
+            .map_err(|e| Error::Invalid(format!("bad PR poll interval: {e}")))?;
+        let mut due: Vec<PullRequest> = self
+            .store
+            .tx(ldb::referenced_prs)?
+            .into_iter()
+            .filter(|p| match (p.state, p.last_checked_at) {
+                (PrState::Merged, _) => false,
+                (_, None) => true,
+                (PrState::Closed, Some(_)) => false,
+                (_, Some(at)) => now - at >= interval,
+            })
+            .collect();
+        due.sort_by_key(|p| p.last_checked_at);
+        Ok(due.into_iter().map(|p| p.pr_url).collect())
+    }
+
+    /// Stores a poll's result. A success records the state and ends any
+    /// error streak; a new state moves the tasks linking the PR and
+    /// re-evaluates those it blocks. An error is kept on the PR and
+    /// announced once per streak; it never changes a task.
+    pub fn apply_pr_result(
+        &self,
+        url: &str,
+        result: std::result::Result<GhPr, String>,
+    ) -> Result<()> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            ldb::ensure_pr(tx, url)?;
+            let mut pr = ldb::get_pr(tx, url)?.ok_or(Error::NotFound)?;
+            let before = pr.state;
+            pr.last_checked_at = Some(now);
+            match result {
+                Ok(g) => {
+                    pr.state = g.state;
+                    pr.is_draft = Some(g.is_draft);
+                    pr.merged_at = g.merged_at;
+                    pr.last_error = None;
+                    pr.error_notified = false;
+                    ldb::upsert_pr(tx, &pr)?;
+                    if pr.state != before {
+                        on_pr_state_change(tx, url, pr.state, now)?;
+                    }
+                }
+                Err(e) => {
+                    if !pr.error_notified {
+                        if let Some(id) = first_referencing_task(tx, url)? {
+                            let line = e.lines().next().unwrap_or_default();
+                            let body = format!("Can't check PR {}: {line}", short_pr(url));
+                            ldb::push_notice(tx, id, &body, now)?;
+                            pr.error_notified = true;
+                        }
+                    }
+                    pr.last_error = Some(e);
+                    ldb::upsert_pr(tx, &pr)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// The human's Check now: the PR is polled on the next tick, outside
+    /// the interval. A closed PR gets this one check (it may be reopened).
+    pub fn check_pr_now(&self, actor: &Actor, url: &str) -> Result<()> {
+        if *actor != Actor::Human {
+            return Err(Error::Forbidden("only the human can check a PR now".into()));
+        }
+        let url = canonical_pr(url, None)?;
+        self.store.tx(|tx| {
+            let mut pr = ldb::get_pr(tx, &url)?.ok_or(Error::NotFound)?;
+            pr.last_checked_at = None;
+            ldb::upsert_pr(tx, &pr)
         })
     }
 

@@ -154,6 +154,29 @@ pub fn ensure_pr(tx: &Transaction, pr_url: &str) -> Result<()> {
     Ok(())
 }
 
+/// PRs that a non-terminal task links (`pr_url`) or lists as a blocker.
+pub fn referenced_prs(tx: &Transaction) -> Result<Vec<PullRequest>> {
+    let mut stmt = tx.prepare(
+        "SELECT pr_url, state, is_draft, merged_at, last_checked_at, last_error, error_notified \
+         FROM pull_requests WHERE pr_url IN ( \
+           SELECT pr_url FROM tasks WHERE pr_url IS NOT NULL \
+             AND status NOT IN ('done', 'cancelled') \
+           UNION \
+           SELECT b.pr_url FROM task_blockers b JOIN tasks t ON t.id = b.task_id \
+             WHERE b.pr_url IS NOT NULL AND t.status NOT IN ('done', 'cancelled')) \
+         ORDER BY pr_url",
+    )?;
+    let rows = stmt.query_map([], |r| Ok(row_to_pr(r)))?;
+    rows.map(|r| r?).collect()
+}
+
+/// Ids of tasks whose `pr_url` is the (canonical) URL.
+pub fn tasks_linking_pr(tx: &Transaction, pr_url: &str) -> Result<Vec<i64>> {
+    let mut stmt = tx.prepare("SELECT id FROM tasks WHERE pr_url = ?1 ORDER BY id")?;
+    let rows = stmt.query_map([pr_url], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 pub fn push_notice(tx: &Transaction, task_id: i64, body: &str, now: DateTime<Utc>) -> Result<()> {
     tx.execute(
         "INSERT INTO lifecycle_notices (task_id, body, created_at) VALUES (?1,?2,?3)",

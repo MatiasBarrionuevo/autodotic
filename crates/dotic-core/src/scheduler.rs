@@ -1,7 +1,8 @@
 //! The 15 s tick: expires stale claims, fires one-shot reminders, starts
-//! due, human-approved checks with edge-triggered notifications and launches
-//! due hand-offs. Each check and launch runs in its own task, so a slow
-//! command never delays reminders, claim expiry or other checks.
+//! due, human-approved checks with edge-triggered notifications, launches
+//! due hand-offs and polls one due GitHub PR. Each check, launch and poll
+//! runs in its own task, so a slow command never delays reminders, claim
+//! expiry or other checks.
 
 use crate::checks::runner::{run_command, run_command_tracked, ProcessGroups};
 use crate::checks::{evaluate, Check, NotifyMode, RunOutput};
@@ -9,6 +10,7 @@ use crate::launch_mcp::{remove_config, write_config};
 use crate::launchers::LaunchTrigger;
 use crate::notify::{Notification, Notifier};
 use crate::projects::TaskWorkspace;
+use crate::prs::Gh;
 use crate::service::{
     failure_reason, refusal_reason, CheckHandoff, HandoffTicket, LaunchMcp, LaunchOutcome, Service,
     WorkspacePlan,
@@ -18,6 +20,7 @@ use crate::{Actor, Error, Result};
 use async_trait::async_trait;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -211,6 +214,8 @@ pub struct Tick {
     pub launches: Vec<(i64, JoinHandle<LaunchOutcome>)>,
     /// Workspace cleanups, by workspace id.
     pub cleanups: Vec<(i64, JoinHandle<()>)>,
+    /// The PR poll this tick started, by URL.
+    pub pr_poll: Option<(String, JoinHandle<()>)>,
 }
 
 impl Tick {
@@ -239,6 +244,11 @@ impl Tick {
                 eprintln!("scheduler: cleanup of workspace {id} failed: {e}");
             }
         }
+        if let Some((url, handle)) = self.pr_poll {
+            if let Err(e) = handle.await {
+                eprintln!("scheduler: polling {url} failed: {e}");
+            }
+        }
         report
     }
 }
@@ -263,6 +273,23 @@ pub struct Scheduler {
     mcp_port: Option<Arc<dyn Fn() -> u16 + Send + Sync>>,
     /// Workspaces a cleanup is working on.
     cleaning: Mutex<HashSet<i64>>,
+    /// `gh` and the PR poll interval in minutes (read at each tick); `None`
+    /// until `with_gh`, and then no PR is polled.
+    gh: Option<(Arc<dyn Gh>, PollMinutes)>,
+    /// Set while a PR poll runs, so `gh` processes never overlap.
+    polling: AtomicBool,
+}
+
+/// Reads the PR poll interval, in minutes.
+pub type PollMinutes = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// Clears the "polling" flag even if the poll future is dropped.
+struct PollingGuard<'a>(&'a AtomicBool);
+
+impl Drop for PollingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 /// Releases a check's "running" slot even if the run future is dropped.
@@ -313,7 +340,16 @@ impl Scheduler {
             workspaces: None,
             mcp_port: None,
             cleaning: Mutex::new(HashSet::new()),
+            gh: None,
+            polling: AtomicBool::new(false),
         }
+    }
+
+    /// Polls linked and blocking GitHub PRs with `gh`, each at most every
+    /// `interval_minutes()` minutes (read at each tick).
+    pub fn with_gh(mut self, gh: Arc<dyn Gh>, interval_minutes: PollMinutes) -> Self {
+        self.gh = Some((gh, interval_minutes));
+        self
     }
 
     /// The auto-dotic MCP's current port, read at each launch (Settings can
@@ -823,6 +859,36 @@ impl Scheduler {
         launches
     }
 
+    /// Starts polling the most overdue PR in its own task, unless a poll is
+    /// still running (one `gh` at a time) or no `gh` is configured.
+    fn poll_pr(self: &Arc<Self>) -> Option<(String, JoinHandle<()>)> {
+        let (gh, minutes) = self.gh.as_ref()?;
+        if self.cancel.is_cancelled() || self.polling.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        let interval = Duration::from_secs(minutes().saturating_mul(60));
+        let url = match self.service.prs_due(interval) {
+            Ok(due) => due.into_iter().next(),
+            Err(e) => {
+                eprintln!("scheduler: due PRs failed: {e}");
+                None
+            }
+        };
+        let Some(url) = url else {
+            self.polling.store(false, Ordering::SeqCst);
+            return None;
+        };
+        let (this, gh, u) = (Arc::clone(self), Arc::clone(gh), url.clone());
+        let poll = async move {
+            let _guard = PollingGuard(&this.polling);
+            let result = gh.pr_view(&u).await;
+            if let Err(e) = this.service.apply_pr_result(&u, result) {
+                eprintln!("scheduler: recording PR {u} failed: {e}");
+            }
+        };
+        Some((url, tokio::spawn(poll)))
+    }
+
     /// Ids of runnable checks that are due. Selection only: `run_check`
     /// re-validates before executing.
     pub fn due_checks(&self) -> Result<Vec<i64>> {
@@ -915,6 +981,7 @@ impl Scheduler {
         let mut launches = self.fire_time_handoffs(&mut report);
         launches.extend(self.fire_ready_handoffs(&mut report));
         let cleanups = self.cleanup_workspaces();
+        let pr_poll = self.poll_pr();
         let checks = self
             .service
             .due_checks()?
@@ -936,6 +1003,7 @@ impl Scheduler {
             checks,
             launches,
             cleanups,
+            pr_poll,
         })
     }
 

@@ -223,6 +223,58 @@ fn entering_review_with_closed_pr_reopens_and_notices() {
 }
 
 #[test]
+fn pr_edit_while_in_review_settles() {
+    let env = setup();
+    let to_review = |id: i64| {
+        env.svc
+            .update_task(
+                &Actor::Human,
+                id,
+                TaskPatch {
+                    status: Some(Status::AwaitingReview),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    };
+    let merged = "https://github.com/o/r/pull/8";
+    let closed = "https://github.com/o/r/pull/9";
+    set_pr_state(&env, merged, PrState::Merged);
+    set_pr_state(&env, closed, PrState::Closed);
+    // Linking an already-merged PR to a task in review completes it.
+    let a = task(&env, AgentPolicy::AgentOk);
+    to_review(a);
+    notices(&env);
+    let t = env
+        .svc
+        .update_task(&Actor::Human, a, patch_pr(Some(merged)))
+        .unwrap();
+    assert_eq!(t.status, Status::Done);
+    assert_eq!(get(&env, a).status, Status::Done);
+    assert_eq!(actions(&env, a).last().unwrap(), "pr_merged");
+    assert_eq!(notices(&env), vec![format!("#{a} done (PR merged)")]);
+    // Changing the link to an already-closed PR reopens it.
+    let b = task(&env, AgentPolicy::AgentOk);
+    env.svc
+        .update_task(&Actor::Human, b, patch_pr(Some(PR)))
+        .unwrap();
+    to_review(b);
+    assert_eq!(get(&env, b).status, Status::AwaitingReview);
+    let t = env
+        .svc
+        .update_task(&Actor::Human, b, patch_pr(Some(closed)))
+        .unwrap();
+    assert_eq!(t.status, Status::Open);
+    assert_eq!(actions(&env, b).last().unwrap(), "pr_closed");
+    assert_eq!(
+        notices(&env),
+        vec![format!(
+            "#{b}'s PR was closed without merging; back to Open"
+        )]
+    );
+}
+
+#[test]
 fn review_without_pr_notices_once() {
     let env = setup();
     let id = claimed(&env);

@@ -1079,6 +1079,10 @@ fn update_in_tx(
     lifecycle::on_status_change(tx, &before, &t, now)?;
     if t.status == Status::AwaitingReview && before.status != Status::AwaitingReview {
         lifecycle::enter_review(tx, actor, &before, &mut t, now)?;
+    } else if t.status == Status::AwaitingReview && t.pr_url != before.pr_url {
+        // A PR linked while in review may already be known merged or closed;
+        // the poller never re-checks those, so settle from the cache now.
+        lifecycle::settle_review(tx, &mut t, now)?;
     }
     // Proposals only live on human-only tasks that aren't cancelled.
     if t.status == Status::Cancelled && before.status != Status::Cancelled {
