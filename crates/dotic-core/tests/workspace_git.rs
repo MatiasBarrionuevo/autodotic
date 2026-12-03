@@ -695,6 +695,9 @@ struct FailAdd {
     run_add: bool,
     after: fn(&Path, &[&str]),
     armed: std::sync::atomic::AtomicBool,
+    /// After the add, `worktree list` fails.
+    break_list: bool,
+    list_broken: std::sync::atomic::AtomicBool,
 }
 
 impl FailAdd {
@@ -704,6 +707,8 @@ impl FailAdd {
             run_add,
             after,
             armed: true.into(),
+            break_list: false,
+            list_broken: false.into(),
         }
     }
 }
@@ -723,11 +728,26 @@ impl Git for FailAdd {
                 self.inner.git(args, cwd, timeout).await;
             }
             (self.after)(cwd.unwrap(), args);
+            if self.break_list {
+                self.list_broken
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
             return dotic_core::checks::RunOutput {
                 exit_code: None,
                 stdout: String::new(),
                 stderr: String::new(),
                 timed_out: true,
+                truncated: false,
+            };
+        }
+        if args.starts_with(&["worktree", "list"])
+            && self.list_broken.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return dotic_core::checks::RunOutput {
+                exit_code: Some(128),
+                stdout: String::new(),
+                stderr: "fatal: simulated list failure".into(),
+                timed_out: false,
                 truncated: false,
             };
         }
@@ -896,4 +916,115 @@ async fn behind_branch_held_by_own_stale_registration_is_fast_forwarded() {
     assert_eq!(sh(&wt, &["rev-parse", "HEAD"]), ahead);
     // Only our own stale record was dropped.
     assert!(sh(&fx.main, &["worktree", "list", "--porcelain"]).contains(mine.to_str().unwrap()));
+}
+
+// ---- Killed adds: worktrees left locked "initializing" (fix round 2) ----
+
+fn new_worktree_path<'a>(args: &[&'a str]) -> &'a Path {
+    Path::new(args[args.iter().position(|a| *a == "--").unwrap() + 1])
+}
+
+/// What git leaves when its `worktree add` is killed mid-checkout: the
+/// worktree registered, locked "initializing", files partly checked out.
+fn half_made(repo: &Path, wt: &Path) {
+    sh(
+        repo,
+        &[
+            "worktree",
+            "lock",
+            "--reason",
+            "initializing",
+            wt.to_str().unwrap(),
+        ],
+    );
+    let _ = std::fs::remove_file(wt.join("a.txt"));
+}
+
+fn lock_like_a_killed_add(repo: &Path, args: &[&str]) {
+    half_made(repo, new_worktree_path(args));
+}
+
+#[tokio::test]
+async fn killed_add_left_locked_is_fully_undone() {
+    let fx = fixture("br-killed");
+    let before = snapshot(&fx.main);
+    let wt = fx.base.join("wt").join("task-1");
+    let g = FailAdd::new(true, lock_like_a_killed_add);
+    let e = ensure_branch_worktree(&g, &fx.main, &wt, "main", "dev/k", false)
+        .await
+        .unwrap_err();
+    assert_eq!(e, "git timed out", "the undo itself succeeded");
+    assert!(!is_worktree_of(&git(), &fx.main, &wt).await);
+    assert!(!wt.exists());
+    assert!(!has_branch(&fx.main, "dev/k"));
+    assert_eq!(before, snapshot(&fx.main));
+    ensure_branch_worktree(&git(), &fx.main, &wt, "main", "dev/k", false)
+        .await
+        .unwrap();
+    assert!(wt.join("a.txt").exists());
+}
+
+#[tokio::test]
+async fn half_made_worktree_left_by_a_crash_is_rebuilt_not_reused() {
+    let fx = fixture("br-halfmade");
+    // The user's own worktree, locked the same way: must stay untouched.
+    let mine = fx.base.join("mine");
+    sh(
+        &fx.main,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "user-wt",
+            mine.to_str().unwrap(),
+            "main",
+        ],
+    );
+    half_made(&fx.main, &mine);
+    // The app quit while adding our worktree: no undo ran.
+    let wt = fx.base.join("wt").join("task-1");
+    sh(
+        &fx.main,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "dev/h",
+            wt.to_str().unwrap(),
+            "main",
+        ],
+    );
+    half_made(&fx.main, &wt);
+    assert!(!is_usable_worktree_of(&git(), &fx.main, &wt).await);
+    let r = ensure_branch_worktree(&git(), &fx.main, &wt, "main", "dev/h", false)
+        .await
+        .unwrap();
+    assert_eq!(r, "dev/h");
+    assert!(wt.join("a.txt").exists(), "checked out in full");
+    assert_eq!(sh(&wt, &["symbolic-ref", "HEAD"]), "refs/heads/dev/h");
+    assert!(is_usable_worktree_of(&git(), &fx.main, &wt).await);
+    let list = sh(&fx.main, &["worktree", "list", "--porcelain"]);
+    assert!(list.contains(mine.to_str().unwrap()), "{list}");
+    assert_eq!(list.matches("locked initializing").count(), 1, "{list}");
+    assert!(mine.exists() && !mine.join("a.txt").exists());
+}
+
+#[tokio::test]
+async fn undo_stops_when_git_cannot_list_worktrees() {
+    let fx = fixture("br-undo-nolist");
+    let wt = fx.base.join("wt").join("task-1");
+    let mut g = FailAdd::new(true, nothing);
+    g.break_list = true;
+    let e = ensure_branch_worktree(&g, &fx.main, &wt, "main", "dev/l", false)
+        .await
+        .unwrap_err();
+    assert!(
+        e.contains("cleanup failed: fatal: simulated list failure"),
+        "{e}"
+    );
+    // Nothing deleted behind git's back: the record, folder and branch stay
+    // together for the next launch to deal with.
+    assert!(is_worktree_of(&git(), &fx.main, &wt).await);
+    assert!(wt.join("a.txt").exists());
+    assert!(has_branch(&fx.main, "dev/l"));
 }

@@ -390,34 +390,13 @@ async fn is_ancestor(g: &dyn Git, repo: &Path, a: &str, b: &str) -> Result<bool,
 }
 
 /// The worktrees git has registered (missing folders included) whose HEAD
-/// is `refs/heads/<branch>`, as git lists them. Reads the NUL-separated
-/// listing, so paths with newlines can't be misread.
-async fn holders_of(g: &dyn Git, repo: &Path, branch: &str) -> Result<Vec<String>, String> {
-    let o = g
-        .git(
-            &["worktree", "list", "--porcelain", "-z"],
-            Some(repo),
-            GIT_TIMEOUT,
-        )
-        .await;
-    if !ok(&o) {
-        return Err(first_err(&o));
-    }
-    let want = format!("branch refs/heads/{branch}");
-    let mut holders = Vec::new();
-    let mut current: Option<&str> = None;
-    for field in o.stdout.split('\0') {
-        if let Some(p) = field.strip_prefix("worktree ") {
-            current = Some(p);
-        } else if field.is_empty() {
-            current = None;
-        } else if field == want {
-            if let Some(p) = current {
-                holders.push(p.to_string());
-            }
-        }
-    }
-    Ok(holders)
+/// is `refs/heads/<branch>`.
+async fn holders_of(g: &dyn Git, repo: &Path, branch: &str) -> Result<Vec<Registration>, String> {
+    Ok(registrations(g, repo)
+        .await?
+        .into_iter()
+        .filter(|r| r.branch.as_deref() == Some(branch))
+        .collect())
 }
 
 /// `worktree add` checks files out: big repos need longer than metadata commands.
@@ -456,6 +435,12 @@ enum Add {
 /// - Neither: a new branch from `origin/<base>`, else local `<base>`, not
 ///   tracking the base.
 ///
+/// `path` must be the app's own worktree folder for the task
+/// ([`worktree_dir`]): a half-made worktree (locked "initializing" by a
+/// killed add) there is cleared with `remove -f -f` and rebuilt, and the
+/// branch it held counts as made for this task. No other path is ever
+/// unlocked or force-removed.
+///
 /// A failed `worktree add` is undone: our registration of `path` and its
 /// folder are removed, and a branch this call created is deleted only while
 /// it still points at the commit it was created on. So a retry starts from
@@ -483,13 +468,29 @@ pub async fn ensure_branch_worktree(
     let want = canon(path);
     let mut own_holder = false;
     for h in holders_of(g, repo, branch).await? {
-        if canon(Path::new(&h)) == want {
+        if canon(Path::new(&h.path)) == want {
             own_holder = true;
         } else {
-            return Err(format!("branch {branch} is checked out at {h}"));
+            return Err(format!("branch {branch} is checked out at {}", h.path));
         }
     }
-    let registered = is_worktree_of(g, repo, path).await;
+    let mut reg = registration(g, repo, path).await?;
+    // A half-made worktree at our own path (an add killed by a timeout or
+    // by the app quitting, never undone): it can't be used, so clear it.
+    // The branch it holds was put there by the app's own add for this
+    // task's folder, so it counts as made for this task.
+    let mut ours = ours;
+    if reg.as_ref().is_some_and(Registration::half_made) {
+        clear_own_registration(g, repo, path, true).await?;
+        if path.exists() {
+            std::fs::remove_dir_all(path)
+                .map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
+        }
+        ours |= own_holder;
+        own_holder = false;
+        reg = None;
+    }
+    let registered = reg.is_some();
     if path.exists() {
         if registered {
             // Our own folder is already a worktree: keep it only if it's on the branch.
@@ -567,21 +568,14 @@ pub async fn ensure_branch_worktree(
     // registered (holding the branch, maybe): drop that registration, ours
     // only, instead of forcing `add`. Nothing else is forced.
     if registered {
-        let p = s(path);
-        let o = g
-            .git(
-                &["worktree", "remove", "--force", "--", p],
-                Some(repo),
-                GIT_TIMEOUT,
-            )
-            .await;
-        if !ok(&o) {
-            return Err(format!(
-                "cannot clear the stale worktree record of {}: {}",
-                path.display(),
-                first_err(&o)
-            ));
-        }
+        clear_own_registration(g, repo, path, false)
+            .await
+            .map_err(|e| {
+                format!(
+                    "cannot clear the stale worktree record of {}: {e}",
+                    path.display()
+                )
+            })?;
     }
     if let Add::FastForward { to } = &add {
         // Strictly behind and checked out nowhere: fast-forward the ref
@@ -653,17 +647,11 @@ async fn undo_add(
     path: &Path,
     created: Option<(&str, &str)>,
 ) -> Result<(), String> {
-    if is_worktree_of(g, repo, path).await {
-        let o = g
-            .git(
-                &["worktree", "remove", "--force", "--", s(path)],
-                Some(repo),
-                GIT_TIMEOUT,
-            )
-            .await;
-        if !ok(&o) {
-            return Err(first_err(&o));
-        }
+    // A git failure here stops the undo: deleting the folder and the branch
+    // of a worktree git may still have registered would leave a stale record.
+    if let Some(r) = registration(g, repo, path).await? {
+        // A killed add leaves it locked "initializing": this call made it.
+        clear_own_registration(g, repo, path, r.locked.is_some()).await?;
     }
     if path.exists() {
         std::fs::remove_dir_all(path)
@@ -682,6 +670,29 @@ async fn undo_add(
     Ok(())
 }
 
+/// Removes git's record (and folder) of the worktree at `path`. Only ever
+/// called for the app's own worktree folder of the task being launched:
+/// `locked` (a worktree a killed add of ours left locked "initializing", or
+/// one this very call made) overrides the lock with `remove -f -f`.
+async fn clear_own_registration(
+    g: &dyn Git,
+    repo: &Path,
+    path: &Path,
+    locked: bool,
+) -> Result<(), String> {
+    let mut args = vec!["worktree", "remove", "--force"];
+    if locked {
+        args.push("--force");
+    }
+    args.extend(["--", s(path)]);
+    let o = g.git(&args, Some(repo), GIT_TIMEOUT).await;
+    if ok(&o) {
+        Ok(())
+    } else {
+        Err(first_err(&o))
+    }
+}
+
 /// Canonical form of `p`; for a missing path, its canonical parent joined
 /// with its name (git records worktrees by their real path).
 fn canon(p: &Path) -> PathBuf {
@@ -696,23 +707,85 @@ fn canon(p: &Path) -> PathBuf {
     })
 }
 
-/// Whether `path` is a registered worktree of `repo`.
-pub async fn is_worktree_of(g: &dyn Git, repo: &Path, path: &Path) -> bool {
+/// Git's record of one worktree, from `worktree list --porcelain -z`.
+#[derive(Debug, Clone, Default)]
+struct Registration {
+    path: String,
+    branch: Option<String>,
+    /// `Some(reason)` when locked (`""` without a reason).
+    locked: Option<String>,
+}
+
+impl Registration {
+    /// Left by a `worktree add` that was killed (a timeout, the app quitting)
+    /// before it finished: git locks a worktree "initializing" while it
+    /// checks files out. Its checkout may be partial.
+    fn half_made(&self) -> bool {
+        self.locked.as_deref() == Some("initializing")
+    }
+}
+
+/// Every worktree git has registered for `repo`, missing folders included.
+async fn registrations(g: &dyn Git, repo: &Path) -> Result<Vec<Registration>, String> {
     let o = g
         .git(
-            &["worktree", "list", "--porcelain"],
+            &["worktree", "list", "--porcelain", "-z"],
             Some(repo),
             GIT_TIMEOUT,
         )
         .await;
     if !ok(&o) {
-        return false;
+        return Err(first_err(&o));
     }
+    let mut all = Vec::new();
+    let mut cur: Option<Registration> = None;
+    for field in o.stdout.split('\0') {
+        if let Some(p) = field.strip_prefix("worktree ") {
+            all.extend(cur.take());
+            cur = Some(Registration {
+                path: p.to_string(),
+                ..Default::default()
+            });
+        } else if field.is_empty() {
+            all.extend(cur.take());
+        } else if let Some(r) = cur.as_mut() {
+            if let Some(b) = field.strip_prefix("branch refs/heads/") {
+                r.branch = Some(b.to_string());
+            } else if field == "locked" {
+                r.locked = Some(String::new());
+            } else if let Some(why) = field.strip_prefix("locked ") {
+                r.locked = Some(why.to_string());
+            }
+        }
+    }
+    all.extend(cur);
+    Ok(all)
+}
+
+/// Git's record of the worktree at `path`, if any. A failing git is an error,
+/// never "not registered".
+async fn registration(
+    g: &dyn Git,
+    repo: &Path,
+    path: &Path,
+) -> Result<Option<Registration>, String> {
     let want = canon(path);
-    o.stdout
-        .lines()
-        .filter_map(|l| l.strip_prefix("worktree "))
-        .any(|p| canon(Path::new(p)) == want)
+    Ok(registrations(g, repo)
+        .await?
+        .into_iter()
+        .find(|r| canon(Path::new(&r.path)) == want))
+}
+
+/// Whether `path` is a registered worktree of `repo` (in any state; false
+/// when git fails).
+pub async fn is_worktree_of(g: &dyn Git, repo: &Path, path: &Path) -> bool {
+    matches!(registration(g, repo, path).await, Ok(Some(_)))
+}
+
+/// Whether `path` is a registered worktree of `repo` that a launch can run
+/// in: not one a killed `worktree add` left half made.
+pub async fn is_usable_worktree_of(g: &dyn Git, repo: &Path, path: &Path) -> bool {
+    matches!(registration(g, repo, path).await, Ok(Some(r)) if !r.half_made())
 }
 
 /// What would be lost by deleting the worktree, if anything.

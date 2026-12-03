@@ -1413,3 +1413,62 @@ async fn re_made_worktree_on_another_branch_keeps_the_old_rows_branch() {
     assert!(env.svc.branch_made_for_task(id, "dev/a").unwrap());
     assert!(env.svc.branch_made_for_task(id, "dev/b").unwrap());
 }
+
+// ---- Killed adds: worktrees left locked "initializing" (fix round 2) ----
+
+fn lock_initializing(repo: &Path, wt: &Path) {
+    sh(
+        repo,
+        &[
+            "worktree",
+            "lock",
+            "--reason",
+            "initializing",
+            wt.to_str().unwrap(),
+        ],
+    );
+    std::fs::remove_file(wt.join("a.txt")).unwrap();
+}
+
+#[tokio::test]
+async fn half_made_worktree_from_a_crash_is_rebuilt() {
+    let env = setup("br-crash", None, FakeRunner::with_exit_codes(&[0]));
+    let id = task(&env);
+    let dir = wt(&env, id);
+    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    sh(
+        &env.repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "dev/fix-it",
+            dir.to_str().unwrap(),
+            "main",
+        ],
+    );
+    lock_initializing(&env.repo, &dir);
+    let outcome = env.sched.launch(ticket(&env, id)).await;
+    assert_eq!(outcome, LaunchOutcome::Incomplete);
+    assert!(dir.join("a.txt").exists());
+    assert_eq!(sh(&dir, &["symbolic-ref", "HEAD"]), "refs/heads/dev/fix-it");
+    assert!(!sh(&env.repo, &["worktree", "list", "--porcelain"]).contains("locked"));
+}
+
+#[tokio::test]
+async fn half_made_recreate_of_a_live_workspace_is_not_reused() {
+    let env = setup("br-crash-live", None, FakeRunner::with_exit_codes(&[0, 0]));
+    let id = task(&env);
+    env.sched.launch(ticket(&env, id)).await;
+    let dir = wt(&env, id);
+    // The folder was re-made by an add that got killed.
+    lock_initializing(&env.repo, &dir);
+    let outcome = env.sched.launch(ticket(&env, id)).await;
+    assert_eq!(outcome, LaunchOutcome::Incomplete);
+    assert!(dir.join("a.txt").exists(), "rebuilt, not run half made");
+    assert_eq!(
+        live(&env, id).unwrap().branch.as_deref(),
+        Some("dev/fix-it")
+    );
+    assert!(!sh(&env.repo, &["worktree", "list", "--porcelain"]).contains("locked"));
+}
