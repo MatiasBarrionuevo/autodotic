@@ -2011,6 +2011,7 @@ async fn create_task_refusal_text() {
         text.ends_with("If your task is different work, call create_task again with the same arguments plus checked_duplicates: [ids]. If it is the same work, add a comment on that task instead (or propose edits to it)."),
         "{text}"
     );
+    assert!(!text.contains("no project"), "{text}");
     let (_, list) = c.call("list_tasks", json!({})).await;
     assert_eq!(
         serde_json::from_str::<Value>(&list)
@@ -2052,6 +2053,10 @@ async fn invalid_branch_error_names_owner() {
         .await;
     assert!(err, "{text}");
     assert!(text.contains("mbarrionuevo/"), "{text}");
+    assert!(
+        text.contains("mbarrionuevo/PDS-1_fix-login-error"),
+        "{text}"
+    );
 }
 
 #[tokio::test]
@@ -2077,7 +2082,7 @@ async fn get_task_returns_fields() {
 }
 
 #[tokio::test]
-async fn update_clears_ticket_and_branch() {
+async fn update_new_fields_on_human_only_is_proposal() {
     let env = start_with_owner("mbarrionuevo").await;
     let mut c = connected(&env).await;
     let (_, text) = c
@@ -2113,6 +2118,43 @@ async fn list_tasks_ticket_filter() {
         .map(|t| t["id"].as_i64().unwrap())
         .collect();
     assert_eq!(ids, vec![two]);
+    let t = &v.as_array().unwrap()[0];
+    assert_eq!(t["ticket"], "ABC-2");
+    for k in ["branch", "out_of_scope"] {
+        assert!(t.get(k).is_some(), "{k} missing: {t}");
+    }
+}
+
+#[tokio::test]
+async fn update_clears_ticket_and_branch_on_claimed_agent_ok_task() {
+    let env = start_with_owner("mbarrionuevo").await;
+    let id = human_seed(&env, "Add retries", "", Some("ABC-7"));
+    let mut c = connected(&env).await;
+    let (err, text) = c.call("claim_task", json!({"task_id": id})).await;
+    assert!(!err, "{text}");
+    let (_, text) = c.call("get_task", json!({"task_id": id})).await;
+    let before: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(before["task"]["branch"], "mbarrionuevo/ABC-7_add-retries");
+    // Write a branch, then clear branch and ticket.
+    let (err, text) = c
+        .call(
+            "update_task",
+            json!({"task_id": id, "branch": "mbarrionuevo/ABC-7_custom"}),
+        )
+        .await;
+    assert!(!err, "{text}");
+    let (err, text) = c
+        .call(
+            "update_task",
+            json!({"task_id": id, "ticket": "", "branch": ""}),
+        )
+        .await;
+    assert!(!err, "{text}");
+    let (_, text) = c.call("get_task", json!({"task_id": id})).await;
+    let t: Value = serde_json::from_str(&text).unwrap();
+    assert!(t["task"]["ticket"].is_null(), "{t}");
+    assert_eq!(t["task"]["branch"], "mbarrionuevo/add-retries");
+    assert_eq!(t["task"]["branch_generated"], true);
 }
 
 #[tokio::test]
@@ -2151,4 +2193,42 @@ async fn descriptions_mention_branch_generation() {
         "{d}"
     );
     assert!(desc("update_task").contains("{owner}/{TICKET}_{slug}"));
+}
+
+#[tokio::test]
+async fn refusal_renders_missing_project_and_ticket() {
+    let env = start().await;
+    let id = env
+        .svc
+        .create_task(
+            &Actor::Human,
+            NewTask {
+                title: SAFARI_TITLE.into(),
+                notes: SAFARI_NOTES.into(),
+                due_at: None,
+                remind_at: None,
+                project: None,
+                tags: vec![],
+                source: None,
+                agent_policy: Some(AgentPolicy::AgentOk),
+                review_required: None,
+                ticket: None,
+                branch: None,
+                out_of_scope: String::new(),
+            },
+        )
+        .unwrap()
+        .id;
+    let mut c = connected(&env).await;
+    let (err, text) = c
+        .call(
+            "create_task",
+            json!({"title": SAFARI_TITLE, "notes": SAFARI_NOTES}),
+        )
+        .await;
+    assert!(!err, "{text}");
+    assert!(
+        text.contains(&format!("#{id} {SAFARI_TITLE} (open, no project)\n")),
+        "{text}"
+    );
 }
