@@ -18,14 +18,23 @@ use crate::service::ProjectInput;
 const GIT_TIMEOUT: Duration = Duration::from_secs(30);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// The command text every git call runs through the login shell. `LC_ALL=C`
+/// sits in the text, after the profile ran, so no profile can override it:
+/// git's messages and records stay untranslated (a killed add's lock reason
+/// is "initializing" in every language). `LANGUAGE` is cleared too, though
+/// gettext ignores it in the C locale. Paths are bytes to git, so non-ASCII
+/// ones are unaffected.
+const GIT_CMD: &str = "LC_ALL=C LANGUAGE= git \"$@\"";
+
 /// Runs git; a trait so callers can fake it.
 #[async_trait]
 pub trait Git: Send + Sync {
     async fn git(&self, args: &[&str], cwd: Option<&Path>, timeout: Duration) -> RunOutput;
 }
 
-/// Runs `$SHELL -lc 'git "$@"' git <args>` so git sees the user's login
-/// environment. Arguments are passed as separate process arguments, never
+/// Runs `$SHELL -lc 'LC_ALL=C LANGUAGE= git "$@"' git <args>` so git sees
+/// the user's login environment, in the C locale (see [`GIT_CMD`]).
+/// Arguments are passed as separate process arguments, never
 /// interpolated into shell text.
 #[derive(Debug, Clone, Default)]
 pub struct ShellGit {
@@ -61,7 +70,7 @@ impl Git for ShellGit {
         }
         let mut cmd = Command::new(self.shell.clone().unwrap_or_else(shell));
         cmd.arg("-lc")
-            .arg("git \"$@\"")
+            .arg(GIT_CMD)
             .arg("git")
             .args(args)
             // Never block on a credential or editor prompt.
@@ -85,8 +94,8 @@ impl Git for ShellGit {
 const ORIGIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// `git -C <repo> remote get-url origin`, run synchronously like `ShellGit`
-/// (`$SHELL -lc 'git "$@"' git <args>`, the path passed as an argument, never
-/// interpolated into shell text) with a 5 s timeout. The trimmed stdout on
+/// (`$SHELL -lc 'LC_ALL=C LANGUAGE= git "$@"' git <args>`, the path passed
+/// as an argument, never interpolated into shell text) with a 5 s timeout. The trimmed stdout on
 /// exit 0, else `None`.
 pub fn origin_url_blocking(repo: &Path) -> Option<String> {
     origin_url_with(&shell(), repo, ORIGIN_TIMEOUT)
@@ -97,7 +106,7 @@ fn origin_url_with(shell: &str, repo: &Path, timeout: Duration) -> Option<String
     use std::process::{Command as StdCommand, Stdio};
     let mut child = StdCommand::new(shell)
         .arg("-lc")
-        .arg("git \"$@\"")
+        .arg(GIT_CMD)
         .arg("git")
         .args(["-C"])
         .arg(repo)

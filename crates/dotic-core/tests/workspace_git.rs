@@ -1028,3 +1028,68 @@ async fn undo_stops_when_git_cannot_list_worktrees() {
     assert!(wt.join("a.txt").exists());
     assert!(has_branch(&fx.main, "dev/l"));
 }
+
+// ---- Git runs in the C locale whatever the user's profile says (fix round 3) ----
+
+/// A "login shell" whose profile switches to a translated locale, the way a
+/// user's ~/.profile might, then runs the command it was given.
+fn localized_shell(dir: &Path) -> ShellGit {
+    use std::os::unix::fs::PermissionsExt;
+    let sh_path = dir.join("es-shell.sh");
+    std::fs::write(
+        &sh_path,
+        "#!/bin/sh\nexport LC_ALL=es_AR.UTF-8 LANG=es_AR.UTF-8 LANGUAGE=es:de LC_MESSAGES=es_AR.UTF-8\nexec /bin/sh \"$@\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&sh_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    ShellGit::with_shell(sh_path.to_str().unwrap())
+}
+
+#[tokio::test]
+async fn shell_git_runs_git_in_the_c_locale_over_a_localized_profile() {
+    let fx = fixture("locale-env");
+    let g = localized_shell(&fx.base);
+    // An alias runs through a shell with git's own environment.
+    let o = g
+        .git(
+            &["-c", "alias.probe=!env", "probe"],
+            Some(&fx.main),
+            std::time::Duration::from_secs(30),
+        )
+        .await;
+    assert_eq!(o.exit_code, Some(0), "{}", o.stderr);
+    let env: Vec<&str> = o.stdout.lines().collect();
+    assert!(env.contains(&"LC_ALL=C"), "{env:?}");
+    // gettext ignores LANGUAGE in the C locale; it's cleared anyway.
+    assert!(
+        !env.iter()
+            .any(|l| l.starts_with("LANGUAGE=") && *l != "LANGUAGE="),
+        "{env:?}"
+    );
+}
+
+#[tokio::test]
+async fn half_made_detected_and_non_ascii_paths_work_under_a_localized_profile() {
+    let fx = fixture("locale-wt");
+    let g = localized_shell(&fx.base);
+    let wt = fx.base.join("añoñandú wt").join("task-1");
+    sh(
+        &fx.main,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "dev/h",
+            wt.to_str().unwrap(),
+            "main",
+        ],
+    );
+    half_made(&fx.main, &wt);
+    assert!(is_worktree_of(&g, &fx.main, &wt).await);
+    assert!(!is_usable_worktree_of(&g, &fx.main, &wt).await);
+    ensure_branch_worktree(&g, &fx.main, &wt, "main", "dev/h", false)
+        .await
+        .unwrap();
+    assert!(wt.join("a.txt").exists());
+    assert!(is_usable_worktree_of(&g, &fx.main, &wt).await);
+}

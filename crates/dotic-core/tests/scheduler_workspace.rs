@@ -1472,3 +1472,34 @@ async fn half_made_recreate_of_a_live_workspace_is_not_reused() {
     );
     assert!(!sh(&env.repo, &["worktree", "list", "--porcelain"]).contains("locked"));
 }
+
+#[tokio::test]
+async fn rebuilt_worktree_of_a_live_row_runs_setup_again() {
+    let env = setup(
+        "br-setup-again",
+        Some("make deps"),
+        FakeRunner::with_exit_codes(&[0]),
+    );
+    let id = task(&env);
+    env.sched.launch(ticket(&env, id)).await;
+    let dir = wt(&env, id);
+    assert!(live(&env, id).unwrap().setup_ok);
+    // A killed add left the folder half made: rebuilt, so setup runs again.
+    lock_initializing(&env.repo, &dir);
+    env.sched.launch(ticket(&env, id)).await;
+    // The folder was deleted by hand: re-made, so setup runs again.
+    std::fs::remove_dir_all(&dir).unwrap();
+    env.sched.launch(ticket(&env, id)).await;
+    assert_eq!(
+        env.runner.commands(),
+        vec![
+            "make deps",
+            "run 1",
+            "make deps",
+            "run 1",
+            "make deps",
+            "run 1"
+        ]
+    );
+    assert!(live(&env, id).unwrap().setup_ok);
+}
