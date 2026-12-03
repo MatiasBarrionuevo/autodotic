@@ -22,17 +22,6 @@ pub type BranchOwner = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 /// couldn't run (the pattern alone decides then).
 pub type RefCheck = Arc<dyn Fn(&str) -> Option<bool> + Send + Sync>;
 
-/// R1: until these fields are proposable (Task 4), an agent's edit of them
-/// on a human-only task is refused, never applied or silently dropped.
-pub(super) fn refuse_on_human_only(actor: &Actor, task: &Task) -> Result<()> {
-    if matches!(actor, Actor::Agent(_)) && task.agent_policy == AgentPolicy::HumanOnly {
-        return Err(Error::Forbidden(
-            "ticket, branch and out_of_scope can't be proposed on a human-only task yet; ask the human in a comment".into(),
-        ));
-    }
-    Ok(())
-}
-
 pub(super) const LOCKED: &str =
     "the branch is in use by the task's workspace; remove the workspace first";
 const NO_OWNER: &str = "Set your branch prefix in Settings first.";
@@ -292,9 +281,14 @@ impl Service {
         }
         let now = self.clock.now();
         let current = self.store.tx(|tx| load(tx, id))?;
-        refuse_on_human_only(actor, &current)?;
-        for a in &actions {
-            authorize(actor, Some(&current), a, now)?;
+        if matches!(actor, Actor::Agent(_)) && current.agent_policy == AgentPolicy::HumanOnly {
+            // Proposed like notes; the human's approval re-runs the lock and
+            // staleness checks and applies it as the human.
+            authorize(actor, Some(&current), &Action::ProposeEdit, now)?;
+        } else {
+            for a in &actions {
+                authorize(actor, Some(&current), a, now)?;
+            }
         }
         if let Some(v) = &patch.ticket {
             patch.ticket = Some(ticket_input(v.as_deref())?);

@@ -478,7 +478,9 @@ impl AgentTaskView {
 fn proposed_value_text(f: ProposalField, v: &serde_json::Value) -> String {
     use serde_json::Value;
     let shown = match (f, v) {
-        (ProposalField::Notes, _) => return "notes (edited)".into(),
+        (ProposalField::Notes | ProposalField::OutOfScope, _) => {
+            return format!("{} (edited)", f.name())
+        }
         (_, Value::Null) => "none".into(),
         (
             ProposalField::Status | ProposalField::DueAt | ProposalField::RemindAt,

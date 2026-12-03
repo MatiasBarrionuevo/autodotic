@@ -572,7 +572,7 @@ fn agent_edits_follow_notes_rules() {
     assert!(!t.branch_generated);
     assert_eq!(t.out_of_scope, "no refactors");
 
-    // Human-only (proposals asserted in Task 4): never applied directly.
+    // Human-only: proposed like notes, never applied directly.
     let ho = e.svc.create_task(&a, nt("Human only")).unwrap();
     for patch in [
         TaskPatch {
@@ -589,17 +589,18 @@ fn agent_edits_follow_notes_rules() {
             ..Default::default()
         },
     ] {
-        assert!(matches!(
-            e.svc.edit_task(&a, ho.id, patch),
-            Err(Error::Forbidden(_))
-        ));
+        let out = e.svc.edit_task(&a, ho.id, patch).unwrap();
+        assert!(matches!(out, EditOutcome::Proposed(_)));
         let now = get(&e, ho.id);
         assert_eq!(now.ticket, None);
         assert_eq!(now.branch, ho.branch);
         assert_eq!(now.out_of_scope, "");
         assert_eq!(now.notes, "");
     }
-    assert!(e.svc.get_task(&h(), ho.id).unwrap().proposals.is_empty());
+    // All three merged into the agent's one pending proposal.
+    let pending = e.svc.get_task(&h(), ho.id).unwrap().proposals;
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].proposal.changes.len(), 4);
 }
 
 #[test]

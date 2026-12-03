@@ -937,3 +937,185 @@ fn deleting_task_removes_its_proposals() {
     env.svc.delete_task(H, id).unwrap();
     assert!(env.svc.list_open_proposals(H).unwrap().is_empty());
 }
+
+// ---- ticket, branch, out_of_scope ----
+
+const OWNER: &str = "mbarrionuevo";
+
+fn setup_owner() -> Env {
+    let e = setup();
+    Env {
+        svc: Service::new(e.store.clone(), e.clock.clone())
+            .with_branch_owner(Arc::new(|| Some(OWNER.to_string()))),
+        ..e
+    }
+}
+
+fn fields_patch(ticket: &str, branch: &str, oos: &str) -> TaskPatch {
+    TaskPatch {
+        ticket: Some(Some(ticket.into())),
+        branch: Some(Some(branch.into())),
+        out_of_scope: Some(oos.into()),
+        ..Default::default()
+    }
+}
+
+fn lock_branch(env: &Env, task_id: i64) {
+    let p = env
+        .svc
+        .create_project(
+            H,
+            ProjectInput {
+                name: "P".into(),
+                repo_path: None,
+                base_branch: None,
+                extra_dirs: vec![],
+                setup_command: None,
+                setup_timeout_secs: None,
+                default_launcher_id: None,
+                review_agent_work: None,
+            },
+        )
+        .unwrap();
+    let plan = WorkspacePlan {
+        project_id: p.id,
+        repo_path: "/tmp/repo-x".into(),
+        base_branch: None,
+        setup_command: None,
+        setup_timeout_secs: 600,
+    };
+    env.svc
+        .begin_workspace(task_id, &plan, std::path::Path::new("/tmp/wt-x"), "main")
+        .unwrap();
+}
+
+#[test]
+fn agent_proposes_ticket_branch_out_of_scope_on_human_only() {
+    let env = setup_owner();
+    let id = human_only_task(&env);
+    let before = env.svc.get_task(H, id).unwrap().task;
+    let v = proposed(env.svc.edit_task(
+        &agent("cc"),
+        id,
+        fields_patch("pds-7", "mbarrionuevo/PDS-7_mine", "no refactors"),
+    ));
+    let names: Vec<_> = v.proposal.changes.keys().map(|f| f.name()).collect();
+    assert_eq!(names, ["ticket", "branch", "out_of_scope"]);
+    assert_eq!(
+        v.proposal.changes[&ProposalField::Ticket].value,
+        json!("PDS-7")
+    );
+    // Nothing applied yet.
+    let still = env.svc.get_task(H, id).unwrap().task;
+    assert_eq!(still.ticket, None);
+    assert_eq!(still.branch, before.branch);
+    assert_eq!(still.out_of_scope, "");
+    let t = env
+        .svc
+        .approve_proposal(H, v.proposal.id, v.proposal.version)
+        .unwrap();
+    assert_eq!(t.ticket.as_deref(), Some("PDS-7"));
+    assert_eq!(t.branch.as_deref(), Some("mbarrionuevo/PDS-7_mine"));
+    assert!(!t.branch_generated);
+    assert_eq!(t.out_of_scope, "no refactors");
+    let d = env.svc.get_task(H, id).unwrap();
+    assert!(d.proposals.is_empty());
+    assert!(d
+        .activity
+        .iter()
+        .any(|a| a.action == "proposal_approved" && a.actor == Actor::Human));
+}
+
+#[test]
+fn branch_proposal_validated_at_proposal_time() {
+    let env = setup_owner();
+    let id = human_only_task(&env);
+    let a = agent("cc");
+    for bad in ["otherowner/x", "mbarrionuevo/Bad_Name", "no-slash"] {
+        let r = env.svc.edit_task(&a, id, branch_patch(bad));
+        assert!(matches!(r, Err(Error::Invalid(_))), "{bad}: {r:?}");
+    }
+    // Held by another task.
+    let other = env.svc.create_task(H, nt("o")).unwrap();
+    let r = env
+        .svc
+        .edit_task(&a, id, branch_patch(other.branch.as_deref().unwrap()));
+    assert!(matches!(r, Err(Error::Invalid(_))), "{r:?}");
+    assert!(env.svc.get_task(H, id).unwrap().proposals.is_empty());
+    assert!(env.svc.list_open_proposals(H).unwrap().is_empty());
+    // No owner configured.
+    let bare = setup();
+    let id2 = human_only_task(&bare);
+    let r = bare.svc.edit_task(&a, id2, branch_patch("mbarrionuevo/x"));
+    assert!(
+        matches!(&r, Err(Error::Invalid(m)) if m.contains("branch prefix")),
+        "{r:?}"
+    );
+    assert!(bare.svc.list_open_proposals(H).unwrap().is_empty());
+}
+
+fn branch_patch(b: &str) -> TaskPatch {
+    TaskPatch {
+        branch: Some(Some(b.into())),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn branch_proposal_approval_refused_while_locked() {
+    let env = setup_owner();
+    let id = human_only_task(&env);
+    let v = proposed(
+        env.svc
+            .edit_task(&agent("cc"), id, branch_patch("mbarrionuevo/mine")),
+    );
+    lock_branch(&env, id);
+    let r = env
+        .svc
+        .approve_proposal(H, v.proposal.id, v.proposal.version);
+    assert!(
+        matches!(&r, Err(Error::Invalid(m)) if m.contains("branch is in use by the task's workspace")),
+        "{r:?}"
+    );
+    let d = env.svc.get_task(H, id).unwrap();
+    assert_eq!(d.proposals.len(), 1);
+    assert_eq!(d.proposals[0].proposal.state, ProposalState::Open);
+    assert_ne!(d.task.branch.as_deref(), Some("mbarrionuevo/mine"));
+}
+
+#[test]
+fn stale_out_of_scope_blocks_approval() {
+    let env = setup_owner();
+    let id = human_only_task(&env);
+    let v = proposed(env.svc.edit_task(
+        &agent("cc"),
+        id,
+        TaskPatch {
+            out_of_scope: Some("agent view".into()),
+            ..Default::default()
+        },
+    ));
+    env.svc
+        .update_task(
+            H,
+            id,
+            TaskPatch {
+                out_of_scope: Some("human view".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let d = env.svc.get_task(H, id).unwrap();
+    assert_eq!(d.proposals[0].stale_fields, [ProposalField::OutOfScope]);
+    let r = env
+        .svc
+        .approve_proposal(H, v.proposal.id, v.proposal.version);
+    assert!(
+        matches!(&r, Err(Error::Invalid(m)) if m.contains("out_of_scope")),
+        "{r:?}"
+    );
+    assert_eq!(
+        env.svc.get_task(H, id).unwrap().task.out_of_scope,
+        "human view"
+    );
+}

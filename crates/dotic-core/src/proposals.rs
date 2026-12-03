@@ -31,6 +31,9 @@ pub enum ProposalField {
     PrUrl,
     /// Only ever proposed as `false` (turning review on applies directly).
     ReviewRequired,
+    Ticket,
+    Branch,
+    OutOfScope,
     /// Blocker refs (`"#30"` or a canonical PR URL) to remove. Not part of
     /// the task snapshot: it has no base, and goes stale only when a ref is
     /// no longer a blocker (checked by the service, not by `stale_fields`).
@@ -39,7 +42,7 @@ pub enum ProposalField {
 
 impl ProposalField {
     /// The fields snapshotted on the task; `BlockersRemoved` is not one.
-    pub const ALL: [ProposalField; 9] = [
+    pub const ALL: [ProposalField; 12] = [
         ProposalField::Title,
         ProposalField::Notes,
         ProposalField::DueAt,
@@ -49,6 +52,9 @@ impl ProposalField {
         ProposalField::Status,
         ProposalField::PrUrl,
         ProposalField::ReviewRequired,
+        ProposalField::Ticket,
+        ProposalField::Branch,
+        ProposalField::OutOfScope,
     ];
 
     /// The field's wire name (`due_at`, ...).
@@ -63,6 +69,9 @@ impl ProposalField {
             ProposalField::Status => "status",
             ProposalField::PrUrl => "pr_url",
             ProposalField::ReviewRequired => "review_required",
+            ProposalField::Ticket => "ticket",
+            ProposalField::Branch => "branch",
+            ProposalField::OutOfScope => "out_of_scope",
             ProposalField::BlockersRemoved => "blockers_removed",
         }
     }
@@ -83,6 +92,13 @@ pub struct ProposableFields {
     pub pr_url: Option<String>,
     #[serde(default)]
     pub review_required: bool,
+    /// Absent in proposals stored before the field existed.
+    #[serde(default)]
+    pub ticket: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub out_of_scope: String,
 }
 
 fn json<T: Serialize>(v: &T) -> Value {
@@ -101,6 +117,9 @@ impl ProposableFields {
             status: t.status,
             pr_url: t.pr_url.clone(),
             review_required: t.review_required,
+            ticket: t.ticket.clone(),
+            branch: t.branch.clone(),
+            out_of_scope: t.out_of_scope.clone(),
         }
     }
 
@@ -116,6 +135,9 @@ impl ProposableFields {
             ProposalField::Status => self.status = from.status,
             ProposalField::PrUrl => self.pr_url = from.pr_url.clone(),
             ProposalField::ReviewRequired => self.review_required = from.review_required,
+            ProposalField::Ticket => self.ticket = from.ticket.clone(),
+            ProposalField::Branch => self.branch = from.branch.clone(),
+            ProposalField::OutOfScope => self.out_of_scope = from.out_of_scope.clone(),
             ProposalField::BlockersRemoved => {}
         }
     }
@@ -131,6 +153,9 @@ impl ProposableFields {
             ProposalField::Status => json(&self.status),
             ProposalField::PrUrl => json(&self.pr_url),
             ProposalField::ReviewRequired => json(&self.review_required),
+            ProposalField::Ticket => json(&self.ticket),
+            ProposalField::Branch => json(&self.branch),
+            ProposalField::OutOfScope => json(&self.out_of_scope),
             ProposalField::BlockersRemoved => Value::Null,
         }
     }
@@ -187,6 +212,15 @@ pub fn requested_changes(patch: &TaskPatch) -> BTreeMap<ProposalField, Value> {
     }
     if let Some(v) = &patch.review_required {
         m.insert(ProposalField::ReviewRequired, json(v));
+    }
+    if let Some(v) = &patch.ticket {
+        m.insert(ProposalField::Ticket, json(v));
+    }
+    if let Some(v) = &patch.branch {
+        m.insert(ProposalField::Branch, json(v));
+    }
+    if let Some(v) = &patch.out_of_scope {
+        m.insert(ProposalField::OutOfScope, json(v));
     }
     m
 }
@@ -270,6 +304,9 @@ pub fn to_patch(p: &Proposal) -> Result<TaskPatch> {
         status: val(p, ProposalField::Status)?,
         pr_url: val(p, ProposalField::PrUrl)?,
         review_required: val(p, ProposalField::ReviewRequired)?,
+        ticket: val(p, ProposalField::Ticket)?,
+        branch: val(p, ProposalField::Branch)?,
+        out_of_scope: val(p, ProposalField::OutOfScope)?,
         ..Default::default()
     })
 }

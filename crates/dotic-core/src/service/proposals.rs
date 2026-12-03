@@ -244,10 +244,6 @@ impl Service {
         let now = self.clock.now();
         self.store.tx(|tx| {
             let task = load(tx, id)?;
-            // Checked again in the transaction: the policy may have changed.
-            if patch.ticket.is_some() || patch.branch.is_some() || patch.out_of_scope.is_some() {
-                super::fields::refuse_on_human_only(actor, &task)?;
-            }
             let req = requested_changes(&patch);
             let name = match actor {
                 Actor::Agent(name)
