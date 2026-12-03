@@ -1,7 +1,7 @@
 //! Launcher management and hand-off bookkeeping.
 
 use super::proposals::close_open_proposals;
-use super::{json, load, log, project_for_task, Service};
+use super::{is_blocked, json, load, log, project_for_task, Service};
 use crate::checks::{ApprovalState, Check, CheckDef, CheckRole, RunOutput, StopReason};
 use crate::launchers::{
     expand_command, validate_command, LaunchRun, LaunchTrigger, Launcher,
@@ -1094,7 +1094,8 @@ impl Service {
         })
     }
 
-    /// Ids of live tasks whose scheduled time hand-off is due.
+    /// Ids of live tasks whose scheduled time hand-off is due. A blocked
+    /// task's waits: it fires on the first tick after it unblocks.
     pub fn due_handoffs(&self) -> Result<Vec<i64>> {
         let now = self.clock.now();
         self.store.tx(|tx| {
@@ -1106,14 +1107,15 @@ impl Service {
                 ]),
                 ..Default::default()
             };
-            Ok(db::list_tasks(tx, &filter)?
-                .into_iter()
-                .filter(|t| {
-                    t.handoff.state == HandoffState::Scheduled
-                        && t.handoff.at.is_some_and(|at| at <= now)
-                })
-                .map(|t| t.id)
-                .collect())
+            let mut ids = Vec::new();
+            for t in db::list_tasks(tx, &filter)? {
+                let due = t.handoff.state == HandoffState::Scheduled
+                    && t.handoff.at.is_some_and(|at| at <= now);
+                if due && !is_blocked(tx, t.id)? {
+                    ids.push(t.id);
+                }
+            }
+            Ok(ids)
         })
     }
 
@@ -1305,5 +1307,35 @@ impl Service {
                 Err(e) => Err(e),
             }
         })
+    }
+
+    /// Fires the hand-off of every approved, unstopped, command-less ready
+    /// check whose task is live and no longer blocked, each exactly like
+    /// [`Service::hand_off_on_match`] in its own transaction. Returns what
+    /// each did, without the skipped ones: start a launch from each
+    /// `Fired` ticket and announce each `Failed`.
+    pub fn fire_ready_on_unblock(&self) -> Result<Vec<CheckHandoff>> {
+        let now = self.clock.now();
+        let armed = self.store.tx(|tx| {
+            let mut out = Vec::new();
+            for c in cdb::list_by_role(tx, CheckRole::Ready)? {
+                if !c.def.hands_off_when_unblocked() {
+                    continue;
+                }
+                let task = load(tx, c.task_id)?;
+                if is_live(&task) && c.is_runnable_at(&task, now) && !is_blocked(tx, task.id)? {
+                    out.push((c.id, c.current_hash()));
+                }
+            }
+            Ok(out)
+        })?;
+        let mut out = Vec::new();
+        for (id, hash) in armed {
+            match self.hand_off_on_match(id, &hash)? {
+                CheckHandoff::Skipped => {}
+                done => out.push(done),
+            }
+        }
+        Ok(out)
     }
 }

@@ -349,7 +349,13 @@ async fn propose_check_lands_pending() {
         .call("propose_check", json!({"task_id": id, "check": check}))
         .await;
     assert!(!err, "{text}");
-    let stored = env.svc.get_task(&Actor::Human, id).unwrap().check.unwrap();
+    let stored = env
+        .svc
+        .get_task(&Actor::Human, id)
+        .unwrap()
+        .checks
+        .done
+        .unwrap();
     assert_eq!(stored.approval, ApprovalState::Pending);
     assert_eq!(stored.proposed_by, Actor::Agent("claude-code".into()));
 
@@ -571,7 +577,13 @@ async fn create_task_with_inline_check_is_pending() {
     let cv: Value = serde_json::from_str(&blocks[1]).unwrap();
     assert_eq!(cv["approval"], "pending");
     assert!(!blocks[1].contains("approved_hash"), "{}", blocks[1]);
-    let stored = env.svc.get_task(&Actor::Human, id).unwrap().check.unwrap();
+    let stored = env
+        .svc
+        .get_task(&Actor::Human, id)
+        .unwrap()
+        .checks
+        .done
+        .unwrap();
     assert_eq!(stored.approval, ApprovalState::Pending);
     assert_eq!(stored.proposed_by, Actor::Agent("claude-code".into()));
 }
@@ -722,7 +734,13 @@ async fn propose_handoff_check_by_launcher_name() {
         )
         .await;
     assert!(!err, "{text}");
-    let stored = env.svc.get_task(&Actor::Human, id).unwrap().check.unwrap();
+    let stored = env
+        .svc
+        .get_task(&Actor::Human, id)
+        .unwrap()
+        .checks
+        .ready
+        .unwrap();
     assert_eq!(stored.approval, ApprovalState::Pending);
     assert!(stored.def.handoff_launcher_id.is_some());
 
@@ -750,7 +768,13 @@ async fn propose_with_unknown_launcher_errors() {
         assert!(err);
         assert!(text.contains("unknown or disabled launcher"), "{text}");
     }
-    assert!(env.svc.get_task(&Actor::Human, id).unwrap().check.is_none());
+    assert!(env
+        .svc
+        .get_task(&Actor::Human, id)
+        .unwrap()
+        .checks
+        .ready
+        .is_none());
 }
 
 #[tokio::test]
@@ -796,7 +820,13 @@ async fn create_task_with_inline_handoff_check_by_launcher_name() {
         .into_iter()
         .find(|l| l.name == "code")
         .unwrap();
-    let stored = env.svc.get_task(&Actor::Human, id).unwrap().check.unwrap();
+    let stored = env
+        .svc
+        .get_task(&Actor::Human, id)
+        .unwrap()
+        .checks
+        .ready
+        .unwrap();
     assert_eq!(stored.approval, ApprovalState::Pending);
     assert_eq!(stored.def.handoff_launcher_id, Some(launcher.id));
     assert_eq!(stored.proposed_by, Actor::Agent("claude-code".into()));
@@ -902,13 +932,25 @@ async fn agent_cancels_handoff() {
         )
         .await;
     assert!(!err, "{text}");
-    let check = env.svc.get_task(&Actor::Human, id).unwrap().check.unwrap();
+    let check = env
+        .svc
+        .get_task(&Actor::Human, id)
+        .unwrap()
+        .checks
+        .ready
+        .unwrap();
     env.svc
         .approve_check(&Actor::Human, check.id, &check.current_hash())
         .unwrap();
     let (err, text) = c.call("cancel_handoff", json!({"task_id": id})).await;
     assert!(!err, "{text}");
-    let stored = env.svc.get_task(&Actor::Human, id).unwrap().check.unwrap();
+    let stored = env
+        .svc
+        .get_task(&Actor::Human, id)
+        .unwrap()
+        .checks
+        .ready
+        .unwrap();
     assert_eq!(
         stored.stopped_reason,
         Some(dotic_core::checks::StopReason::Cancelled)
@@ -1365,7 +1407,13 @@ async fn handoff_launcher_name_resolves_within_task_project() {
         )
         .await;
     assert!(!err, "{text}");
-    let stored = env.svc.get_task(&Actor::Human, tb).unwrap().check.unwrap();
+    let stored = env
+        .svc
+        .get_task(&Actor::Human, tb)
+        .unwrap()
+        .checks
+        .ready
+        .unwrap();
     assert_eq!(stored.def.handoff_launcher_id, Some(xb));
     assert_ne!(stored.def.handoff_launcher_id, Some(xa));
     // A launcher of another project is not reachable.
@@ -1395,7 +1443,8 @@ async fn handoff_launcher_name_resolves_within_task_project() {
         .svc
         .get_task(&Actor::Human, new_id)
         .unwrap()
-        .check
+        .checks
+        .ready
         .unwrap();
     assert_eq!(stored.def.handoff_launcher_id, Some(xa));
     // Without a project only General launchers resolve.

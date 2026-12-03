@@ -198,7 +198,7 @@ pub struct TickReport {
     pub runs: usize,
     pub notifications: usize,
     pub expired_claims: usize,
-    /// Time hand-off launches that ran to an outcome.
+    /// Hand-off launches (time and ready) that ran to an outcome.
     pub launches: usize,
 }
 
@@ -207,7 +207,7 @@ pub struct TickReport {
 pub struct Tick {
     pub report: TickReport,
     pub checks: Vec<(i64, JoinHandle<Option<RunOutcome>>)>,
-    /// Time hand-off launches, by task id.
+    /// Hand-off launches (time and ready), by task id.
     pub launches: Vec<(i64, JoinHandle<LaunchOutcome>)>,
     /// Workspace cleanups, by workspace id.
     pub cleanups: Vec<(i64, JoinHandle<()>)>,
@@ -787,6 +787,42 @@ impl Scheduler {
         launches
     }
 
+    /// Fires the hand-off of each command-less ready check whose task just
+    /// unblocked and starts its launch in its own task. A refused one is
+    /// already marked failed; it is announced here. Nothing fires once the
+    /// scheduler is shut down.
+    fn fire_ready_handoffs(
+        self: &Arc<Self>,
+        report: &mut TickReport,
+    ) -> Vec<(i64, JoinHandle<LaunchOutcome>)> {
+        if self.cancel.is_cancelled() {
+            return Vec::new();
+        }
+        let fired = match self.service.fire_ready_on_unblock() {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("scheduler: ready hand-offs failed: {e}");
+                return Vec::new();
+            }
+        };
+        let mut launches = Vec::new();
+        for h in fired {
+            match h {
+                CheckHandoff::Fired(ticket) => {
+                    let id = ticket.task.id;
+                    let this = Arc::clone(self);
+                    launches.push((id, tokio::spawn(async move { this.launch(ticket).await })));
+                }
+                CheckHandoff::Failed(t, reason) => {
+                    self.notify_task(&t, format!("⚠️ Launch failed for #{}: {reason}", t.id));
+                    report.notifications += 1;
+                }
+                CheckHandoff::Skipped => {}
+            }
+        }
+        launches
+    }
+
     /// Ids of runnable checks that are due. Selection only: `run_check`
     /// re-validates before executing.
     pub fn due_checks(&self) -> Result<Vec<i64>> {
@@ -876,7 +912,8 @@ impl Scheduler {
             }
             Err(e) => eprintln!("scheduler: proposal notifications failed: {e}"),
         }
-        let launches = self.fire_time_handoffs(&mut report);
+        let mut launches = self.fire_time_handoffs(&mut report);
+        launches.extend(self.fire_ready_handoffs(&mut report));
         let cleanups = self.cleanup_workspaces();
         let checks = self
             .service
@@ -970,10 +1007,21 @@ impl Scheduler {
             notify,
             last_match,
         )?;
-        let hands_off = def.notify_mode == NotifyMode::OnMatchHandoff
-            && decision == AlertDecision::Notify
-            && matched
-            && task.due_at.is_none_or(|d| started < d);
+        // The first match before the due time is what hands off or completes.
+        let first_match =
+            decision == AlertDecision::Notify && matched && task.due_at.is_none_or(|d| started < d);
+        if first_match && def.notify_mode == NotifyMode::OnMatchComplete {
+            // Only if the definition that matched is still the check's. The
+            // task's "done (check matched)" notice replaces the run's.
+            if self
+                .service
+                .complete_on_match(check_id, &check.current_hash())?
+                .is_some()
+            {
+                return Ok(Some(RunOutcome { notified: false }));
+            }
+        }
+        let hands_off = def.notify_mode == NotifyMode::OnMatchHandoff && first_match;
         let mut failed = None;
         if hands_off {
             // Only if the definition that matched is still the check's.

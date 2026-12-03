@@ -79,7 +79,7 @@ pub struct TaskDetail {
     pub task: Task,
     pub comments: Vec<Comment>,
     pub activity: Vec<ActivityEntry>,
-    pub check: Option<Check>,
+    pub checks: TaskChecks,
     /// Open proposals: all of them for a human, only the caller's own for an agent.
     pub proposals: Vec<ProposalView>,
     /// Agents only: the caller's most recently approved or rejected proposal.
@@ -87,6 +87,15 @@ pub struct TaskDetail {
     pub blockers: Vec<BlockerView>,
     /// True while any blocker is uncleared.
     pub blocked: bool,
+}
+
+/// A task's checks, at most one per role.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TaskChecks {
+    /// Guards when the task is ready to be worked on (and handed off).
+    pub ready: Option<Check>,
+    /// Guards when the task is done.
+    pub done: Option<Check>,
 }
 
 #[derive(Clone)]
@@ -225,16 +234,16 @@ impl Service {
         &self,
         actor: &Actor,
         input: NewTask,
-        check: Option<CheckDef>,
+        check: Option<(CheckRole, CheckDef)>,
     ) -> Result<(Task, Option<Check>)> {
-        if let Some(def) = &check {
-            validate(def)?;
+        if let Some((role, def)) = &check {
+            validate(def, *role)?;
         }
         let now = self.clock.now();
         self.store.tx(|tx| {
             let t = insert_new_task(tx, actor, input, now)?;
             let c = match check {
-                Some(def) => Some(put_check(tx, actor, t.id, def, now)?),
+                Some((role, def)) => Some(put_check(tx, actor, t.id, role, def, now)?),
                 None => None,
             };
             Ok((t, c))
@@ -372,10 +381,9 @@ impl Service {
                 blocked: lifecycle::is_blocked(tx, id)?,
                 comments: db::list_comments(tx, id)?,
                 activity: db::list_activity(tx, id)?,
-                // Interim (Task 4 adds explicit roles): the ready check, else the done check.
-                check: match cdb::get_check_for_task(tx, id, CheckRole::Ready)? {
-                    Some(c) => Some(c),
-                    None => cdb::get_check_for_task(tx, id, CheckRole::Done)?,
+                checks: TaskChecks {
+                    ready: cdb::get_check_for_task(tx, id, CheckRole::Ready)?,
+                    done: cdb::get_check_for_task(tx, id, CheckRole::Done)?,
                 },
                 task,
             })
@@ -406,13 +414,21 @@ impl Service {
         })
     }
 
-    /// Creates or replaces the task's single check. Agents may propose on any
-    /// task but every proposal (with or without a command) stays `Pending`
-    /// until a human approves; human edits are approved as set.
-    pub fn set_check(&self, actor: &Actor, task_id: i64, def: CheckDef) -> Result<Check> {
-        validate(&def)?;
+    /// Creates or replaces the task's check of this role; the other role's
+    /// check is left alone. Agents may propose on any task but every proposal
+    /// (with or without a command) stays `Pending` until a human approves;
+    /// human edits are approved as set.
+    pub fn set_check(
+        &self,
+        actor: &Actor,
+        task_id: i64,
+        role: CheckRole,
+        def: CheckDef,
+    ) -> Result<Check> {
+        validate(&def, role)?;
         let now = self.clock.now();
-        self.store.tx(|tx| put_check(tx, actor, task_id, def, now))
+        self.store
+            .tx(|tx| put_check(tx, actor, task_id, role, def, now))
     }
 
     /// Human only: approves the definition whose hash the human reviewed.
@@ -433,6 +449,7 @@ impl Service {
             // Approving (e.g. a rejected check) arms its hand-off: same rules
             // as a human setting it (launcher usable, no scheduled time
             // hand-off, no launch running).
+            ensure_something_to_wait_for(tx, task.id, &before.def)?;
             handoff::check_handoff_arm(tx, &task, &before.def)?;
             let mut c = before.clone();
             c.approval = ApprovalState::Approved;
@@ -441,7 +458,7 @@ impl Service {
             c.approved_hash = Some(def_hash(&c.def));
             c.approved_at = Some(now);
             if c.next_run_at.is_none() {
-                c.next_run_at = c.def.schedule.as_ref().and_then(|s| next_run(s, now));
+                c.next_run_at = c.def.first_run(now);
             }
             cdb::update_check(tx, &c)?;
             log_check(
@@ -521,6 +538,12 @@ impl Service {
                         .into(),
                 ));
             }
+            if before.def.hands_off_when_unblocked() {
+                return Err(Error::Invalid(
+                    "this check has nothing to run; it hands off when the task is unblocked"
+                        .into(),
+                ));
+            }
             let mut c = before.clone();
             c.next_run_at = Some(now);
             c.run_requested = true;
@@ -592,8 +615,10 @@ impl Service {
         self.clock.now()
     }
 
-    /// Ids of runnable checks whose `next_run_at` has passed. This is only a
-    /// selection: callers must go through `begin_check_run` before executing.
+    /// Ids of runnable checks whose `next_run_at` has passed. A ready check
+    /// is held while its task is blocked (it runs on the first tick after);
+    /// a done check runs either way. This is only a selection: callers must
+    /// go through `begin_check_run` before executing.
     pub fn due_checks(&self) -> Result<Vec<i64>> {
         let now = self.clock.now();
         self.store.tx(|tx| {
@@ -603,7 +628,7 @@ impl Service {
                     continue;
                 }
                 let task = load(tx, c.task_id)?;
-                if c.is_runnable_at(&task, now) {
+                if c.is_runnable_at(&task, now) && !held_by_blockers(tx, &c)? {
                     ids.push(c.id);
                 }
             }
@@ -622,7 +647,10 @@ impl Service {
                 return Ok(None);
             };
             let task = load(tx, c.task_id)?;
-            if !c.is_runnable_at(&task, now) || !c.next_run_at.is_some_and(|t| t <= now) {
+            if !c.is_runnable_at(&task, now)
+                || !c.next_run_at.is_some_and(|t| t <= now)
+                || held_by_blockers(tx, &c)?
+            {
                 return Ok(None);
             }
             // Claim the run: reschedule from now before executing, so a later
@@ -674,6 +702,64 @@ impl Service {
         })
     }
 
+    /// The app's `on_match_complete` after done check `check_id` ran
+    /// definition `ran_hash` and matched: the task becomes done (by the app,
+    /// logged as `check_completed` naming the check), its blockers are
+    /// re-evaluated and a notice is queued. `None` when the check was edited
+    /// or replaced since it ran, isn't a runnable completing done check, or
+    /// the task is already finished.
+    pub fn complete_on_match(&self, check_id: i64, ran_hash: &str) -> Result<Option<Task>> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let Some(c) = cdb::get_check(tx, check_id)? else {
+                return Ok(None);
+            };
+            let completes = c.role == CheckRole::Done
+                && c.def.notify_mode == NotifyMode::OnMatchComplete
+                && c.current_hash() == ran_hash
+                && c.is_runnable()
+                && c.stopped_reason.is_none();
+            if !completes {
+                return Ok(None);
+            }
+            let before = load(tx, c.task_id)?;
+            if matches!(before.status, Status::Done | Status::Cancelled) {
+                return Ok(None);
+            }
+            let mut t = before.clone();
+            t.status = Status::Done;
+            t.claim = None;
+            t.updated_at = now;
+            db::update_task(tx, &t)?;
+            let mut after = json(&t)?;
+            if let Some(obj) = after.as_object_mut() {
+                obj.insert("check_id".into(), c.id.into());
+            }
+            db::insert_activity(
+                tx,
+                &ActivityEntry {
+                    id: 0,
+                    task_id: Some(t.id),
+                    actor: Actor::System,
+                    action: "check_completed".into(),
+                    before: Some(json(&before)?),
+                    after: Some(after),
+                    at: now,
+                },
+            )?;
+            lifecycle::on_status_change(tx, &before, &t, now)?;
+            sync_check_pause(tx, &Actor::System, &t, now)?;
+            let t = handoff::disarm_time_on_finish(tx, &Actor::System, t, now)?;
+            crate::store::lifecycle::push_notice(
+                tx,
+                t.id,
+                &format!("#{} done (check matched)", t.id),
+                now,
+            )?;
+            Ok(Some(t))
+        })
+    }
+
     /// Ids of open or in-progress tasks whose one-shot reminder is due.
     pub fn due_reminders(&self) -> Result<Vec<i64>> {
         let now = self.clock.now();
@@ -694,9 +780,11 @@ impl Service {
         })
     }
 
-    /// Tasks that just became due (each due date is returned once). The bool
-    /// is true when a check with a command stopped here and never matched
-    /// (a plain reminder check has nothing to match).
+    /// Tasks that just became due (each due date is returned once, so a task
+    /// with both a ready and a done check still gives one). Every approved,
+    /// unstopped check of the task stops here; the bool is true when any of
+    /// those with a command never matched (a plain reminder check, or a
+    /// hand-off waiting on blockers, has nothing to match).
     pub fn take_due_notifications(&self) -> Result<Vec<(Task, bool)>> {
         let now = self.clock.now();
         self.store.tx(|tx| {
@@ -706,19 +794,20 @@ impl Service {
             for t in tasks {
                 log(tx, &Actor::System, t.id, "due_notified", None, None, now)?;
                 let mut never_matched = false;
-                if let Some(c) = cdb::get_checks_for_task(tx, t.id)?.into_iter().next() {
-                    if c.approval == ApprovalState::Approved && c.stopped_reason.is_none() {
-                        log_check(
-                            tx,
-                            &Actor::System,
-                            t.id,
-                            "check_stopped_due",
-                            Some(&c),
-                            None,
-                            now,
-                        )?;
-                        never_matched = c.def.command.is_some() && c.last_match != Some(true);
+                for c in cdb::get_checks_for_task(tx, t.id)? {
+                    if c.approval != ApprovalState::Approved || c.stopped_reason.is_some() {
+                        continue;
                     }
+                    log_check(
+                        tx,
+                        &Actor::System,
+                        t.id,
+                        "check_stopped_due",
+                        Some(&c),
+                        None,
+                        now,
+                    )?;
+                    never_matched |= c.def.command.is_some() && c.last_match != Some(true);
                 }
                 out.push((t, never_matched));
             }
@@ -982,30 +1071,44 @@ fn insert_new_task(
     Ok(t)
 }
 
-/// Creates or replaces the task's check inside `tx`; the caller validated `def`.
+/// A ready check is held while its task is blocked.
+fn held_by_blockers(tx: &Transaction, c: &Check) -> Result<bool> {
+    Ok(c.role == CheckRole::Ready && lifecycle::is_blocked(tx, c.task_id)?)
+}
+
+/// A command-less hand-off waits for blockers, so the task must have one
+/// when it is set or approved.
+fn ensure_something_to_wait_for(tx: &Transaction, task_id: i64, def: &CheckDef) -> Result<()> {
+    if def.hands_off_when_unblocked()
+        && crate::store::lifecycle::list_blockers(tx, task_id)?.is_empty()
+    {
+        return Err(Error::Invalid(
+            "nothing to wait for, use Hand off now".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Creates or replaces the task's check of `role` inside `tx`; the caller
+/// validated `def` for `role`.
 fn put_check(
     tx: &Transaction,
     actor: &Actor,
     task_id: i64,
+    role: CheckRole,
     def: CheckDef,
     now: DateTime<Utc>,
 ) -> Result<Check> {
     let task = load(tx, task_id)?;
     authorize(actor, Some(&task), &Action::ProposeCheck, now)?;
+    ensure_something_to_wait_for(tx, task_id, &def)?;
     let trusted = matches!(actor, Actor::Human);
     if trusted {
         handoff::check_handoff_arm(tx, &task, &def)?;
     } else {
         handoff::check_handoff_def(tx, &task, &def)?;
     }
-    // Interim (Task 4 adds explicit roles): the task has at most one check
-    // today; the new definition replaces it and its role follows the mode.
-    let role = if def.notify_mode == NotifyMode::OnMatchHandoff {
-        CheckRole::Ready
-    } else {
-        CheckRole::Done
-    };
-    let existing = cdb::get_checks_for_task(tx, task_id)?.into_iter().next();
+    let existing = cdb::get_check_for_task(tx, task_id, role)?;
     let (approval, approved_hash, approved_at) = if trusted {
         (ApprovalState::Approved, Some(def_hash(&def)), Some(now))
     } else {
@@ -1015,7 +1118,7 @@ fn put_check(
         id: existing.as_ref().map_or(0, |e| e.id),
         task_id,
         role,
-        next_run_at: def.schedule.as_ref().and_then(|s| next_run(s, now)),
+        next_run_at: def.first_run(now),
         def,
         approval,
         approved_hash,

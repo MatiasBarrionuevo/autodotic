@@ -300,19 +300,25 @@ fn one_armed_handoff_per_task() {
         .set_handoff(&Actor::Human, a, later(), None)
         .unwrap();
     assert!(matches!(
-        env.svc.set_check(&Actor::Human, a, handoff_def(env.l)),
+        env.svc
+            .set_check(&Actor::Human, a, CheckRole::Ready, handoff_def(env.l)),
         Err(Error::Invalid(_))
     ));
     assert!(matches!(
-        env.svc.set_check(&agent(), a, handoff_def(env.l)),
+        env.svc
+            .set_check(&agent(), a, CheckRole::Ready, handoff_def(env.l)),
         Err(Error::Invalid(_))
     ));
     // A plain check is fine next to a time hand-off.
-    env.svc.set_check(&Actor::Human, a, plain_def()).unwrap();
+    env.svc
+        .set_check(&Actor::Human, a, CheckRole::Done, plain_def())
+        .unwrap();
 
     // Check first (even pending), then a time hand-off is refused.
     let b = task(&env, AgentPolicy::HumanOnly);
-    env.svc.set_check(&agent(), b, handoff_def(env.l)).unwrap();
+    env.svc
+        .set_check(&agent(), b, CheckRole::Ready, handoff_def(env.l))
+        .unwrap();
     assert!(matches!(
         env.svc.set_handoff(&Actor::Human, b, later(), None),
         Err(Error::Invalid(_))
@@ -345,7 +351,7 @@ fn check_fire_disarms_check_and_time() {
     let id = task(&env, AgentPolicy::HumanOnly);
     let c = env
         .svc
-        .set_check(&Actor::Human, id, handoff_def(env.l))
+        .set_check(&Actor::Human, id, CheckRole::Ready, handoff_def(env.l))
         .unwrap();
     let tk = env
         .svc
@@ -375,7 +381,7 @@ fn check_match_without_explicit_launcher_uses_the_checks() {
     let m = other_launcher(&env);
     let id = task(&env, AgentPolicy::HumanOnly);
     env.svc
-        .set_check(&Actor::Human, id, handoff_def(m))
+        .set_check(&Actor::Human, id, CheckRole::Ready, handoff_def(m))
         .unwrap();
     let tk = env
         .svc
@@ -390,7 +396,7 @@ fn manual_fire_disarms_armed_check() {
     let id = task(&env, AgentPolicy::HumanOnly);
     let c = env
         .svc
-        .set_check(&Actor::Human, id, handoff_def(env.l))
+        .set_check(&Actor::Human, id, CheckRole::Ready, handoff_def(env.l))
         .unwrap();
     env.svc
         .hand_off(&Actor::Human, id, None, LaunchTrigger::Manual)
@@ -427,7 +433,7 @@ fn agent_can_cancel_check_handoff() {
     let id = task(&env, AgentPolicy::HumanOnly);
     let c = env
         .svc
-        .set_check(&Actor::Human, id, handoff_def(env.l))
+        .set_check(&Actor::Human, id, CheckRole::Ready, handoff_def(env.l))
         .unwrap();
     env.svc.cancel_handoff(&agent(), id).unwrap();
     let ch = env
@@ -467,7 +473,9 @@ fn cancel_without_armed_is_invalid() {
         "no armed hand-off",
     );
     // A plain check is not a hand-off.
-    env.svc.set_check(&Actor::Human, id, plain_def()).unwrap();
+    env.svc
+        .set_check(&Actor::Human, id, CheckRole::Done, plain_def())
+        .unwrap();
     is_invalid(env.svc.cancel_handoff(&agent(), id), "no armed hand-off");
     // A fired hand-off is no longer armed.
     env.svc
@@ -530,16 +538,19 @@ fn agent_reproposal_sends_handoff_check_to_pending() {
     let id = task(&env, AgentPolicy::HumanOnly);
     let c = env
         .svc
-        .set_check(&Actor::Human, id, handoff_def(env.l))
+        .set_check(&Actor::Human, id, CheckRole::Ready, handoff_def(env.l))
         .unwrap();
     assert_eq!(c.approval, ApprovalState::Approved);
-    let p = env.svc.set_check(&agent(), id, handoff_def(m)).unwrap();
+    let p = env
+        .svc
+        .set_check(&agent(), id, CheckRole::Ready, handoff_def(m))
+        .unwrap();
     assert_eq!(p.approval, ApprovalState::Pending);
     let t = detail(&env, id).task;
     assert!(!p.is_runnable_at(&t, t0()));
     let h = env
         .svc
-        .set_check(&Actor::Human, id, handoff_def(m))
+        .set_check(&Actor::Human, id, CheckRole::Ready, handoff_def(m))
         .unwrap();
     assert_eq!(h.approval, ApprovalState::Approved);
     assert_eq!(h.stopped_reason, None);
@@ -551,14 +562,17 @@ fn agent_set_check_keeps_stop_reason_human_clears_it() {
     let env = setup();
     let id = task(&env, AgentPolicy::HumanOnly);
     env.svc
-        .set_check(&Actor::Human, id, handoff_def(env.l))
+        .set_check(&Actor::Human, id, CheckRole::Ready, handoff_def(env.l))
         .unwrap();
     env.svc.cancel_handoff(&Actor::Human, id).unwrap();
-    let p = env.svc.set_check(&agent(), id, handoff_def(env.l)).unwrap();
+    let p = env
+        .svc
+        .set_check(&agent(), id, CheckRole::Ready, handoff_def(env.l))
+        .unwrap();
     assert_eq!(p.stopped_reason, Some(StopReason::Cancelled));
     let h = env
         .svc
-        .set_check(&Actor::Human, id, handoff_def(env.l))
+        .set_check(&Actor::Human, id, CheckRole::Ready, handoff_def(env.l))
         .unwrap();
     assert_eq!(h.stopped_reason, None);
 }
@@ -581,15 +595,17 @@ fn set_check_rejects_unknown_or_disabled_launcher() {
         .unwrap();
     for actor in [Actor::Human, agent()] {
         assert!(matches!(
-            env.svc.set_check(&actor, id, handoff_def(9999)),
+            env.svc
+                .set_check(&actor, id, CheckRole::Ready, handoff_def(9999)),
             Err(Error::Invalid(_))
         ));
         assert!(matches!(
-            env.svc.set_check(&actor, id, handoff_def(disabled.id)),
+            env.svc
+                .set_check(&actor, id, CheckRole::Ready, handoff_def(disabled.id)),
             Err(Error::Invalid(_))
         ));
     }
-    assert!(detail(&env, id).check.is_none());
+    assert!(detail(&env, id).checks.ready.is_none());
 }
 
 #[test]
@@ -619,7 +635,7 @@ fn human_create_with_inline_check_on_disabled_launcher_creates_nothing() {
             source: None,
             agent_policy: Some(AgentPolicy::AgentOk),
         },
-        Some(handoff_def(disabled.id)),
+        Some((CheckRole::Ready, handoff_def(disabled.id))),
     );
     assert!(matches!(r, Err(Error::Invalid(_))), "{r:?}");
     assert!(env
@@ -644,7 +660,11 @@ fn inline_handoff_check_follows_set_check_approval_rules() {
     };
     let (_, c) = env
         .svc
-        .create_task_with_check(&Actor::Human, new(), Some(handoff_def(env.l)))
+        .create_task_with_check(
+            &Actor::Human,
+            new(),
+            Some((CheckRole::Ready, handoff_def(env.l))),
+        )
         .unwrap();
     let c = c.unwrap();
     assert_eq!(c.approval, ApprovalState::Approved);
@@ -654,7 +674,11 @@ fn inline_handoff_check_follows_set_check_approval_rules() {
 
     let (_, c) = env
         .svc
-        .create_task_with_check(&agent(), new(), Some(handoff_def(env.l)))
+        .create_task_with_check(
+            &agent(),
+            new(),
+            Some((CheckRole::Ready, handoff_def(env.l))),
+        )
         .unwrap();
     let c = c.unwrap();
     assert_eq!(c.approval, ApprovalState::Pending);
@@ -732,7 +756,9 @@ fn update_task_enforces_due_change_rule_for_agents() {
             },
         )
         .unwrap();
-    env.svc.set_check(&Actor::Human, id, plain_def()).unwrap();
+    env.svc
+        .set_check(&Actor::Human, id, CheckRole::Done, plain_def())
+        .unwrap();
     env.svc.claim_task(&agent(), id).unwrap();
     let set_due = |d: Option<DateTime<Utc>>| {
         env.svc.update_task(
@@ -796,16 +822,20 @@ fn check_trigger_requires_an_approved_running_handoff_check() {
     };
     // Pending agent proposal: never fires.
     let a = task(&env, AgentPolicy::HumanOnly);
-    env.svc.set_check(&agent(), a, handoff_def(env.l)).unwrap();
+    env.svc
+        .set_check(&agent(), a, CheckRole::Ready, handoff_def(env.l))
+        .unwrap();
     assert!(matches!(fire(a, None), Err(Error::Invalid(_))));
     // A plain check doesn't hand off.
     let b = task(&env, AgentPolicy::HumanOnly);
-    env.svc.set_check(&Actor::Human, b, plain_def()).unwrap();
+    env.svc
+        .set_check(&Actor::Human, b, CheckRole::Done, plain_def())
+        .unwrap();
     assert!(matches!(fire(b, Some(env.l)), Err(Error::Invalid(_))));
     // Approved, but asked for a different launcher than approved.
     let c = task(&env, AgentPolicy::HumanOnly);
     env.svc
-        .set_check(&Actor::Human, c, handoff_def(env.l))
+        .set_check(&Actor::Human, c, CheckRole::Ready, handoff_def(env.l))
         .unwrap();
     assert!(matches!(fire(c, Some(m)), Err(Error::Invalid(_))));
     // Cancelled check.
@@ -824,7 +854,7 @@ fn check_trigger_requires_an_approved_running_handoff_check() {
         )
         .unwrap();
     env.svc
-        .set_check(&Actor::Human, d, handoff_def(env.l))
+        .set_check(&Actor::Human, d, CheckRole::Ready, handoff_def(env.l))
         .unwrap();
     env.clock.set(later());
     assert!(matches!(fire(d, None), Err(Error::Invalid(_))));
@@ -838,7 +868,10 @@ fn check_trigger_requires_an_approved_running_handoff_check() {
 fn approving_rejected_handoff_check_respects_time_handoff() {
     let env = setup();
     let id = task(&env, AgentPolicy::HumanOnly);
-    let c = env.svc.set_check(&agent(), id, handoff_def(env.l)).unwrap();
+    let c = env
+        .svc
+        .set_check(&agent(), id, CheckRole::Ready, handoff_def(env.l))
+        .unwrap();
     env.svc.reject_check(&Actor::Human, c.id).unwrap();
     env.svc
         .set_handoff(&Actor::Human, id, later(), None)
@@ -861,7 +894,10 @@ fn approving_rejected_handoff_check_with_disabled_launcher_is_invalid() {
     let env = setup();
     let m = other_launcher(&env);
     let id = task(&env, AgentPolicy::HumanOnly);
-    let c = env.svc.set_check(&agent(), id, handoff_def(m)).unwrap();
+    let c = env
+        .svc
+        .set_check(&agent(), id, CheckRole::Ready, handoff_def(m))
+        .unwrap();
     env.svc.reject_check(&Actor::Human, c.id).unwrap();
     // A rejected check doesn't hold its launcher in use.
     env.svc
@@ -904,11 +940,14 @@ fn approving_after_cancel_clears_stop_and_runs() {
     let env = setup();
     let id = task(&env, AgentPolicy::HumanOnly);
     env.svc
-        .set_check(&Actor::Human, id, handoff_def(env.l))
+        .set_check(&Actor::Human, id, CheckRole::Ready, handoff_def(env.l))
         .unwrap();
     env.svc.cancel_handoff(&agent(), id).unwrap();
     // The agent re-proposes a plain check; the stop stays while pending.
-    let p = env.svc.set_check(&agent(), id, plain_def()).unwrap();
+    let p = env
+        .svc
+        .set_check(&agent(), id, CheckRole::Ready, plain_def())
+        .unwrap();
     assert_eq!(p.stopped_reason, Some(StopReason::Cancelled));
     let c = env
         .svc
@@ -927,7 +966,7 @@ fn approving_after_fired_handoff_rearms() {
     let id = task(&env, AgentPolicy::HumanOnly);
     let c = env
         .svc
-        .set_check(&Actor::Human, id, handoff_def(env.l))
+        .set_check(&Actor::Human, id, CheckRole::Ready, handoff_def(env.l))
         .unwrap();
     let tk = env
         .svc
@@ -940,7 +979,10 @@ fn approving_after_fired_handoff_rearms() {
     env.svc
         .finish_launch(tk.run_id, run_out(Some(0), "", false), false)
         .unwrap();
-    let p = env.svc.set_check(&agent(), id, handoff_def(env.l)).unwrap();
+    let p = env
+        .svc
+        .set_check(&agent(), id, CheckRole::Ready, handoff_def(env.l))
+        .unwrap();
     assert_eq!(p.stopped_reason, Some(StopReason::HandedOff));
     let a = env
         .svc
@@ -960,7 +1002,10 @@ fn arming_is_refused_while_a_launch_runs() {
     let env = setup();
     let id = task(&env, AgentPolicy::HumanOnly);
     // An agent proposal (pending) made before the launch.
-    let p = env.svc.set_check(&agent(), id, handoff_def(env.l)).unwrap();
+    let p = env
+        .svc
+        .set_check(&agent(), id, CheckRole::Ready, handoff_def(env.l))
+        .unwrap();
     let tk = env
         .svc
         .hand_off(&Actor::Human, id, None, LaunchTrigger::Manual)
@@ -970,7 +1015,8 @@ fn arming_is_refused_while_a_launch_runs() {
         "launch is still running",
     );
     is_invalid(
-        env.svc.set_check(&Actor::Human, id, handoff_def(env.l)),
+        env.svc
+            .set_check(&Actor::Human, id, CheckRole::Ready, handoff_def(env.l)),
         "launch is still running",
     );
     is_invalid(
@@ -979,7 +1025,9 @@ fn arming_is_refused_while_a_launch_runs() {
         "launch is still running",
     );
     // A plain check is not a hand-off: allowed.
-    env.svc.set_check(&Actor::Human, id, plain_def()).unwrap();
+    env.svc
+        .set_check(&Actor::Human, id, CheckRole::Done, plain_def())
+        .unwrap();
     env.svc
         .finish_launch(tk.run_id, run_out(Some(0), "", false), false)
         .unwrap();
@@ -1282,7 +1330,7 @@ fn check_armed_pins_project() {
     let id = project_task(&env, Some("London"), AgentPolicy::AgentOk);
     let c = env
         .svc
-        .set_check(&Actor::Human, id, handoff_def(env.l))
+        .set_check(&Actor::Human, id, CheckRole::Ready, handoff_def(env.l))
         .unwrap();
     assert_eq!(
         detail(&env, id).task.handoff.project.as_deref(),

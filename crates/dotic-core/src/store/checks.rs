@@ -157,6 +157,14 @@ pub fn get_checks_for_task(tx: &Transaction, task_id: i64) -> Result<Vec<Check>>
     rows.map(|r| r?).collect()
 }
 
+/// Every check of `role`, oldest first.
+pub fn list_by_role(tx: &Transaction, role: CheckRole) -> Result<Vec<Check>> {
+    let sql = format!("SELECT {CHECK_COLS} FROM checks WHERE role = ?1 ORDER BY id");
+    let mut stmt = tx.prepare(&sql)?;
+    let rows = stmt.query_map([role_str(role)], |r| Ok(row_to_check(r)))?;
+    rows.map(|r| r?).collect()
+}
+
 /// Deletes the check; its runs go with it (`ON DELETE CASCADE`).
 pub fn delete_check(tx: &Transaction, id: i64) -> Result<()> {
     if tx.execute("DELETE FROM checks WHERE id = ?1", [id])? == 0 {

@@ -104,7 +104,7 @@ fn mk_check(env: &Env, due_at: Option<DateTime<Utc>>) -> (i64, i64) {
     let id = task(env, due_at);
     let c = env
         .svc
-        .set_check(&Actor::Human, id, handoff_def(env.l))
+        .set_check(&Actor::Human, id, CheckRole::Ready, handoff_def(env.l))
         .unwrap();
     (id, c.id)
 }
@@ -729,7 +729,7 @@ async fn launcher_changed_mid_run_is_silent() {
     edit_mid_run(|env, id| {
         let m = add_launcher(env, "M", "other {id}");
         env.svc
-            .set_check(&Actor::Human, id, handoff_def(m))
+            .set_check(&Actor::Human, id, CheckRole::Ready, handoff_def(m))
             .unwrap();
     })
     .await;
@@ -742,7 +742,9 @@ async fn command_changed_mid_run_is_silent_then_new_check_hands_off() {
             command: Some("echo changed".into()),
             ..handoff_def(env.l)
         };
-        env.svc.set_check(&Actor::Human, id, d).unwrap();
+        env.svc
+            .set_check(&Actor::Human, id, CheckRole::Ready, d)
+            .unwrap();
     })
     .await;
     // The edited definition still hands off on its own first match.
@@ -845,5 +847,159 @@ async fn project_change_after_arming_fails_the_launch() {
         vec![format!(
             "⚠️ Launch failed for #{id}: project changed since the hand-off was armed — re-arm it"
         )]
+    );
+}
+
+fn block(env: &Env, id: i64, by: i64) {
+    env.svc
+        .add_blockers(
+            &Actor::Human,
+            id,
+            vec![dotic_core::prs::BlockerRef::Task(by)],
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn commandless_ready_fires_when_last_blocker_done() {
+    let env = setup();
+    let id = task(&env, None);
+    let b1 = task(&env, None);
+    let b2 = task(&env, None);
+    block(&env, id, b1);
+    block(&env, id, b2);
+    let d = CheckDef {
+        command: None,
+        ..handoff_def(env.l)
+    };
+    let c = env
+        .svc
+        .set_check(&Actor::Human, id, CheckRole::Ready, d)
+        .unwrap();
+    step(&env).await;
+    assert!(env.runner.commands().is_empty(), "still blocked");
+    env.svc.complete_task(&Actor::Human, b1).unwrap();
+    step(&env).await;
+    assert!(env.runner.commands().is_empty(), "still blocked by #{b2}");
+    env.svc.complete_task(&Actor::Human, b2).unwrap();
+    tick(&env).await;
+    // Only the launch ran: a command-less check never goes through the runner.
+    assert_eq!(env.runner.commands(), vec![format!("run {id}")]);
+    assert_eq!(runs(&env, id)[0].trigger, LaunchTrigger::CheckMatch);
+    assert_eq!(
+        get_check(&env, c.id).stopped_reason,
+        Some(StopReason::HandedOff)
+    );
+    assert_eq!(get_task(&env, id).agent_policy, AgentPolicy::AgentOk);
+    for _ in 0..3 {
+        step(&env).await;
+    }
+    assert_eq!(env.runner.commands().len(), 1, "fires once");
+}
+
+#[tokio::test]
+async fn commandless_ready_refused_is_marked_failed_and_announced() {
+    let env = setup();
+    let id = task(&env, None);
+    let b = task(&env, None);
+    block(&env, id, b);
+    let d = CheckDef {
+        command: None,
+        ..handoff_def(env.l)
+    };
+    let c = env
+        .svc
+        .set_check(&Actor::Human, id, CheckRole::Ready, d)
+        .unwrap();
+    // Moving the task to another project after arming refuses the hand-off.
+    env.svc
+        .update_task(
+            &Actor::Human,
+            id,
+            TaskPatch {
+                project: Some(Some("elsewhere".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    env.svc.complete_task(&Actor::Human, b).unwrap();
+    tick(&env).await;
+    assert!(env.runner.commands().is_empty());
+    assert_eq!(get_task(&env, id).handoff.state, HandoffState::Failed);
+    assert_eq!(
+        get_check(&env, c.id).stopped_reason,
+        Some(StopReason::HandedOff)
+    );
+    assert!(
+        bodies(&env)
+            .iter()
+            .any(|x| x.starts_with(&format!("⚠️ Launch failed for #{id}"))),
+        "{:?}",
+        bodies(&env)
+    );
+    tick(&env).await;
+    assert_eq!(
+        bodies(&env).iter().filter(|x| x.starts_with("⚠️")).count(),
+        1,
+        "announced once"
+    );
+}
+
+#[tokio::test]
+async fn time_handoff_waits_while_blocked() {
+    let env = setup();
+    let id = task(&env, None);
+    let b = task(&env, None);
+    arm_time(&env, id, t0() + Duration::minutes(1));
+    block(&env, id, b);
+    env.clock.advance(Duration::minutes(5));
+    let r = tick(&env).await;
+    assert_eq!(r.launches, 0);
+    assert!(env.runner.commands().is_empty());
+    assert_eq!(get_task(&env, id).handoff.state, HandoffState::Scheduled);
+    env.svc.complete_task(&Actor::Human, b).unwrap();
+    let r = tick(&env).await;
+    assert_eq!(r.launches, 1);
+    assert_eq!(env.runner.commands(), vec![format!("run {id}")]);
+}
+
+#[tokio::test]
+async fn migrated_ready_check_still_hands_off() {
+    let env = setup_with(FakeRunner::with_exit_codes(&[0, 0]));
+    let id = task(&env, None);
+    // A pre-008 hand-off check as migration 008 leaves it: role ready, its
+    // approval and hash untouched.
+    let d = handoff_def(env.l);
+    let cid = env
+        .store
+        .tx(|tx| {
+            cdb::insert_check(
+                tx,
+                &Check {
+                    id: 0,
+                    task_id: id,
+                    role: CheckRole::Ready,
+                    approval: ApprovalState::Approved,
+                    approved_hash: Some(def_hash(&d)),
+                    approved_at: Some(t0()),
+                    proposed_by: Actor::Human,
+                    paused: false,
+                    last_match: None,
+                    next_run_at: Some(t0() + Duration::seconds(300)),
+                    stopped_reason: None,
+                    run_requested: false,
+                    def: d,
+                },
+            )
+        })
+        .unwrap();
+    step(&env).await;
+    assert_eq!(
+        env.runner.commands(),
+        vec!["echo hi".to_string(), format!("run {id}")]
+    );
+    assert_eq!(
+        get_check(&env, cid).stopped_reason,
+        Some(StopReason::HandedOff)
     );
 }

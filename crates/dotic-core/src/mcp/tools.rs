@@ -3,7 +3,7 @@
 //! The actor always comes from the verified token (`auth::layer`), never
 //! from tool arguments.
 
-use crate::checks::{ApprovalState, Check, CheckDef, StopReason};
+use crate::checks::{ApprovalState, Check, CheckDef, CheckRole, StopReason};
 pub use crate::error::error_text;
 use crate::proposals::{Proposal, ProposalField, ProposalState};
 use crate::service::{
@@ -355,7 +355,12 @@ impl AgentTaskView {
                 .into_iter()
                 .map(|e| AgentActivityEntry::new(e, human_only))
                 .collect(),
-            check: d.check.map(|c| AgentCheckView::new(c, names)),
+            // Interim (Task 8 shows both roles): the ready check, else the done check.
+            check: d
+                .checks
+                .ready
+                .or(d.checks.done)
+                .map(|c| AgentCheckView::new(c, names)),
             pending_proposal: d.proposals.into_iter().next(),
             last_decided_proposal: d.last_decided_proposal,
         }
@@ -526,7 +531,8 @@ impl DoticTools {
             let check = match (check, handoff_launcher) {
                 (Some(mut def), name) => {
                     resolve_handoff_launcher(&svc, actor, &mut def, name, &scope)?;
-                    Some(def)
+                    // Interim (Task 8 adds `role`): the role follows the mode.
+                    Some((CheckRole::default_for(def.notify_mode), def))
                 }
                 (None, Some(_)) => {
                     return Err(Error::Invalid(
@@ -650,7 +656,9 @@ impl DoticTools {
             let mut check = a.check;
             let scope = LauncherScope::Task(a.task_id);
             resolve_handoff_launcher(&svc, actor, &mut check, a.handoff_launcher, &scope)?;
-            let c = svc.set_check(actor, a.task_id, check)?;
+            // Interim (Task 8 adds `role`): the role follows the mode.
+            let role = CheckRole::default_for(check.notify_mode);
+            let c = svc.set_check(actor, a.task_id, role, check)?;
             Ok(AgentCheckView::new(c, &launcher_names(&svc, actor)?))
         })
         .await

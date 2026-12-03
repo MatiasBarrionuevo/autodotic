@@ -74,7 +74,10 @@ fn exit_nonzero() -> Vec<Condition> {
 /// Human-set (hence approved) check on a new task.
 fn mk_check(env: &Env, d: CheckDef) -> (i64, i64) {
     let t = env.svc.create_task(&Actor::Human, nt("Deploy")).unwrap();
-    let c = env.svc.set_check(&Actor::Human, t.id, d).unwrap();
+    let c = env
+        .svc
+        .set_check(&Actor::Human, t.id, CheckRole::Done, d)
+        .unwrap();
     (t.id, c.id)
 }
 
@@ -128,6 +131,7 @@ async fn pending_check_never_runs() {
         .set_check(
             &Actor::Agent("a".into()),
             t.id,
+            CheckRole::Done,
             def(NotifyMode::Always, vec![]),
         )
         .unwrap();
@@ -208,7 +212,10 @@ async fn once_check_has_no_next_run_after_firing() {
     d.schedule = Some(Schedule::Once {
         at: env.clock.now() + Duration::minutes(1),
     });
-    let c = env.svc.set_check(&Actor::Human, t.id, d).unwrap();
+    let c = env
+        .svc
+        .set_check(&Actor::Human, t.id, CheckRole::Done, d)
+        .unwrap();
     env.clock.advance(Duration::minutes(2));
     assert_eq!(tick(&env).await.runs, 1);
     assert_eq!(get(&env, c.id).next_run_at, None);
@@ -221,7 +228,10 @@ async fn commandless_check_just_notifies() {
     let t = env.svc.create_task(&Actor::Human, nt("Stretch")).unwrap();
     let mut d = def(NotifyMode::Always, vec![]);
     d.command = None;
-    let c = env.svc.set_check(&Actor::Human, t.id, d).unwrap();
+    let c = env
+        .svc
+        .set_check(&Actor::Human, t.id, CheckRole::Done, d)
+        .unwrap();
     env.clock.advance(Duration::seconds(301));
     let r = tick(&env).await;
     assert_eq!((r.runs, r.notifications), (1, 1));
@@ -248,7 +258,7 @@ async fn agent_reminder_runs_only_after_approval_and_never_when_rejected() {
     d.command = None;
     let c = env
         .svc
-        .set_check(&Actor::Agent("a".into()), t.id, d)
+        .set_check(&Actor::Agent("a".into()), t.id, CheckRole::Done, d)
         .unwrap();
     assert_eq!(c.approval, ApprovalState::Pending);
     let r = step(&env).await;
@@ -321,7 +331,7 @@ async fn def_changed_between_selection_and_run_is_skipped() {
     evil.command = Some("rm -rf ~".into());
     let swapped = env
         .svc
-        .set_check(&Actor::Agent("a".into()), t, evil)
+        .set_check(&Actor::Agent("a".into()), t, CheckRole::Done, evil)
         .unwrap();
     assert_eq!(swapped.approval, ApprovalState::Pending);
     // set_check reset next_run_at; force it due again so only the
@@ -597,7 +607,9 @@ async fn agent_proposal_notifies_that_approval_is_needed() {
     let agent = Actor::Agent("claude-code".into());
     let mut d = def(NotifyMode::OnMatch, vec![]);
     d.command = Some("df -h /".into());
-    env.svc.set_check(&agent, t.id, d.clone()).unwrap();
+    env.svc
+        .set_check(&agent, t.id, CheckRole::Done, d.clone())
+        .unwrap();
     assert_eq!(tick(&env).await.notifications, 1);
     assert_eq!(
         notes_of(&env),
@@ -611,7 +623,7 @@ async fn agent_proposal_notifies_that_approval_is_needed() {
     assert_eq!(tick(&env).await.notifications, 0);
     // A changed proposal notifies again.
     d.command = Some("df -h /home".into());
-    env.svc.set_check(&agent, t.id, d).unwrap();
+    env.svc.set_check(&agent, t.id, CheckRole::Done, d).unwrap();
     assert_eq!(tick(&env).await.notifications, 1);
 }
 
@@ -663,7 +675,7 @@ async fn human_checks_and_reminder_proposals_are_described() {
     d.command = None;
     d.schedule = Some(Schedule::Interval { every_secs: 3600 });
     env.svc
-        .set_check(&Actor::Agent("cursor".into()), t.id, d)
+        .set_check(&Actor::Agent("cursor".into()), t.id, CheckRole::Done, d)
         .unwrap();
     tick(&env).await;
     let approvals: Vec<_> = notes_of(&env)
@@ -686,7 +698,12 @@ async fn due_notice_mentions_stopped_check() {
     n.due_at = Some(env.clock.now() + Duration::minutes(30));
     let t = env.svc.create_task(&Actor::Human, n).unwrap();
     env.svc
-        .set_check(&Actor::Human, t.id, def(NotifyMode::Always, vec![]))
+        .set_check(
+            &Actor::Human,
+            t.id,
+            CheckRole::Done,
+            def(NotifyMode::Always, vec![]),
+        )
         .unwrap();
     env.clock.advance(Duration::minutes(31));
     tick(&env).await;
@@ -710,7 +727,12 @@ async fn due_notice_plain_when_check_matched() {
     let t = env.svc.create_task(&Actor::Human, n).unwrap();
     let c = env
         .svc
-        .set_check(&Actor::Human, t.id, def(NotifyMode::Always, vec![]))
+        .set_check(
+            &Actor::Human,
+            t.id,
+            CheckRole::Done,
+            def(NotifyMode::Always, vec![]),
+        )
         .unwrap();
     env.store
         .tx(|tx| {
@@ -733,7 +755,9 @@ async fn due_notice_plain_for_reminder_check() {
     let mut d = def(NotifyMode::Always, vec![]);
     d.command = None;
     d.schedule = Some(Schedule::Interval { every_secs: 3600 });
-    env.svc.set_check(&Actor::Human, t.id, d).unwrap();
+    env.svc
+        .set_check(&Actor::Human, t.id, CheckRole::Done, d)
+        .unwrap();
     env.clock.advance(Duration::minutes(31));
     tick(&env).await;
     assert!(notes_of(&env).contains(&("Stretch".to_string(), "📅 due".to_string())));

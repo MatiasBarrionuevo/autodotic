@@ -247,7 +247,9 @@ fn mixed_source_and_notes() {
 fn approve_applies_as_human_with_side_effects() {
     let env = setup();
     let id = human_only_task(&env);
-    env.svc.set_check(H, id, plain_check()).unwrap();
+    env.svc
+        .set_check(H, id, CheckRole::Done, plain_check())
+        .unwrap();
     env.svc
         .create_launcher(
             H,
@@ -287,7 +289,7 @@ fn approve_applies_as_human_with_side_effects() {
     assert_eq!(t.handoff.state, HandoffState::None);
     let d = env.svc.get_task(H, id).unwrap();
     assert_eq!(d.task, t);
-    assert!(d.check.unwrap().paused);
+    assert!(d.checks.done.unwrap().paused);
     assert!(d.proposals.is_empty());
     let tail: Vec<_> = d.activity.iter().rev().take(4).rev().collect();
     let names: Vec<_> = tail.iter().map(|e| e.action.as_str()).collect();
@@ -598,7 +600,9 @@ fn list_open_proposals_reports_staleness_and_checks() {
     let env = setup();
     let x = human_only_task(&env);
     let y = human_only_task(&env);
-    env.svc.set_check(H, y, plain_check()).unwrap();
+    env.svc
+        .set_check(H, y, CheckRole::Done, plain_check())
+        .unwrap();
     proposed(env.svc.edit_task(&agent("cc"), x, notes("x")));
     proposed(env.svc.edit_task(&agent("cc"), y, notes("y")));
     env.svc.update_task(H, x, notes("human")).unwrap();
@@ -870,7 +874,9 @@ fn due_change_proposal_ignores_agent_due_rule() {
     let mut n = nt("work");
     n.due_at = Some(t0() + Duration::hours(1));
     let id = env.svc.create_task(H, n).unwrap().id;
-    env.svc.set_check(H, id, plain_check()).unwrap();
+    env.svc
+        .set_check(H, id, CheckRole::Done, plain_check())
+        .unwrap();
     let later = t0() + Duration::days(1);
     let v = proposed(env.svc.edit_task(
         &agent("cc"),

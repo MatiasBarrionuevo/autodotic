@@ -116,12 +116,15 @@ fn handoff_def(mode: NotifyMode, command: Option<&str>, launcher: Option<i64>) -
 
 #[test]
 fn validate_enforces_handoff_launcher_rules() {
+    use checks::CheckRole::{Done, Ready};
     use NotifyMode::*;
-    assert!(checks::validate(&handoff_def(OnMatchHandoff, Some("true"), Some(1))).is_ok());
-    assert!(checks::validate(&handoff_def(OnMatchHandoff, None, Some(1))).is_err());
-    assert!(checks::validate(&handoff_def(OnMatchHandoff, Some("true"), None)).is_err());
-    assert!(checks::validate(&handoff_def(OnMatch, Some("true"), Some(1))).is_err());
-    assert!(checks::validate(&handoff_def(Always, Some("true"), None)).is_ok());
+    assert!(checks::validate(&handoff_def(OnMatchHandoff, Some("true"), Some(1)), Ready).is_ok());
+    // A command-less hand-off waits for blockers: ready checks only.
+    assert!(checks::validate(&handoff_def(OnMatchHandoff, None, Some(1)), Ready).is_ok());
+    assert!(checks::validate(&handoff_def(OnMatchHandoff, None, Some(1)), Done).is_err());
+    assert!(checks::validate(&handoff_def(OnMatchHandoff, Some("true"), None), Ready).is_err());
+    assert!(checks::validate(&handoff_def(OnMatch, Some("true"), Some(1)), Done).is_err());
+    assert!(checks::validate(&handoff_def(Always, Some("true"), None), Done).is_ok());
 }
 
 #[test]

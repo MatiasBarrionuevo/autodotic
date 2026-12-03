@@ -5,7 +5,7 @@ use crate::settings::Settings;
 use crate::startup::McpServer;
 use crate::{notifier, tray};
 use chrono::{DateTime, Utc};
-use dotic_core::checks::{Check, CheckDef, CheckRun};
+use dotic_core::checks::{Check, CheckDef, CheckRole, CheckRun};
 use dotic_core::launch_mcp;
 use dotic_core::launchers::{LaunchRun, LaunchTrigger, Launcher};
 use dotic_core::projects::{Project, TaskWorkspace};
@@ -231,7 +231,8 @@ impl From<TaskDetail> for TaskDetailDto {
             task: d.task,
             comments: d.comments,
             activity: d.activity,
-            check: d.check.map(CheckDto::from),
+            // Interim (Task 9 shows both roles): the ready check, else the done check.
+            check: d.checks.ready.or(d.checks.done).map(CheckDto::from),
             proposals: d.proposals,
         }
     }
@@ -407,7 +408,12 @@ pub async fn set_check(
     task_id: i64,
     def: CheckDef,
 ) -> CmdResult<CheckDto> {
-    let c = state.service.set_check(&HUMAN, task_id, def).map_err(err)?;
+    // Interim (Task 9 adds `role`): the role follows the mode.
+    let role = CheckRole::default_for(def.notify_mode);
+    let c = state
+        .service
+        .set_check(&HUMAN, task_id, role, def)
+        .map_err(err)?;
     publish_change(&app);
     Ok(c.into())
 }

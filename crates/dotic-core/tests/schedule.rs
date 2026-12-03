@@ -62,8 +62,8 @@ fn once_in_past_is_none() {
 
 #[test]
 fn validate_rejects_bad_regex_cron_and_short_interval() {
-    assert!(validate(&def(Schedule::Interval { every_secs: 60 })).is_ok());
-    let bad = |d: CheckDef| matches!(validate(&d), Err(Error::Invalid(_)));
+    assert!(validate(&def(Schedule::Interval { every_secs: 60 }), CheckRole::Done).is_ok());
+    let bad = |d: CheckDef| matches!(validate(&d, CheckRole::Done), Err(Error::Invalid(_)));
     assert!(bad(def(Schedule::Interval { every_secs: 59 })));
     assert!(bad(def(Schedule::Cron {
         expr: "not a cron".into()
@@ -71,7 +71,7 @@ fn validate_rejects_bad_regex_cron_and_short_interval() {
     let mut d = def(Schedule::Cron {
         expr: "*/15 * * * *".into(),
     });
-    assert!(validate(&d).is_ok());
+    assert!(validate(&d, CheckRole::Done).is_ok());
     d.conditions = vec![Condition::Regex {
         pattern: "(".into(),
     }];
@@ -88,7 +88,7 @@ fn validate_rejects_bad_regex_cron_and_short_interval() {
     d.timeout_secs = 3601;
     assert!(bad(d.clone()));
     d.timeout_secs = 3600;
-    assert!(validate(&d).is_ok());
+    assert!(validate(&d, CheckRole::Done).is_ok());
 }
 
 #[test]
@@ -100,6 +100,9 @@ fn validate_rejects_non_finite_number_value() {
             op: CmpOp::Gt,
             value: v,
         }];
-        assert!(matches!(validate(&d), Err(Error::Invalid(_))), "{v}");
+        assert!(
+            matches!(validate(&d, CheckRole::Done), Err(Error::Invalid(_))),
+            "{v}"
+        );
     }
 }

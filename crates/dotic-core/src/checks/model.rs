@@ -136,6 +136,17 @@ pub enum CheckRole {
     Done,
 }
 
+impl CheckRole {
+    /// The role for a definition given without one, as migration 008
+    /// assigned them: a hand-off check is a ready check, any other a done check.
+    pub fn default_for(mode: NotifyMode) -> CheckRole {
+        match mode {
+            NotifyMode::OnMatchHandoff => CheckRole::Ready,
+            _ => CheckRole::Done,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalState {
@@ -188,6 +199,22 @@ impl Check {
         self.is_runnable()
             && self.stopped_reason.is_none()
             && (self.run_requested || task.due_at.is_none_or(|d| now < d))
+    }
+}
+
+impl CheckDef {
+    /// A hand-off without a command: it fires as soon as the task is
+    /// unblocked, never runs, and its schedule is ignored.
+    pub fn hands_off_when_unblocked(&self) -> bool {
+        self.command.is_none() && self.notify_mode == NotifyMode::OnMatchHandoff
+    }
+
+    /// When a newly set or approved definition first runs, from `now`.
+    pub fn first_run(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        if self.hands_off_when_unblocked() {
+            return None;
+        }
+        self.schedule.as_ref().and_then(|s| super::next_run(s, now))
     }
 }
 

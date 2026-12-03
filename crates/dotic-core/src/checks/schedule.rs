@@ -2,7 +2,7 @@ use chrono::{DateTime, Duration, Local, Utc};
 use croner::{parser::CronParser, Cron};
 use regex::Regex;
 
-use super::model::{CheckDef, Condition, NotifyMode, Schedule};
+use super::model::{CheckDef, CheckRole, Condition, NotifyMode, Schedule};
 use crate::error::Error;
 
 fn parse_cron(expr: &str) -> Result<Cron, Error> {
@@ -12,7 +12,9 @@ fn parse_cron(expr: &str) -> Result<Cron, Error> {
         .map_err(|e| Error::Invalid(format!("bad cron expression {expr:?}: {e}")))
 }
 
-pub fn validate(def: &CheckDef) -> Result<(), Error> {
+/// Checks `def` on its own and for `role`. Rules that depend on the task
+/// (a command-less hand-off needs a blocker) are the service's.
+pub fn validate(def: &CheckDef, role: CheckRole) -> Result<(), Error> {
     match &def.schedule {
         None | Some(Schedule::Once { .. }) => {}
         Some(Schedule::Interval { every_secs }) => {
@@ -44,10 +46,31 @@ pub fn validate(def: &CheckDef) -> Result<(), Error> {
             "timeout_secs must be between 1 and 3600".into(),
         ));
     }
-    if def.notify_mode == NotifyMode::OnMatchHandoff {
-        if def.command.is_none() {
-            return Err(Error::Invalid("on_match_handoff requires a command".into()));
+    match (def.notify_mode, role) {
+        (NotifyMode::OnMatchComplete, CheckRole::Ready) => {
+            return Err(Error::Invalid(
+                "on_match_complete is only for a done check".into(),
+            ));
         }
+        (NotifyMode::OnMatchComplete, _) if def.command.is_none() => {
+            return Err(Error::Invalid(
+                "on_match_complete requires a command".into(),
+            ));
+        }
+        (NotifyMode::OnMatchHandoff, CheckRole::Done) => {
+            return Err(Error::Invalid(
+                "on_match_handoff is only for a ready check".into(),
+            ));
+        }
+        _ => {}
+    }
+    // A command-less hand-off waits for blockers, so its schedule is ignored.
+    if def.command.is_none() && !def.hands_off_when_unblocked() && def.schedule.is_none() {
+        return Err(Error::Invalid(
+            "a check without a command needs a schedule".into(),
+        ));
+    }
+    if def.notify_mode == NotifyMode::OnMatchHandoff {
         if def.handoff_launcher_id.is_none() {
             return Err(Error::Invalid(
                 "on_match_handoff requires handoff_launcher_id".into(),

@@ -266,7 +266,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_check_now_runs_immediately_and_records_a_run() {
-        use dotic_core::checks::{CheckDef, Combinator, NotifyMode, Schedule};
+        use dotic_core::checks::{CheckDef, CheckRole, Combinator, NotifyMode, Schedule};
         use dotic_core::service::NewTask;
         use dotic_core::Actor;
         let dir = tempfile::tempdir().unwrap();
@@ -299,7 +299,10 @@ mod tests {
             timeout_secs: 10,
             handoff_launcher_id: None,
         };
-        let check = core.service.set_check(&Actor::Human, task.id, def).unwrap();
+        let check = core
+            .service
+            .set_check(&Actor::Human, task.id, CheckRole::Done, def)
+            .unwrap();
         let before = core.service.data_fingerprint().unwrap();
 
         run_check_now(&core.service, &core.scheduler_ref, check.id)
@@ -319,7 +322,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_check_now_refuses_pending_check() {
-        use dotic_core::checks::{CheckDef, Combinator, NotifyMode, Schedule};
+        use dotic_core::checks::{CheckDef, CheckRole, Combinator, NotifyMode, Schedule};
         use dotic_core::service::NewTask;
         use dotic_core::Actor;
         let dir = tempfile::tempdir().unwrap();
@@ -348,7 +351,10 @@ mod tests {
             handoff_launcher_id: None,
         };
         let agent = Actor::Agent("cc".into());
-        let check = core.service.set_check(&agent, task.id, def).unwrap();
+        let check = core
+            .service
+            .set_check(&agent, task.id, CheckRole::Done, def)
+            .unwrap();
         assert!(run_check_now(&core.service, &core.scheduler_ref, check.id).is_err());
         let runs = core
             .service

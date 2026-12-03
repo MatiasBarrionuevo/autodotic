@@ -145,7 +145,7 @@ pub fn refresh(app: &AppHandle) {
 mod tests {
     use super::*;
     use chrono::{Duration, TimeZone};
-    use dotic_core::checks::{CheckDef, Combinator, NotifyMode, Schedule};
+    use dotic_core::checks::{CheckDef, CheckRole, Combinator, NotifyMode, Schedule};
     use dotic_core::service::{NewTask, TaskPatch};
     use dotic_core::{Store, SystemClock};
     use std::sync::Arc;
@@ -193,7 +193,8 @@ mod tests {
             handoff_launcher_id: None,
         };
         let t = task(&svc, "proposed", None);
-        svc.set_check(&Actor::Agent("cc".into()), t, def).unwrap();
+        svc.set_check(&Actor::Agent("cc".into()), t, CheckRole::Done, def)
+            .unwrap();
 
         assert_eq!(
             counts(&svc, eod).unwrap(),
@@ -228,7 +229,7 @@ mod tests {
         };
         // One task with a pending check and two proposals counts once.
         let both = task(&svc, "both", None);
-        svc.set_check(&agent, both, def).unwrap();
+        svc.set_check(&agent, both, CheckRole::Done, def).unwrap();
         svc.edit_task(&agent, both, edit("a")).unwrap();
         svc.edit_task(
             &agent,
