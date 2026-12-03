@@ -14,7 +14,10 @@ use chrono::{DateTime, Utc};
 use rusqlite::Transaction;
 use std::path::{Path, PathBuf};
 
-use super::WorkspacePlan;
+use super::fields::{ensure_branch, generate_branch};
+use super::{load, log, WorkspacePlan};
+
+const NO_OWNER_HANDOFF: &str = "set your branch prefix in Settings before handing off repo tasks";
 
 /// Logs a workspace action on its task by the app, with the workspace (and
 /// the keep reason, when there is one) as `after`.
@@ -65,16 +68,74 @@ impl Service {
         })
     }
 
-    /// Records the worktree just made at `path`: the task's live row for the
-    /// repo when it points there (setup must run again: the folder is new),
-    /// else a new row (logged `workspace_created`). A live row elsewhere (the
-    /// project was renamed) is marked removed first.
+    /// The branch a new worktree of the task is made on (§6.4), or the
+    /// launch's failure copy (without the `#N: ` the notification adds).
+    /// Needs an owner. Generates the branch when the task has none (logged
+    /// `branch_set` by the app), regenerates a stale generated one unless a
+    /// live workspace locks it, and refuses a written one that no longer
+    /// matches the convention.
+    pub fn prepare_branch_for_handoff(&self, task_id: i64) -> std::result::Result<String, String> {
+        let Some(owner) = self.branch_owner() else {
+            return Err(NO_OWNER_HANDOFF.into());
+        };
+        let now = self.clock.now();
+        self.store
+            .tx(|tx| {
+                let before = load(tx, task_id)?;
+                let mut t = before.clone();
+                ensure_branch(tx, &mut t, &owner)?;
+                if t.branch.is_none() {
+                    // Only a live row whose worktree is being re-created locks
+                    // a task that has no branch: nothing in use to protect.
+                    generate_branch(tx, &mut t, &owner)?;
+                }
+                let Some(b) = t.branch.clone() else {
+                    return Err(Error::Invalid("the task has no branch".into()));
+                };
+                if !t.branch_generated
+                    && crate::branch::check_pattern(&b, &owner, t.ticket.as_deref()).is_err()
+                {
+                    return Ok(Err(format!(
+                        "branch {b} doesn't match your branch convention; edit it"
+                    )));
+                }
+                if t.branch != before.branch {
+                    t.updated_at = now;
+                    db::update_task(tx, &t)?;
+                    log(
+                        tx,
+                        &Actor::System,
+                        t.id,
+                        "branch_set",
+                        Some(&before),
+                        Some(&t),
+                        now,
+                    )?;
+                }
+                Ok(Ok(b))
+            })
+            .map_err(|e| e.to_string())?
+    }
+
+    /// Whether the app made `branch` for this task: some workspace row of
+    /// the task, removed or not, was made on it (§6.4a).
+    pub fn branch_made_for_task(&self, task_id: i64, branch: &str) -> Result<bool> {
+        self.store
+            .tx(|tx| wdb::task_had_branch(tx, task_id, branch))
+    }
+
+    /// Records the worktree just made at `path` on `branch`: the task's live
+    /// row for the repo when it points there (setup must run again: the
+    /// folder is new; its branch is updated), else a new row (logged
+    /// `workspace_created`). A live row elsewhere (the project was renamed)
+    /// is marked removed first.
     pub fn begin_workspace(
         &self,
         task_id: i64,
         plan: &WorkspacePlan,
         path: &Path,
         base_ref: &str,
+        branch: Option<&str>,
     ) -> Result<TaskWorkspace> {
         let now = self.clock.now();
         let path = path.to_string_lossy().into_owned();
@@ -86,6 +147,10 @@ impl Service {
                     if w.setup_ok {
                         wdb::set_setup_ok(tx, w.id, false)?;
                         w.setup_ok = false;
+                    }
+                    if w.branch.as_deref() != branch {
+                        wdb::set_branch(tx, w.id, branch)?;
+                        w.branch = branch.map(String::from);
                     }
                     return Ok(w);
                 }
@@ -106,7 +171,7 @@ impl Service {
                 created_at: now,
                 removed_at: None,
                 keep_reason: None,
-                branch: None,
+                branch: branch.map(String::from),
             };
             w.id = wdb::insert_workspace(tx, &w)?;
             log_workspace(tx, &Actor::System, "workspace_created", &w, now)?;

@@ -390,3 +390,297 @@ async fn ensure_keeps_metadata_of_other_missing_worktrees() {
     assert!(wt.join("a.txt").exists());
     assert!(sh(&fx.main, &["worktree", "list", "--porcelain"]).contains(mine.to_str().unwrap()));
 }
+
+// ---- Hand-off on the task's branch (§6.4, §6.4a) ----
+
+fn seed(fx: &Fx) -> PathBuf {
+    fx.base.join("seed")
+}
+
+/// HEAD, branch and status of the user's checkout: must never change.
+fn snapshot(d: &Path) -> (String, String, String, String) {
+    (
+        sh(d, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        sh(d, &["rev-parse", "HEAD"]),
+        sh(d, &["status", "--porcelain"]),
+        sh(d, &["rev-parse", "feature"]),
+    )
+}
+
+/// A commit on top of `parent` made without touching any checkout.
+fn commit_on(dir: &Path, parent: &str, msg: &str) -> String {
+    let tree = format!("{parent}^{{tree}}");
+    sh(dir, &["commit-tree", &tree, "-p", parent, "-m", msg])
+}
+
+/// Pushes `rev` of the seed clone to origin as `branch`.
+fn push_from_seed(fx: &Fx, rev: &str, branch: &str) {
+    let refspec = format!("{rev}:refs/heads/{branch}");
+    sh(&seed(fx), &["push", "origin", &refspec]);
+}
+
+fn ok_git(dir: &Path, args: &[&str]) -> bool {
+    Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap()
+        .status
+        .success()
+}
+
+#[tokio::test]
+async fn new_branch_from_origin_base() {
+    let fx = fixture("br-new");
+    let before = snapshot(&fx.main);
+    let wt = fx.base.join("wt").join("task-1");
+    let r = ensure_branch_worktree(&git(), &fx.main, &wt, "main", "dev/fix-it", false)
+        .await
+        .unwrap();
+    assert_eq!(r, "origin/main");
+    assert_eq!(sh(&wt, &["symbolic-ref", "HEAD"]), "refs/heads/dev/fix-it");
+    assert_eq!(
+        sh(&wt, &["rev-parse", "HEAD"]),
+        sh(&fx.main, &["rev-parse", "origin/main"])
+    );
+    // Not tracking the base: a plain `git push` must never target main.
+    assert!(!ok_git(&fx.main, &["config", "branch.dev/fix-it.merge"]));
+    assert_eq!(before, snapshot(&fx.main));
+}
+
+#[tokio::test]
+async fn new_branch_falls_back_to_local_base() {
+    let fx = fixture("br-localbase");
+    sh(&fx.main, &["branch", "local-only", "main"]);
+    let wt = fx.base.join("wt").join("task-1");
+    let r = ensure_branch_worktree(&git(), &fx.main, &wt, "local-only", "dev/x", false)
+        .await
+        .unwrap();
+    assert_eq!(r, "local-only");
+    assert_eq!(sh(&wt, &["symbolic-ref", "HEAD"]), "refs/heads/dev/x");
+}
+
+#[tokio::test]
+async fn checked_out_elsewhere_refused() {
+    let fx = fixture("br-elsewhere");
+    let before = snapshot(&fx.main);
+    let wt = fx.base.join("wt").join("task-1");
+    for ours in [true, false] {
+        let e = ensure_branch_worktree(&git(), &fx.main, &wt, "main", "feature", ours)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            e,
+            format!("branch feature is checked out at {}", fx.main.display())
+        );
+    }
+    assert!(!wt.exists());
+    assert_eq!(before, snapshot(&fx.main));
+}
+
+#[tokio::test]
+async fn checked_out_in_a_missing_user_worktree_refused() {
+    let fx = fixture("br-missing-user");
+    let mine = fx.base.join("mine");
+    sh(
+        &fx.main,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "dev/mine",
+            mine.to_str().unwrap(),
+            "main",
+        ],
+    );
+    std::fs::remove_dir_all(&mine).unwrap();
+    let wt = fx.base.join("wt").join("task-1");
+    let e = ensure_branch_worktree(&git(), &fx.main, &wt, "main", "dev/mine", true)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e,
+        format!("branch dev/mine is checked out at {}", mine.display())
+    );
+    assert!(!wt.exists());
+}
+
+#[tokio::test]
+async fn existing_local_not_ours_refused() {
+    let fx = fixture("br-local-notours");
+    let extra = commit_on(&fx.main, "main", "mine");
+    sh(&fx.main, &["branch", "dev/x", &extra]);
+    let wt = fx.base.join("wt").join("task-1");
+    let e = ensure_branch_worktree(&git(), &fx.main, &wt, "main", "dev/x", false)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e,
+        "branch dev/x already exists and wasn't made for this task; rename the task's branch"
+    );
+    assert!(!wt.exists());
+    assert_eq!(sh(&fx.main, &["rev-parse", "dev/x"]), extra);
+}
+
+#[tokio::test]
+async fn remote_branch_not_ours_is_refused() {
+    let fx = fixture("br-remote-notours");
+    push_from_seed(&fx, "main", "dev/remote");
+    let wt = fx.base.join("wt").join("task-1");
+    let e = ensure_branch_worktree(&git(), &fx.main, &wt, "main", "dev/remote", false)
+        .await
+        .unwrap_err();
+    assert!(
+        e.contains("already exists and wasn't made for this task"),
+        "{e}"
+    );
+    assert!(!wt.exists());
+    assert!(!ok_git(
+        &fx.main,
+        &["rev-parse", "--verify", "--quiet", "refs/heads/dev/remote"]
+    ));
+}
+
+#[tokio::test]
+async fn remote_branch_from_own_earlier_workspace_is_reused() {
+    let fx = fixture("br-remote-ours");
+    let s = seed(&fx);
+    let pushed = commit_on(&s, "main", "agent work");
+    push_from_seed(&fx, &pushed, "dev/remote");
+    let wt = fx.base.join("wt").join("task-1");
+    let r = ensure_branch_worktree(&git(), &fx.main, &wt, "main", "dev/remote", true)
+        .await
+        .unwrap();
+    assert_eq!(r, "origin/dev/remote");
+    assert_eq!(sh(&wt, &["symbolic-ref", "HEAD"]), "refs/heads/dev/remote");
+    assert_eq!(sh(&wt, &["rev-parse", "HEAD"]), pushed);
+    assert_eq!(
+        sh(&wt, &["rev-parse", "--abbrev-ref", "@{upstream}"]),
+        "origin/dev/remote"
+    );
+}
+
+#[tokio::test]
+async fn local_behind_is_fast_forwarded() {
+    let fx = fixture("br-behind");
+    sh(&fx.main, &["branch", "dev/b", "main"]);
+    let ahead = commit_on(&seed(&fx), "main", "remote work");
+    push_from_seed(&fx, &ahead, "dev/b");
+    let before = snapshot(&fx.main);
+    let wt = fx.base.join("wt").join("task-1");
+    let r = ensure_branch_worktree(&git(), &fx.main, &wt, "main", "dev/b", true)
+        .await
+        .unwrap();
+    assert_eq!(r, "origin/dev/b");
+    assert_eq!(sh(&wt, &["symbolic-ref", "HEAD"]), "refs/heads/dev/b");
+    assert_eq!(sh(&wt, &["rev-parse", "HEAD"]), ahead);
+    assert_eq!(sh(&fx.main, &["rev-parse", "dev/b"]), ahead);
+    assert_eq!(before, snapshot(&fx.main));
+}
+
+#[tokio::test]
+async fn local_ahead_used_as_is() {
+    let fx = fixture("br-ahead");
+    push_from_seed(&fx, "main", "dev/a");
+    sh(&fx.main, &["fetch", "origin"]);
+    let extra = commit_on(&fx.main, "origin/dev/a", "local work");
+    sh(&fx.main, &["branch", "dev/a", &extra]);
+    let wt = fx.base.join("wt").join("task-1");
+    let r = ensure_branch_worktree(&git(), &fx.main, &wt, "main", "dev/a", true)
+        .await
+        .unwrap();
+    assert_eq!(r, "dev/a");
+    assert_eq!(sh(&wt, &["symbolic-ref", "HEAD"]), "refs/heads/dev/a");
+    assert_eq!(sh(&wt, &["rev-parse", "HEAD"]), extra);
+}
+
+#[tokio::test]
+async fn equal_local_and_remote_used() {
+    let fx = fixture("br-equal");
+    push_from_seed(&fx, "main", "dev/e");
+    sh(&fx.main, &["fetch", "origin"]);
+    sh(&fx.main, &["branch", "dev/e", "origin/dev/e"]);
+    let wt = fx.base.join("wt").join("task-1");
+    let r = ensure_branch_worktree(&git(), &fx.main, &wt, "main", "dev/e", true)
+        .await
+        .unwrap();
+    assert_eq!(r, "dev/e");
+    assert_eq!(sh(&wt, &["symbolic-ref", "HEAD"]), "refs/heads/dev/e");
+}
+
+#[tokio::test]
+async fn diverged_refused() {
+    let fx = fixture("br-diverged");
+    let local = commit_on(&fx.main, "main", "local work");
+    sh(&fx.main, &["branch", "dev/d", &local]);
+    let remote = commit_on(&seed(&fx), "main", "remote work");
+    push_from_seed(&fx, &remote, "dev/d");
+    let wt = fx.base.join("wt").join("task-1");
+    let e = ensure_branch_worktree(&git(), &fx.main, &wt, "main", "dev/d", true)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e,
+        "branch dev/d has diverged from origin; reconcile it first"
+    );
+    assert!(!wt.exists());
+    assert_eq!(sh(&fx.main, &["rev-parse", "dev/d"]), local);
+}
+
+#[tokio::test]
+async fn local_branch_never_reset() {
+    let fx = fixture("br-noreset");
+    let extra = commit_on(&fx.main, "main", "agent work, never pushed");
+    sh(&fx.main, &["branch", "dev/keep", &extra]);
+    let wt = fx.base.join("wt").join("task-1");
+    let r = ensure_branch_worktree(&git(), &fx.main, &wt, "main", "dev/keep", true)
+        .await
+        .unwrap();
+    assert_eq!(r, "dev/keep");
+    assert_eq!(sh(&wt, &["rev-parse", "HEAD"]), extra);
+    assert_eq!(sh(&fx.main, &["rev-parse", "dev/keep"]), extra);
+}
+
+#[tokio::test]
+async fn own_missing_branch_worktree_is_recreated_on_its_branch() {
+    let fx = fixture("br-recreate");
+    let wt = fx.base.join("wt").join("task-1");
+    ensure_branch_worktree(&git(), &fx.main, &wt, "main", "dev/r", false)
+        .await
+        .unwrap();
+    config_wt(&wt);
+    sh(&wt, &["commit", "--allow-empty", "-m", "agent work"]);
+    let extra = sh(&wt, &["rev-parse", "HEAD"]);
+    std::fs::remove_dir_all(&wt).unwrap();
+    // Still registered (our own path) and holding the branch.
+    ensure_branch_worktree(&git(), &fx.main, &wt, "main", "dev/r", true)
+        .await
+        .unwrap();
+    assert_eq!(sh(&wt, &["symbolic-ref", "HEAD"]), "refs/heads/dev/r");
+    assert_eq!(sh(&wt, &["rev-parse", "HEAD"]), extra);
+}
+
+#[tokio::test]
+async fn bad_branch_names_are_refused_without_touching_the_repo() {
+    let fx = fixture("br-bad");
+    let before = local_branches(&fx.main);
+    let wt = fx.base.join("wt").join("task-1");
+    for bad in [
+        "",
+        "-f",
+        "--force",
+        "a..b",
+        "x:refs/heads/main",
+        "@{-1}",
+        "a b",
+    ] {
+        assert!(
+            ensure_branch_worktree(&git(), &fx.main, &wt, "main", bad, true)
+                .await
+                .is_err(),
+            "{bad:?} accepted"
+        );
+    }
+    assert!(!wt.exists());
+    assert_eq!(before, local_branches(&fx.main));
+}

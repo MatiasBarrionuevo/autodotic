@@ -985,7 +985,13 @@ fn lock_branch(env: &Env, task_id: i64) {
         setup_timeout_secs: 600,
     };
     env.svc
-        .begin_workspace(task_id, &plan, std::path::Path::new("/tmp/wt-x"), "main")
+        .begin_workspace(
+            task_id,
+            &plan,
+            std::path::Path::new("/tmp/wt-x"),
+            "main",
+            None,
+        )
         .unwrap();
 }
 

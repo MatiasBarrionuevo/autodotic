@@ -1,5 +1,6 @@
 //! Git operations behind launch workspaces: validating a repo and creating,
-//! checking and removing the detached worktrees agent hand-offs run in. The
+//! checking and removing the worktrees agent hand-offs run in (on the task's
+//! branch; older ones detached). The
 //! user's own checkout is never modified.
 
 use std::path::{Path, PathBuf};
@@ -325,6 +326,243 @@ pub async fn ensure_worktree(
         Ok(base.to_string())
     } else {
         Err(first_err(&second))
+    }
+}
+
+/// Refuses anything that is not a plain branch name, like [`check_base`].
+async fn check_branch(g: &dyn Git, repo: &Path, branch: &str) -> Result<(), String> {
+    check_base(g, repo, branch)
+        .await
+        .map_err(|_| format!("invalid branch name: {branch:?}"))
+}
+
+/// Whether `rev` names a commit.
+async fn has_commit(g: &dyn Git, repo: &Path, rev: &str) -> bool {
+    ok(&g
+        .git(
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{rev}^{{commit}}"),
+            ],
+            Some(repo),
+            GIT_TIMEOUT,
+        )
+        .await)
+}
+
+/// The commit `rev` names.
+async fn commit_of(g: &dyn Git, repo: &Path, rev: &str) -> Result<String, String> {
+    let o = g
+        .git(
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{rev}^{{commit}}"),
+            ],
+            Some(repo),
+            GIT_TIMEOUT,
+        )
+        .await;
+    if ok(&o) && !o.stdout.trim().is_empty() {
+        Ok(o.stdout.trim().to_string())
+    } else {
+        Err(format!("cannot resolve {rev}"))
+    }
+}
+
+/// `merge-base --is-ancestor a b`: exit 0 yes, 1 no, anything else an error.
+async fn is_ancestor(g: &dyn Git, repo: &Path, a: &str, b: &str) -> Result<bool, String> {
+    let o = g
+        .git(
+            &["merge-base", "--is-ancestor", a, b],
+            Some(repo),
+            GIT_TIMEOUT,
+        )
+        .await;
+    match o.exit_code {
+        Some(0) if !o.timed_out => Ok(true),
+        Some(1) if !o.timed_out => Ok(false),
+        _ => Err(first_err(&o)),
+    }
+}
+
+/// The worktrees git has registered (missing folders included) whose HEAD
+/// is `refs/heads/<branch>`, as git lists them.
+async fn holders_of(g: &dyn Git, repo: &Path, branch: &str) -> Result<Vec<String>, String> {
+    let o = g
+        .git(
+            &["worktree", "list", "--porcelain"],
+            Some(repo),
+            GIT_TIMEOUT,
+        )
+        .await;
+    if !ok(&o) {
+        return Err(first_err(&o));
+    }
+    let want = format!("branch refs/heads/{branch}");
+    let mut holders = Vec::new();
+    let mut current: Option<&str> = None;
+    for line in o.stdout.lines() {
+        if let Some(p) = line.strip_prefix("worktree ") {
+            current = Some(p);
+        } else if line.is_empty() {
+            current = None;
+        } else if line == want {
+            if let Some(p) = current {
+                holders.push(p.to_string());
+            }
+        }
+    }
+    Ok(holders)
+}
+
+/// Creates (or keeps) a worktree at `path` on `branch`, never touching the
+/// user's checkout or any branch that isn't the task's (§6.4, §6.4a).
+/// Returns the start point used.
+///
+/// - The branch checked out in any other worktree (the user's checkout, a
+///   worktree whose folder is missing) fails; it is never forced.
+/// - An existing local or `origin/` branch is used only when `ours` (the app
+///   made it for this task).
+/// - A local branch is never reset: equal to or ahead of `origin/<branch>`
+///   it is used as is, strictly behind it is fast-forwarded (it's checked
+///   out nowhere), diverged fails.
+/// - Only `origin/<branch>`: a new local branch tracking it.
+/// - Neither: a new branch from `origin/<base>`, else local `<base>`, not
+///   tracking the base.
+pub async fn ensure_branch_worktree(
+    g: &dyn Git,
+    repo: &Path,
+    path: &Path,
+    base: &str,
+    branch: &str,
+    ours: bool,
+) -> Result<String, String> {
+    check_base(g, repo, base).await?;
+    check_branch(g, repo, branch).await?;
+    // Best effort: offline or remote-less repos use what they have locally.
+    let _ = g
+        .git(&["fetch", "origin", base], Some(repo), FETCH_TIMEOUT)
+        .await;
+    let _ = g
+        .git(&["fetch", "origin", branch], Some(repo), FETCH_TIMEOUT)
+        .await;
+
+    let local_ref = format!("refs/heads/{branch}");
+    let remote_ref = format!("refs/remotes/origin/{branch}");
+    let remote_name = format!("origin/{branch}");
+    let want = canon(path);
+    let mut own_holder = false;
+    for h in holders_of(g, repo, branch).await? {
+        if canon(Path::new(&h)) == want {
+            own_holder = true;
+        } else {
+            return Err(format!("branch {branch} is checked out at {h}"));
+        }
+    }
+    if path.exists() && is_worktree_of(g, repo, path).await {
+        // Our own folder is already a worktree: keep it only if it's on the branch.
+        return if own_holder {
+            Ok(branch.to_string())
+        } else {
+            Err(format!(
+                "{} is already a worktree on another branch; remove it first",
+                path.display()
+            ))
+        };
+    }
+
+    let has_local = has_commit(g, repo, &local_ref).await;
+    let has_remote = has_commit(g, repo, &remote_ref).await;
+    if (has_local || has_remote) && !ours {
+        return Err(format!(
+            "branch {branch} already exists and wasn't made for this task; rename the task's branch"
+        ));
+    }
+
+    let mut start = branch.to_string();
+    if has_local && has_remote {
+        let local = commit_of(g, repo, &local_ref).await?;
+        let remote = commit_of(g, repo, &remote_ref).await?;
+        let local_in_remote = is_ancestor(g, repo, &local, &remote).await?;
+        let remote_in_local = is_ancestor(g, repo, &remote, &local).await?;
+        match (local_in_remote, remote_in_local) {
+            (_, true) => {} // equal or ahead: used as is
+            (true, false) => {
+                // Strictly behind and checked out nowhere: fast-forward the
+                // ref (git itself refuses if a worktree has it checked out).
+                let o = g
+                    .git(
+                        &["branch", "-f", "--", branch, &remote],
+                        Some(repo),
+                        GIT_TIMEOUT,
+                    )
+                    .await;
+                if !ok(&o) {
+                    return Err(first_err(&o));
+                }
+                start = remote_name.clone();
+            }
+            (false, false) => {
+                return Err(format!(
+                    "branch {branch} has diverged from origin; reconcile it first"
+                ))
+            }
+        }
+    }
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    // Our own worktree's folder went missing but git still has it registered:
+    // `add` refuses that path (and the branch it holds) unless forced. The
+    // only holder of the branch is that path (checked above), so `--force`
+    // overrides the safeguard for our own path only. It never resets: no -B.
+    let stale = !path.exists() && is_worktree_of(g, repo, path).await;
+    let mut args: Vec<String> = vec!["worktree".into(), "add".into()];
+    if stale {
+        args.push("--force".into());
+    }
+    let p = s(path).to_string();
+    if has_local {
+        args.extend(["--".into(), p, branch.into()]);
+    } else if has_remote {
+        args.extend([
+            "--track".into(),
+            "-b".into(),
+            branch.into(),
+            "--".into(),
+            p,
+            remote_ref.clone(),
+        ]);
+        start = remote_name;
+    } else {
+        let base_remote = format!("refs/remotes/origin/{base}");
+        let (rev, used) = if has_commit(g, repo, &base_remote).await {
+            (base_remote, format!("origin/{base}"))
+        } else {
+            (format!("refs/heads/{base}"), base.to_string())
+        };
+        args.extend([
+            "--no-track".into(),
+            "-b".into(),
+            branch.into(),
+            "--".into(),
+            p,
+            rev,
+        ]);
+        start = used;
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let o = g.git(&args, Some(repo), GIT_TIMEOUT).await;
+    if ok(&o) {
+        Ok(start)
+    } else {
+        Err(first_err(&o))
     }
 }
 

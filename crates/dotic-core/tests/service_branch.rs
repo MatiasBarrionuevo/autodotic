@@ -173,6 +173,7 @@ fn lock(e: &Env, task_id: i64, label: &str) -> i64 {
             &plan,
             Path::new(&format!("/tmp/wt-{label}")),
             "main",
+            None,
         )
         .unwrap()
         .id

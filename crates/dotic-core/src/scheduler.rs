@@ -561,11 +561,22 @@ impl Scheduler {
                     Some(b) => b.clone(),
                     None => workspace::default_base(git, repo).await.map_err(fail)?,
                 };
-                let base_ref = workspace::ensure_worktree(git, repo, &path, &base)
-                    .await
+                // A new worktree is made on the task's branch (§6.4); a
+                // reused one, above, keeps whatever it is on.
+                let branch = self
+                    .service
+                    .prepare_branch_for_handoff(task_id)
                     .map_err(fail)?;
+                let ours = self
+                    .service
+                    .branch_made_for_task(task_id, &branch)
+                    .map_err(|e| fail(e.to_string()))?;
+                let base_ref =
+                    workspace::ensure_branch_worktree(git, repo, &path, &base, &branch, ours)
+                        .await
+                        .map_err(fail)?;
                 self.service
-                    .begin_workspace(task_id, plan, &path, &base_ref)
+                    .begin_workspace(task_id, plan, &path, &base_ref, Some(&branch))
                     .map_err(|e| fail(e.to_string()))?
             }
         };

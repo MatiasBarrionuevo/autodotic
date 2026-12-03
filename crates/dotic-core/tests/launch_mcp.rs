@@ -339,7 +339,7 @@ fn run_with_workspace_plan(e: &Env) -> (i64, i64, i64, WorkspacePlan) {
     };
     let ws: TaskWorkspace = e
         .svc
-        .begin_workspace(id, &plan, &repo.join("wt"), "main")
+        .begin_workspace(id, &plan, &repo.join("wt"), "main", None)
         .unwrap();
     e.svc.attach_workspace(t.run_id, ws.id).unwrap();
     e.svc
@@ -424,7 +424,7 @@ fn replaced_workspace_row_loses_its_continue_token_and_file() {
     let other = e.dir.parent().unwrap().join("renamed-wt");
     let new = e
         .svc
-        .begin_workspace(task_id, &plan, &other, "main")
+        .begin_workspace(task_id, &plan, &other, "main", None)
         .unwrap();
     assert_ne!(new.id, ws);
     assert!(!token_live(&e, &m.token));

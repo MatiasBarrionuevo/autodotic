@@ -87,6 +87,12 @@ pub(crate) fn ensure_branch(tx: &Transaction, t: &mut Task, owner: &str) -> Resu
     if branch_locked(tx, t.id)? {
         return Ok(());
     }
+    generate_branch(tx, t, owner)
+}
+
+/// Sets a freshly generated branch (`-<id>` when another task holds it).
+/// Doesn't check the lock or write the task.
+pub(crate) fn generate_branch(tx: &Transaction, t: &mut Task, owner: &str) -> Result<()> {
     let name = branch::generate(owner, t.ticket.as_deref(), &t.title, t.id);
     t.branch = Some(free_generated(tx, name, t.id)?);
     t.branch_generated = true;

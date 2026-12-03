@@ -78,6 +78,7 @@ struct Env {
     repo: PathBuf,
     project: Project,
     l: i64,
+    owner: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 fn setup(label: &str, setup_cmd: Option<&str>, runner: FakeRunner) -> Env {
@@ -95,7 +96,10 @@ fn setup_git(label: &str, setup_cmd: Option<&str>, runner: FakeRunner, git: Arc<
         Utc.with_ymd_and_hms(2026, 12, 2, 9, 0, 0).unwrap(),
     ));
     let store = Arc::new(Store::open_in_memory().unwrap());
-    let svc = Service::new(store, clock);
+    let owner = Arc::new(std::sync::Mutex::new(Some("dev".to_string())));
+    let o = owner.clone();
+    let svc =
+        Service::new(store, clock).with_branch_owner(Arc::new(move || o.lock().unwrap().clone()));
     let project = svc
         .create_project(
             &Actor::Human,
@@ -143,6 +147,7 @@ fn setup_git(label: &str, setup_cmd: Option<&str>, runner: FakeRunner, git: Arc<
         repo,
         project,
         l,
+        owner,
     }
 }
 
@@ -1070,4 +1075,219 @@ async fn relaunch_recreates_a_worktree_whose_folder_went_missing() {
         "the launcher never runs in a missing folder"
     );
     assert_eq!(env.runner.dirs(), vec![Some(dir.clone()), Some(dir)]);
+}
+
+// ---- Hand-off on the task's branch (§6.4, §6.4a) ----
+
+fn set_owner(env: &Env, owner: Option<&str>) {
+    *env.owner.lock().unwrap() = owner.map(String::from);
+}
+
+fn get(env: &Env, id: i64) -> Task {
+    env.svc.get_task(&Actor::Human, id).unwrap().task
+}
+
+fn failed_note(env: &Env, id: i64, copy: &str) {
+    let want = format!("⚠️ Launch failed for #{id}: {copy}");
+    let bodies: Vec<String> = env.notes.all().into_iter().map(|n| n.body).collect();
+    assert!(bodies.contains(&want), "{bodies:?}");
+    assert!(want.contains(&format!("#{id}: {copy}")));
+}
+
+fn git_ok(dir: &Path, args: &[&str]) -> bool {
+    Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap()
+        .status
+        .success()
+}
+
+#[tokio::test]
+async fn handoff_without_owner_fails() {
+    let env = setup("br-noowner", None, FakeRunner::with_exit_codes(&[0]));
+    set_owner(&env, None);
+    let id = task(&env);
+    let outcome = env.sched.launch(ticket(&env, id)).await;
+    let copy = "set your branch prefix in Settings before handing off repo tasks";
+    assert_eq!(outcome, LaunchOutcome::Failed(copy.into()));
+    failed_note(&env, id, copy);
+    assert!(env.runner.commands().is_empty(), "launcher never started");
+    assert!(!wt(&env, id).exists());
+    assert!(live(&env, id).is_none());
+}
+
+#[tokio::test]
+async fn handoff_generates_missing_branch() {
+    let env = setup("br-gen", None, FakeRunner::with_exit_codes(&[0]));
+    // An old task: made before any owner was set, so it has no branch.
+    set_owner(&env, None);
+    let id = task(&env);
+    assert_eq!(get(&env, id).branch, None);
+    set_owner(&env, Some("dev"));
+    let outcome = env.sched.launch(ticket(&env, id)).await;
+    assert_eq!(outcome, LaunchOutcome::Incomplete);
+    let t = get(&env, id);
+    assert_eq!(t.branch.as_deref(), Some("dev/fix-it"));
+    assert!(t.branch_generated);
+    assert!(activity(&env, id).contains(&(Actor::System, "branch_set".to_string())));
+    assert_eq!(
+        sh(&wt(&env, id), &["symbolic-ref", "HEAD"]),
+        "refs/heads/dev/fix-it"
+    );
+}
+
+#[tokio::test]
+async fn stale_generated_branch_is_regenerated_at_handoff() {
+    let env = setup("br-regen", None, FakeRunner::with_exit_codes(&[0]));
+    let id = task(&env);
+    assert_eq!(get(&env, id).branch.as_deref(), Some("dev/fix-it"));
+    // The owner changed without the regeneration pass running.
+    set_owner(&env, Some("max"));
+    env.sched.launch(ticket(&env, id)).await;
+    assert_eq!(get(&env, id).branch.as_deref(), Some("max/fix-it"));
+    assert_eq!(
+        sh(&wt(&env, id), &["symbolic-ref", "HEAD"]),
+        "refs/heads/max/fix-it"
+    );
+}
+
+#[tokio::test]
+async fn stale_written_branch_fails() {
+    let env = setup("br-stale", None, FakeRunner::with_exit_codes(&[0]));
+    let id = task(&env);
+    env.svc
+        .update_task(
+            &Actor::Human,
+            id,
+            TaskPatch {
+                branch: Some(Some("dev/my-thing".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    set_owner(&env, Some("max"));
+    let outcome = env.sched.launch(ticket(&env, id)).await;
+    let copy = "branch dev/my-thing doesn't match your branch convention; edit it";
+    assert_eq!(outcome, LaunchOutcome::Failed(copy.into()));
+    failed_note(&env, id, copy);
+    assert_eq!(get(&env, id).branch.as_deref(), Some("dev/my-thing"));
+    assert!(env.runner.commands().is_empty());
+    assert!(!wt(&env, id).exists());
+}
+
+#[tokio::test]
+async fn reused_detached_worktree_untouched() {
+    let env = setup("br-predetached", None, FakeRunner::with_exit_codes(&[0, 0]));
+    let id = task(&env);
+    // A worktree made before branches: detached, its row has no branch.
+    let dir = wt(&env, id);
+    let git = ShellGit::with_shell("/bin/sh");
+    dotic_core::workspace::ensure_worktree(&git, &env.repo, &dir, "main")
+        .await
+        .unwrap();
+    let plan = WorkspacePlan {
+        project_id: env.project.id,
+        repo_path: env.repo.to_str().unwrap().into(),
+        base_branch: None,
+        setup_command: None,
+        setup_timeout_secs: 600,
+    };
+    let row = env
+        .svc
+        .begin_workspace(id, &plan, &dir, "origin/main", None)
+        .unwrap();
+    // Even without an owner: reuse skips all branch work.
+    set_owner(&env, None);
+    env.sched.launch(ticket(&env, id)).await;
+    assert_eq!(env.runner.dirs(), vec![Some(dir.clone())]);
+    assert_eq!(sh(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]), "HEAD");
+    assert!(!git_ok(
+        &env.repo,
+        &["rev-parse", "--verify", "--quiet", "refs/heads/dev/fix-it"]
+    ));
+    let w = live(&env, id).unwrap();
+    assert_eq!(w.id, row.id);
+    assert_eq!(w.branch, None);
+    assert!(!activity(&env, id).contains(&(Actor::System, "branch_set".to_string())));
+}
+
+#[tokio::test]
+async fn workspace_row_records_branch() {
+    let env = setup("br-row", None, FakeRunner::with_exit_codes(&[0, 0]));
+    let id = task(&env);
+    env.sched.launch(ticket(&env, id)).await;
+    let w = live(&env, id).unwrap();
+    assert_eq!(w.branch.as_deref(), Some("dev/fix-it"));
+    assert_eq!(w.base_ref, "origin/main");
+    assert!(env.svc.branch_made_for_task(id, "dev/fix-it").unwrap());
+    assert!(!env.svc.branch_made_for_task(id, "dev/other").unwrap());
+    assert!(!env.svc.branch_made_for_task(id + 1, "dev/fix-it").unwrap());
+    // The main checkout stays where it was.
+    assert_eq!(
+        sh(&env.repo, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "main"
+    );
+}
+
+#[tokio::test]
+async fn relaunch_after_cleanup_reuses_own_branch() {
+    let env = setup("br-again", None, FakeRunner::with_exit_codes(&[0, 0]));
+    let id = task(&env);
+    env.sched.launch(ticket(&env, id)).await;
+    env.svc
+        .update_task(
+            &Actor::Human,
+            id,
+            TaskPatch {
+                status: Some(Status::Done),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    tick(&env).await;
+    assert!(live(&env, id).is_none(), "cleaned up");
+    assert!(git_ok(
+        &env.repo,
+        &["rev-parse", "--verify", "--quiet", "refs/heads/dev/fix-it"]
+    ));
+    reopen(&env, id);
+    // Removed rows still count: the branch was made for this task.
+    assert!(env.svc.branch_made_for_task(id, "dev/fix-it").unwrap());
+    let outcome = env.sched.launch(ticket(&env, id)).await;
+    assert_eq!(outcome, LaunchOutcome::Incomplete);
+    assert_eq!(
+        sh(&wt(&env, id), &["symbolic-ref", "HEAD"]),
+        "refs/heads/dev/fix-it"
+    );
+}
+
+#[tokio::test]
+async fn existing_branch_not_made_for_the_task_fails() {
+    let env = setup("br-notours", None, FakeRunner::with_exit_codes(&[0]));
+    let id = task(&env);
+    sh(&env.repo, &["branch", "dev/fix-it", "main"]);
+    let outcome = env.sched.launch(ticket(&env, id)).await;
+    let copy =
+        "branch dev/fix-it already exists and wasn't made for this task; rename the task's branch";
+    assert_eq!(outcome, LaunchOutcome::Failed(copy.into()));
+    failed_note(&env, id, copy);
+    assert!(live(&env, id).is_none());
+    assert!(env.runner.commands().is_empty());
+}
+
+#[tokio::test]
+async fn branch_checked_out_in_main_checkout_fails() {
+    let env = setup("br-inmain", None, FakeRunner::with_exit_codes(&[0]));
+    let id = task(&env);
+    sh(&env.repo, &["checkout", "-b", "dev/fix-it"]);
+    let outcome = env.sched.launch(ticket(&env, id)).await;
+    let copy = format!("branch dev/fix-it is checked out at {}", env.repo.display());
+    assert_eq!(outcome, LaunchOutcome::Failed(copy.clone()));
+    failed_note(&env, id, &copy);
+    assert_eq!(
+        sh(&env.repo, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "dev/fix-it"
+    );
 }
