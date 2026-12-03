@@ -1345,10 +1345,7 @@ impl Service {
                     continue;
                 }
                 let task = load(tx, c.task_id)?;
-                if is_live(&task)
-                    && c.is_runnable_at(&task, now)
-                    && held(tx, &task)?.is_none()
-                {
+                if is_live(&task) && c.is_runnable_at(&task, now) && held(tx, &task)?.is_none() {
                     out.push((c.id, c.current_hash()));
                 }
             }

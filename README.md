@@ -166,9 +166,13 @@ Details:
 - **PR merge closes the task**: the app polls linked PRs with `gh`
   (Settings: "Check GitHub PRs every [n] minutes", minimum 5). A merged PR moves
   an Awaiting review task to done; a PR closed unmerged moves it back to Open.
+  If an agent linked a PR that was already merged before the link, the task
+  stays in Awaiting review and you get one notification to check it.
   If `gh` fails you get one "Can't check PR" notification and nothing changes.
 - A launcher that can merge PRs gets a warning ("This launcher can merge PRs; a
   merge closes tasks that need your review.").
+- If you edited or copied a starter, change 'comment the PR link on the task' to
+  'set the task's pr_url with update_task' yourself.
 
 ## Notifications
 
@@ -286,8 +290,8 @@ End-to-end check with a real agent (not automated):
 24. Run `gh auth logout`, then wait for a poll with a PR still open: exactly one
     "Can't check PR" notification, and the task is unchanged. Run `gh auth login`
     to restore.
-25. Projects > General: enable or edit the old `git + gh` launcher (any launcher
-    whose command allows `gh pr merge`). It shows "This launcher can merge PRs;
+25. Projects > General: enable or edit a launcher whose command allows
+    `gh pr merge` (e.g. add `Bash(gh:*)` to its --allowedTools). It shows "This launcher can merge PRs;
     a merge closes tasks that need your review."
 
 ## Layout

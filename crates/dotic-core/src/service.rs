@@ -43,7 +43,7 @@ pub(crate) use projects::{canonical, project_for_task};
 mod lifecycle;
 #[allow(unused_imports)]
 pub(crate) use lifecycle::{is_blocked, on_status_change, settle_review};
-pub use lifecycle::{BlockerView, TaskListEntry, CompleteOutcome, OriginResolver};
+pub use lifecycle::{BlockerView, CompleteOutcome, OriginResolver, TaskListEntry};
 mod proposals;
 pub use proposals::{ApproveAllResult, EditOutcome, ProposalView};
 mod workspaces;

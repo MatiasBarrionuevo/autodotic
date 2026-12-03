@@ -1623,7 +1623,10 @@ fn ready_check_does_not_hand_off_in_review() {
     // Back to Open: the when-ready check fires.
     set_status(&env, w, Status::Open);
     let fired = env.svc.fire_ready_on_unblock().unwrap();
-    assert!(matches!(fired.as_slice(), [CheckHandoff::Fired(_)]), "{fired:?}");
+    assert!(
+        matches!(fired.as_slice(), [CheckHandoff::Fired(_)]),
+        "{fired:?}"
+    );
 }
 
 #[test]
@@ -1637,7 +1640,11 @@ fn blocker_added_during_ready_run_holds_handoff() {
     // The run started unblocked; a blocker lands before it matches.
     let b = task(&env, AgentPolicy::HumanOnly);
     env.svc
-        .add_blockers(&Actor::Human, id, vec![dotic_core::prs::BlockerRef::Task(b)])
+        .add_blockers(
+            &Actor::Human,
+            id,
+            vec![dotic_core::prs::BlockerRef::Task(b)],
+        )
         .unwrap();
     let out = env.svc.hand_off_on_match(c.id, &c.current_hash()).unwrap();
     assert!(matches!(out, CheckHandoff::Skipped), "{out:?}");

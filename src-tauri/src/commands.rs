@@ -1182,7 +1182,8 @@ mod tests {
             blockers: vec![],
             blocked: false,
             pr: None,
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(v["id"], json!(4));
         assert_eq!(v["title"], json!("Check disk"));
         assert_eq!(v["status"], json!("open"));

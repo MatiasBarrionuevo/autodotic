@@ -766,14 +766,18 @@ fn agent_linked_premerged_pr_stays_in_review_and_notices() {
     let pr2 = "https://github.com/o/r/pull/20";
     let id2 = claimed(&env);
     set_pr_merged(&env, pr2, None);
-    env.svc.update_task(&bot(), id2, patch_pr(Some(pr2))).unwrap();
+    env.svc
+        .update_task(&bot(), id2, patch_pr(Some(pr2)))
+        .unwrap();
     env.svc.complete_or_review(&bot(), id2).unwrap();
     assert_eq!(get(&env, id2).status, Status::AwaitingReview);
     assert_eq!(notices(&env), vec![premerged_notice(id2)]);
     // The poll that sees the merge.
     let pr3 = "https://github.com/o/r/pull/30";
     let id3 = claimed(&env);
-    env.svc.update_task(&bot(), id3, patch_pr(Some(pr3))).unwrap();
+    env.svc
+        .update_task(&bot(), id3, patch_pr(Some(pr3)))
+        .unwrap();
     env.svc.complete_or_review(&bot(), id3).unwrap();
     assert!(notices(&env).is_empty());
     poll_merged(&env, pr3, before_link);
@@ -829,7 +833,9 @@ fn agent_linked_pr_merged_after_link_completes() {
     // Merged while in review, seen by the poll.
     let pr2 = "https://github.com/o/r/pull/22";
     let id2 = claimed(&env);
-    env.svc.update_task(&bot(), id2, patch_pr(Some(pr2))).unwrap();
+    env.svc
+        .update_task(&bot(), id2, patch_pr(Some(pr2)))
+        .unwrap();
     env.svc.complete_or_review(&bot(), id2).unwrap();
     assert_eq!(get(&env, id2).status, Status::AwaitingReview);
     poll_merged(&env, pr2, after_link);
@@ -857,13 +863,22 @@ fn pr_link_provenance_recorded_and_cleared() {
         .update_task(&Actor::Human, id, patch_pr(Some("o/r#8")))
         .unwrap();
     assert_eq!(t.pr_linked_by, Some(Actor::Human));
-    let t = env.svc.update_task(&Actor::Human, id, patch_pr(None)).unwrap();
+    let t = env
+        .svc
+        .update_task(&Actor::Human, id, patch_pr(None))
+        .unwrap();
     assert_eq!((t.pr_linked_at, t.pr_linked_by), (None, None));
     assert_eq!(get(&env, id).pr_linked_by, None);
     // Created with a link.
     let (t, _) = env
         .svc
-        .create_task_full(&bot(), new_task(AgentPolicy::AgentOk), None, vec![], Some(PR.into()))
+        .create_task_full(
+            &bot(),
+            new_task(AgentPolicy::AgentOk),
+            None,
+            vec![],
+            Some(PR.into()),
+        )
         .unwrap();
     assert_eq!(get(&env, t.id).pr_linked_by, Some(bot()));
     assert_eq!(get(&env, t.id).pr_linked_at, Some(t0()));
@@ -960,7 +975,9 @@ fn reopened_pr_is_repolled_on_entering_review() {
     assert_eq!(actions(&env, id2).last().unwrap(), "pr_closed");
     assert_eq!(
         notices(&env),
-        vec![format!("#{id2}'s PR was closed without merging; back to Open")]
+        vec![format!(
+            "#{id2}'s PR was closed without merging; back to Open"
+        )]
     );
     assert!(env.svc.prs_due(hour).unwrap().is_empty());
 }
@@ -987,7 +1004,10 @@ fn human_moving_to_review_gets_no_ready_notice() {
     let a = claimed(&env);
     set_review(&env, a, true);
     env.svc.complete_or_review(&bot(), a).unwrap();
-    assert_eq!(notices(&env), vec![format!("#{a} is ready for your review")]);
+    assert_eq!(
+        notices(&env),
+        vec![format!("#{a} is ready for your review")]
+    );
 }
 
 #[test]
@@ -1003,5 +1023,8 @@ fn complete_task_routes_agents_through_review() {
     assert_eq!(t.status, Status::Done);
     // A plain agent task still completes.
     let p = claimed(&env);
-    assert_eq!(env.svc.complete_task(&bot(), p).unwrap().status, Status::Done);
+    assert_eq!(
+        env.svc.complete_task(&bot(), p).unwrap().status,
+        Status::Done
+    );
 }

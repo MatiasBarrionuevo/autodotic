@@ -485,7 +485,8 @@ pub(crate) fn settle_review(
     let id = task.id;
     let (status, action, notice) = match state {
         PrState::Merged if !merge_counts(task, pr.as_ref().and_then(|p| p.merged_at)) => {
-            let body = format!("#{id}'s PR was merged before it was linked; check it and mark done");
+            let body =
+                format!("#{id}'s PR was merged before it was linked; check it and mark done");
             return ldb::push_notice(tx, id, &body, now);
         }
         PrState::Merged => (Status::Done, "pr_merged", format!("#{id} done (PR merged)")),
@@ -738,7 +739,6 @@ impl Service {
                 .collect()
         })
     }
-
 
     /// Adds blockers; one already on the task is skipped. Agents may add on
     /// any task they can see.

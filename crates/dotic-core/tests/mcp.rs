@@ -1685,7 +1685,13 @@ async fn complete_reports_final_status_when_pr_already_settled() {
         let merged_at = (state == PrState::Merged)
             .then(|| Utc.with_ymd_and_hms(2026, 11, 28, 10, 0, 0).unwrap());
         env.svc
-            .apply_pr_result(&url, Ok(dotic_core::prs::GhPr { merged_at, ..gh(state) }))
+            .apply_pr_result(
+                &url,
+                Ok(dotic_core::prs::GhPr {
+                    merged_at,
+                    ..gh(state)
+                }),
+            )
             .unwrap();
         let id = claimed_task(&env, &mut c).await;
         let (err, text) = c
