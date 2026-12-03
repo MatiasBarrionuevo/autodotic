@@ -11,8 +11,9 @@ import AgentWorkPanel from "../components/AgentWorkPanel";
 import HandoffPanel from "../components/HandoffPanel";
 import ProposalCard from "../components/ProposalCard";
 import { shortPr } from "../pr";
+import { generate } from "../branch";
 import { formatDateTime, formatRelative, formatShort, fromLocalInput, toLocalInput } from "../dates";
-import type { AgentPolicy, CheckDto, CheckRole, LauncherDto, PrInfo, Project, Task, TaskDetailDto, TaskPatch } from "../types";
+import type { AgentPolicy, CheckDto, CheckRole, LauncherDto, PrInfo, Project, Task, TaskDetailDto, TaskPatch, TaskWorkspaceDto } from "../types";
 
 interface Props {
   taskId: number;
@@ -38,6 +39,10 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
   const [error, setError] = useState<string | null>(null);
   const [launchers, setLaunchers] = useState<LauncherDto[] | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
+  // The branch prefix (for the placeholder preview) and whether a live
+  // workspace holds the branch.
+  const [owner, setOwner] = useState("");
+  const [workspaces, setWorkspaces] = useState<TaskWorkspaceDto[]>([]);
   // A proposal approve/reject is in flight (guards double clicks).
   const [busy, setBusy] = useState(false);
 
@@ -79,6 +84,39 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
       live = false;
     };
   }, [version]);
+
+  useEffect(() => {
+    let live = true;
+    api.getSettings()
+      .then((s) => live && setOwner(s.branch_owner ?? ""))
+      .catch(() => live && setOwner(""));
+    return () => {
+      live = false;
+    };
+  }, [version]);
+
+  const updatedAt = detail?.task.updated_at;
+  useEffect(() => {
+    let live = true;
+    api.taskWorkspaces(taskId)
+      .then((w) => live && setWorkspaces(w.filter((x) => x.removed_at === null)))
+      .catch(() => live && setWorkspaces([]));
+    return () => {
+      live = false;
+    };
+  }, [taskId, version, updatedAt]);
+
+  /** Saves one field; resolves to the error to show next to it, or null. */
+  async function saveField(patch: TaskPatch): Promise<string | null> {
+    try {
+      await api.updateTask(taskId, patch);
+      await load();
+      onChanged?.();
+      return null;
+    } catch (e) {
+      return String(e).replace(/^invalid: /, "");
+    }
+  }
 
   async function save(patch: TaskPatch) {
     try {
@@ -238,6 +276,12 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
           <textarea key={`notes-${task.updated_at}`} defaultValue={task.notes} placeholder="Add notes"
             onBlur={(e) => e.target.value !== task.notes && save({ notes: e.target.value })} />
         </label>
+        <label className="notes-field">
+          <span>Out of scope</span>
+          <textarea key={`oos-${task.updated_at}`} defaultValue={task.out_of_scope}
+            placeholder="What must not be touched"
+            onBlur={(e) => e.target.value !== task.out_of_scope && save({ out_of_scope: e.target.value })} />
+        </label>
         <DateField key={`due-${task.updated_at}`} label="Due" iso={task.due_at}
           onCommit={(due_at) => save({ due_at })} />
         <DateField key={`remind-${task.updated_at}`} label="Remind" iso={task.remind_at}
@@ -246,6 +290,20 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
           onCommit={(pr_url) => save({ pr_url })} onCheck={(u) => void checkPr(u)} />
         <TextField key={`project-${task.updated_at}`} label="Project" value={task.project ?? ""}
           onCommit={(v) => v.trim() !== (task.project ?? "") && save({ project: v.trim() || null })} />
+        <ErrorField key={`ticket-${task.updated_at}`} label="Ticket" value={task.ticket ?? ""}
+          placeholder="PDS-123"
+          onCommit={(v) => {
+            const t = v.trim();
+            return t === (task.ticket ?? "") ? null : saveField({ ticket: t || null });
+          }} />
+        <ErrorField key={`branch-${task.updated_at}-${workspaces.length > 0}`} label="Branch" value={task.branch ?? ""}
+          readOnly={workspaces.length > 0}
+          note={workspaces.length > 0 ? "In use by the workspace" : undefined}
+          placeholder={owner ? generate(owner, task.ticket, task.title, task.id) : "Set your branch prefix in Settings"}
+          onCommit={(v) => {
+            const b = v.trim();
+            return b === (task.branch ?? "") ? null : saveField({ branch: b || null });
+          }} />
         <TextField key={`tags-${task.updated_at}`} label="Tags (comma separated)" value={task.tags.join(", ")}
           onCommit={(v) => v !== task.tags.join(", ") && save({ tags: parseTags(v) })} />
       </div>
@@ -509,6 +567,38 @@ function TextField({ label, value, onCommit }: { label: string; value: string; o
       <input defaultValue={value} onBlur={(e) => onCommit(e.target.value)}
         onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
     </label>
+  );
+}
+
+/**
+ * A text field whose save can fail: the error shows under it and the typed
+ * text stays. `onCommit` resolves to the error message, or null. Uncontrolled,
+ * like the date fields. Read-only with a `note` while something holds the value.
+ */
+function ErrorField({ label, value, placeholder, readOnly, note, onCommit }: {
+  label: string;
+  value: string;
+  placeholder?: string;
+  readOnly?: boolean;
+  note?: string;
+  onCommit: (v: string) => Promise<string | null> | null;
+}) {
+  const [err, setErr] = useState<string | null>(null);
+  const commit = async (v: string) => {
+    const r = await onCommit(v);
+    setErr(r);
+  };
+  return (
+    <div className="error-field">
+      <label>
+        <span>{label}</span>
+        <input defaultValue={value} placeholder={placeholder} readOnly={readOnly} spellCheck={false}
+          onBlur={(e) => !readOnly && void commit(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
+      </label>
+      {note && <span className="muted">{note}</span>}
+      {err && <p className="error" role="alert">{err}</p>}
+    </div>
   );
 }
 

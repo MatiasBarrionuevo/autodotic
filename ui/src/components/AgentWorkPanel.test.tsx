@@ -173,4 +173,10 @@ describe("AgentWorkPanel", () => {
     expect(await screen.findByText("a launch is still running for #7")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Remove anyway/ })).not.toBeInTheDocument();
   });
+
+  it("shows_the_workspace_branch", async () => {
+    mocked.taskWorkspaces.mockResolvedValue([mkWorkspace({ id: 3, task_id: 7, branch: "me/PDS-1_fix-login" })]);
+    renderPanel();
+    expect(await screen.findByText("me/PDS-1_fix-login")).toBeInTheDocument();
+  });
 });

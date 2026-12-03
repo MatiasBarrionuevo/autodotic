@@ -17,6 +17,7 @@ import type {
   TaskWorkspaceDto,
   TranscriptEntry,
   Settings,
+  SimilarTask,
   TokenDto,
   PendingCheckDto,
   PendingProposalDto,
@@ -41,6 +42,7 @@ export const getTask = (id: number) => invoke<TaskDetailDto>("get_task", { id })
 export const createTask = (input: NewTask) => invoke<Task>("create_task", { input });
 export const updateTask = (id: number, patch: TaskPatch) =>
   invoke<Task>("update_task", { id, patch });
+export const similarTasks = (taskId: number) => invoke<SimilarTask[]>("similar_tasks", { taskId });
 export const deleteTask = (id: number) => invoke<void>("delete_task", { id });
 export const addComment = (id: number, text: string) =>
   invoke<Comment>("add_comment", { id, text });

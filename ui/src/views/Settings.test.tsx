@@ -22,7 +22,7 @@ beforeEach(() => {
   vi.restoreAllMocks();
   // Like Tauri's macOS webview: confirm() never shows and answers "Cancel".
   vi.spyOn(window, "confirm").mockReturnValue(false);
-  mocked.getSettings.mockResolvedValue({ mcp_port: 47821, launch_at_login: true, pr_poll_minutes: 60 });
+  mocked.getSettings.mockResolvedValue({ mcp_port: 47821, launch_at_login: true, pr_poll_minutes: 60, branch_owner: "" });
   mocked.listTokens.mockResolvedValue([]);
 });
 
@@ -68,7 +68,7 @@ describe("Settings", () => {
     await user.type(port, "50000");
     expect(screen.getByTestId("snippet").textContent).toContain(":47821/");
     await user.click(screen.getByRole("button", { name: "Save port" }));
-    await waitFor(() => expect(mocked.setSettings).toHaveBeenCalledWith({ mcp_port: 50000, launch_at_login: true, pr_poll_minutes: 60 }));
+    await waitFor(() => expect(mocked.setSettings).toHaveBeenCalledWith({ mcp_port: 50000, launch_at_login: true, pr_poll_minutes: 60, branch_owner: "" }));
     await waitFor(() => expect(screen.getByTestId("snippet").textContent).toContain(":50000/"));
   });
 
@@ -85,7 +85,7 @@ describe("Settings", () => {
     mocked.setSettings.mockResolvedValue();
     render(<Settings version={0} onChanged={() => {}} />);
     await user.click(await screen.findByLabelText("Launch at login"));
-    await waitFor(() => expect(mocked.setSettings).toHaveBeenCalledWith({ mcp_port: 47821, launch_at_login: false, pr_poll_minutes: 60 }));
+    await waitFor(() => expect(mocked.setSettings).toHaveBeenCalledWith({ mcp_port: 47821, launch_at_login: false, pr_poll_minutes: 60, branch_owner: "" }));
   });
 
   it("lists_tokens_and_revokes", async () => {
@@ -147,9 +147,31 @@ describe("Settings", () => {
     await user.clear(input);
     await user.type(input, "5");
     await user.click(save);
-    await waitFor(() => expect(mocked.setSettings).toHaveBeenCalledWith({ mcp_port: 47821, launch_at_login: true, pr_poll_minutes: 5 }));
+    await waitFor(() => expect(mocked.setSettings).toHaveBeenCalledWith({ mcp_port: 47821, launch_at_login: true, pr_poll_minutes: 5, branch_owner: "" }));
     await user.clear(input);
     await user.type(input, "1440");
     expect(save).toBeEnabled();
+  });
+
+  it("branch_prefix_shows_a_live_example_and_saves", async () => {
+    const user = userEvent.setup();
+    mocked.setSettings.mockResolvedValue();
+    render(<Settings version={0} onChanged={() => {}} />);
+    const input = await screen.findByLabelText("Branch prefix");
+    await user.type(input, "mbarrionuevo");
+    expect(screen.getByText("mbarrionuevo/PDS-1_fix-login-error")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Save prefix" }));
+    await waitFor(() => expect(mocked.setSettings).toHaveBeenCalledWith({
+      mcp_port: 47821, launch_at_login: true, pr_poll_minutes: 60, branch_owner: "mbarrionuevo",
+    }));
+  });
+
+  it("invalid_branch_prefix_shows_an_error_and_disables_save", async () => {
+    const user = userEvent.setup();
+    render(<Settings version={0} onChanged={() => {}} />);
+    await user.type(await screen.findByLabelText("Branch prefix"), "Bad Owner");
+    expect(screen.getByText(/lowercase letters, digits/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save prefix" })).toBeDisabled();
+    expect(screen.queryByText(/Bad Owner\//)).not.toBeInTheDocument();
   });
 });

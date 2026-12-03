@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import * as api from "../api";
 import ConfirmButton from "../components/ConfirmButton";
+import { generate, validOwner } from "../branch";
 import { formatDateTime } from "../dates";
 import type { Settings as SettingsT, TokenDto } from "../types";
 
@@ -14,6 +15,7 @@ export default function Settings({ version, onChanged, onOpenProjects }: Props) 
   const [settings, setSettings] = useState<SettingsT | null>(null);
   const [port, setPort] = useState("");
   const [poll, setPoll] = useState("");
+  const [owner, setOwner] = useState<string | null>(null);
   const [tokens, setTokens] = useState<TokenDto[]>([]);
   const [name, setName] = useState("");
   // Plaintext lives only here; closing the panel drops it for good.
@@ -66,6 +68,8 @@ export default function Settings({ version, onChanged, onOpenProjects }: Props) 
 
   const pollN = Number(poll);
   const pollOk = poll.trim() !== "" && Number.isInteger(pollN) && pollN >= 5 && pollN <= 1440;
+  const ownerValue = owner ?? settings.branch_owner;
+  const ownerOk = ownerValue === "" || validOwner(ownerValue);
   const snippet = `claude mcp add --transport http auto-dotic http://127.0.0.1:${settings.mcp_port}/mcp --header "Authorization: Bearer ${created ?? "<token>"}"`;
   const copy = (text: string) => void navigator.clipboard?.writeText(text);
 
@@ -96,6 +100,22 @@ export default function Settings({ version, onChanged, onOpenProjects }: Props) 
         </button>
         {!pollOk && <span className="error">Enter a whole number from 5 to 1440.</span>}
       </div>
+
+      <div className="inline-field">
+        <label htmlFor="branch-owner">Branch prefix</label>
+        <input id="branch-owner" value={ownerValue} spellCheck={false} placeholder="your-handle"
+          onChange={(e) => setOwner(e.target.value)} />
+        <button disabled={!ownerOk || ownerValue === settings.branch_owner}
+          onClick={() => void save({ ...settings, branch_owner: ownerValue })}>
+          Save prefix
+        </button>
+        {!ownerOk && (
+          <span className="error">Use lowercase letters, digits, "." "_" or "-", starting with a letter or digit.</span>
+        )}
+      </div>
+      {ownerOk && ownerValue !== "" && (
+        <p className="muted">Example: <span className="mono">{generate(ownerValue, "PDS-1", "Fix login error", 1)}</span></p>
+      )}
 
       <p>
         <button onClick={async () => {

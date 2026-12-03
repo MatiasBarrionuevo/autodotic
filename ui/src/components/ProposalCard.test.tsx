@@ -88,4 +88,21 @@ describe("ProposalCard", () => {
     expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Reject" })).toBeDisabled();
   });
+
+  it("labels_ticket_branch_and_out_of_scope", () => {
+    const proposal = mkProposal({
+      changes: {
+        ticket: { base: null, value: "PDS-1" },
+        branch: { base: "me/old", value: "me/PDS-1_new" },
+        out_of_scope: { base: "", value: "the billing module" },
+      },
+    });
+    render(<ProposalCard task={task} proposal={proposal} hasCheck={false} onApprove={() => {}} onReject={() => {}} />);
+    expect(screen.getByText("Ticket")).toBeInTheDocument();
+    expect(screen.getByText("PDS-1")).toBeInTheDocument();
+    expect(screen.getByText("Branch")).toBeInTheDocument();
+    expect(screen.getByText("me/PDS-1_new")).toBeInTheDocument();
+    expect(screen.getByText("Out of scope")).toBeInTheDocument();
+    expect(screen.getByText("+ the billing module")).toBeInTheDocument();
+  });
 });

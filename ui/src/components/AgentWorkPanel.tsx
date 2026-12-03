@@ -156,6 +156,7 @@ export default function AgentWorkPanel({ task, projects, onOpenProjects, reloadK
               {workspaces.map((w) => (
                 <div key={w.id} className="aw-workspace">
                   <span className="mono">{w.path}</span>{" "}
+                  {w.branch && <span className="mono aw-branch">{w.branch}</span>}{" "}
                   <button onClick={() => void act(() => api.openWorkspace(w.id))}>Open</button>{" "}
                   {forceReason[w.id] !== undefined ? (
                     <ConfirmButton

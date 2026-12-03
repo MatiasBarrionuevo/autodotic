@@ -180,6 +180,7 @@ function Row({ task: t, pending, selected, onSelect, onToggleDone, now, showStat
   }
   if (t.created_by !== "human") notes.push(<span key="by">Added by {actorName(t.created_by)}</span>);
   if (t.has_check) notes.push(<span key="ck" title="Has a check">Has a check</span>);
+  if (t.ticket) notes.push(<span key="tk" className="ticket">{t.ticket}</span>);
   if (t.project) notes.push(<span key="pj">{t.project}</span>);
 
   const cls = ["row", t.agent_policy === "agent_ok" ? "agent-ok" : "human-only", selected && "selected", done && "done"]

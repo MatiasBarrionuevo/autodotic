@@ -29,6 +29,7 @@ vi.mock("./api", () => ({
   listLaunchRuns: vi.fn(),
   listProjects: vi.fn(),
   taskWorkspaces: vi.fn(),
+  similarTasks: vi.fn(),
   listTokens: vi.fn(),
   getCheckRuns: vi.fn(),
   onDataChanged: vi.fn(),
@@ -57,6 +58,10 @@ function task(over: Partial<TaskListItem> & { id: number; title: string }): Task
     handoff: { at: null, launcher_id: null, state: "none", handed_off_at: null, project: null },
     pr_url: null,
     review_required: false,
+    ticket: null,
+    branch: null,
+    branch_generated: true,
+    out_of_scope: "",
     pr_linked_at: null,
     pr_linked_by: null,
     created_at: iso(NOW),
@@ -90,6 +95,8 @@ beforeEach(() => {
   mocked.listLaunchRuns.mockResolvedValue([]);
   mocked.listProjects.mockResolvedValue([]);
   mocked.taskWorkspaces.mockResolvedValue([]);
+  mocked.similarTasks.mockResolvedValue([]);
+  mocked.getSettings.mockResolvedValue({ mcp_port: 47821, launch_at_login: true, pr_poll_minutes: 60, branch_owner: "" });
   // Like Tauri's macOS webview: confirm() never shows and answers "Cancel".
   vi.spyOn(window, "confirm").mockReturnValue(false);
   vi.useFakeTimers({ toFake: ["Date"], now: NOW });
@@ -123,6 +130,14 @@ describe("tasks UI", () => {
     );
     await waitFor(() => expect(input).toHaveValue(""));
     expect(await screen.findByRole("status")).toHaveTextContent("Added “Buy milk”");
+  });
+
+  it("row_note_shows_the_ticket_before_the_project", async () => {
+    mocked.listTasks.mockResolvedValue([task({ id: 1, title: "Fix login", ticket: "PDS-1", project: "London" })]);
+    render(<App />);
+    const ticket = await screen.findByText("PDS-1");
+    const project = screen.getByText("London");
+    expect(ticket.compareDocumentPosition(project) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("active_views_group_overdue_first", async () => {
@@ -493,7 +508,7 @@ describe("App wiring", () => {
 
   it("settings_and_approvals_views_render", async () => {
     const user = userEvent.setup();
-    mocked.getSettings.mockResolvedValue({ mcp_port: 47821, launch_at_login: true, pr_poll_minutes: 60 });
+    mocked.getSettings.mockResolvedValue({ mcp_port: 47821, launch_at_login: true, pr_poll_minutes: 60, branch_owner: "" });
     mocked.listTokens.mockResolvedValue([]);
     render(<App />);
     await user.click(screen.getByRole("button", { name: "Settings" }));

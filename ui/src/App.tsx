@@ -187,7 +187,7 @@ export default function App() {
                 {!searching && <p className="view-hint">{TAB_HINT[tab]}</p>}
               </header>
               <SearchBox value={query} onChange={setQuery} />
-              <QuickAdd ref={quickAddRef} onCreated={(t) => {
+              <QuickAdd ref={quickAddRef} onOpenTask={openTask} onCreated={(t) => {
                 setAdded(t ?? null);
                 void refresh();
               }} />

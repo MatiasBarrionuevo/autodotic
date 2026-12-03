@@ -19,7 +19,7 @@ interface Props {
 
 const FIELD_ORDER: ProposalField[] = [
   "title", "notes", "due_at", "remind_at", "project", "tags", "status",
-  "blockers_removed", "pr_url", "review_required",
+  "blockers_removed", "pr_url", "review_required", "ticket", "branch", "out_of_scope",
 ];
 
 const LABELS: Record<ProposalField, string> = {
@@ -33,6 +33,9 @@ const LABELS: Record<ProposalField, string> = {
   blockers_removed: "blockers",
   pr_url: "PR",
   review_required: "review",
+  ticket: "Ticket",
+  branch: "Branch",
+  out_of_scope: "Out of scope",
 };
 
 /** A blocker ref (`#30` or a PR URL) as shown on a row. */
@@ -148,7 +151,7 @@ export default function ProposalCard({ task, proposal, hasCheck, onApprove, onRe
               <dd>
                 {lines ? (
                   lines.map((l) => <div key={l} className="diff-add">{l}</div>)
-                ) : f === "notes" ? (
+                ) : f === "notes" || f === "out_of_scope" ? (
                   <pre className="diff">
                     {lineDiff(String(c.base ?? ""), String(c.value ?? "")).map((l, i) => (
                       <div key={i} className={`diff-${l.kind === "+" ? "add" : l.kind === "-" ? "del" : "same"}`}>

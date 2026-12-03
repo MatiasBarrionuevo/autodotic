@@ -47,6 +47,14 @@ export interface Task {
   /** Canonical PR URL, when a PR is linked. */
   pr_url: string | null;
   review_required: boolean;
+  /** Ticket key such as `PDS-123`. */
+  ticket: string | null;
+  /** Git branch for the task's work. */
+  branch: string | null;
+  /** True while the branch follows the title, ticket and owner; false once written by hand. */
+  branch_generated: boolean;
+  /** What the task must not touch. */
+  out_of_scope: string;
   /** When and by whom `pr_url` was last set (null without a link). */
   pr_linked_at: string | null;
   pr_linked_by: Actor | null;
@@ -134,7 +142,7 @@ export interface CheckDto {
 
 export type ProposalField =
   | "title" | "notes" | "due_at" | "remind_at" | "project" | "tags" | "status"
-  | "blockers_removed" | "pr_url" | "review_required";
+  | "blockers_removed" | "pr_url" | "review_required" | "ticket" | "branch" | "out_of_scope";
 
 export interface ProposalChange {
   base: unknown;
@@ -319,6 +327,8 @@ export interface Settings {
   launch_at_login: boolean;
   /** Minutes between polls of linked PRs (5 to 1440). */
   pr_poll_minutes: number;
+  /** Branch prefix: `[a-z0-9][a-z0-9._-]*`, or empty when unset. */
+  branch_owner: string;
 }
 
 // ---- command inputs -----------------------------------------------------
@@ -341,6 +351,9 @@ export interface NewTask {
   source?: SourceContext | null;
   agent_policy?: AgentPolicy | null;
   review_required?: boolean | null;
+  ticket?: string | null;
+  branch?: string | null;
+  out_of_scope?: string;
 }
 
 /** Omitted = unchanged; `null` on a nullable field = clear it. */
@@ -357,6 +370,20 @@ export interface TaskPatch {
   /** Any PR reference form; `null` unlinks. */
   pr_url?: string | null;
   review_required?: boolean;
+  /** `null` clears. */
+  ticket?: string | null;
+  /** `null` clears (the branch is generated again). */
+  branch?: string | null;
+  out_of_scope?: string;
+}
+
+/** A possible duplicate of a task (`similar_tasks`). */
+export interface SimilarTask {
+  id: number;
+  title: string;
+  status: Status;
+  project: string | null;
+  ticket: string | null;
 }
 
 export interface Project {
@@ -398,6 +425,7 @@ export interface TaskWorkspaceDto {
   removed_at: string | null;
   keep_reason: string | null;
   unsaved: string | null;
+  branch: string | null;
 }
 
 export type TranscriptEntry =

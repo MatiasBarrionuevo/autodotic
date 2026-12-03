@@ -26,6 +26,10 @@ export function mkTask(over: Partial<Task> & { id: number; title: string }): Tas
     handoff: { at: null, launcher_id: null, state: "none", handed_off_at: null, project: null },
     pr_url: null,
     review_required: false,
+    ticket: null,
+    branch: null,
+    branch_generated: true,
+    out_of_scope: "",
     pr_linked_at: null,
     pr_linked_by: null,
     created_at: NOW_ISO,
@@ -128,6 +132,7 @@ export function mkWorkspace(over: Partial<TaskWorkspaceDto> = {}): TaskWorkspace
     removed_at: null,
     keep_reason: null,
     unsaved: null,
+    branch: null,
     ...over,
   };
 }
