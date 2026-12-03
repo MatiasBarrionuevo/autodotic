@@ -45,6 +45,26 @@ fn rejects_non_github() {
 }
 
 #[test]
+fn pr_number_is_normalised() {
+    let origin = Some("git@github.com:o/r.git");
+    for (input, origin) in [
+        ("https://github.com/o/r/pull/012", None),
+        ("o/r#0012", None),
+        ("#012", origin),
+        ("012", origin),
+    ] {
+        assert_eq!(canonical_pr(input, origin).unwrap(), PR, "{input}");
+    }
+    for input in ["https://github.com/o/r/pull/0", "o/r#000"] {
+        match canonical_pr(input, None) {
+            Err(Error::Invalid(m)) => assert_eq!(m, format!("not a GitHub PR: {input}")),
+            other => panic!("{input}: {other:?}"),
+        }
+    }
+    assert!(canonical_pr("#0", origin).is_err());
+}
+
+#[test]
 fn parse_blocker_ref_bare_number_is_task() {
     assert_eq!(parse_blocker_ref("#30").unwrap(), BlockerRef::Task(30));
     assert_eq!(parse_blocker_ref("30").unwrap(), BlockerRef::Task(30));

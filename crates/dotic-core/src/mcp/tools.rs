@@ -35,9 +35,6 @@ pub const REVIEW_PR_COPY: &str =
     "Moved to Awaiting review (PR linked); the human or the PR merge will close it.";
 /// `complete_task` reply when the task went to review without a PR.
 pub const REVIEW_COPY: &str = "Moved to Awaiting review; the human will close it.";
-/// `complete_task` reply when the linked PR was already known closed.
-pub const REVIEW_CLOSED_COPY: &str =
-    "Went back to Open, not Awaiting review: the linked PR was closed without merging.";
 
 pub const CHECK_HINT: &str = "Tip: if finishing this task can be verified by a command (CI status, PR merged, deploy reachable, file exists), attach a check with propose_check(task_id, check) so the human is notified when it holds. Skip this if nothing can verify it.";
 
@@ -537,7 +534,6 @@ fn complete_texts(outcome: CompleteOutcome) -> crate::Result<Vec<String>> {
             let copy = match t.status {
                 // The linked PR was already merged: the app closed it.
                 Status::Done => return Ok(vec![to_json(&t)?]),
-                Status::Open => REVIEW_CLOSED_COPY,
                 _ if t.pr_url.is_some() => REVIEW_PR_COPY,
                 _ => REVIEW_COPY,
             };

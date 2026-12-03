@@ -43,6 +43,8 @@ fn task(project: Option<&str>, status: Status) -> Task {
         handoff: Default::default(),
         pr_url: None,
         review_required: false,
+        pr_linked_at: None,
+        pr_linked_by: None,
         created_at: t0(),
         updated_at: t0(),
     }

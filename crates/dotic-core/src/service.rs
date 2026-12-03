@@ -331,16 +331,10 @@ impl Service {
         self.finish(actor, id, Action::Release, Status::Open, "released", false)
     }
 
-    /// Marks the task done, whoever asks (no review step).
+    /// Marks the task done. An agent's completion of a task that wants
+    /// review goes to `AwaitingReview` instead, as in `complete_or_review`.
     pub fn complete_task(&self, actor: &Actor, id: i64) -> Result<Task> {
-        self.finish(
-            actor,
-            id,
-            Action::Complete,
-            Status::Done,
-            "completed",
-            false,
-        )
+        self.finish(actor, id, Action::Complete, Status::Done, "completed", true)
     }
 
     /// With `review`, an agent's completion of a task that wants review (the
@@ -1046,10 +1040,10 @@ fn update_in_tx(
         projects::autofill_project(tx, &mut t)?;
     }
     if let Some(v) = patch.pr_url {
-        if let Some(url) = &v {
-            crate::store::lifecycle::ensure_pr(tx, url)?;
+        if v != before.pr_url {
+            t.pr_url = v;
+            lifecycle::on_link_change(tx, actor, &mut t, now)?;
         }
-        t.pr_url = v;
     }
     if let Some(v) = patch.review_required {
         t.review_required = v;
@@ -1080,9 +1074,10 @@ fn update_in_tx(
     if t.status == Status::AwaitingReview && before.status != Status::AwaitingReview {
         lifecycle::enter_review(tx, actor, &before, &mut t, now)?;
     } else if t.status == Status::AwaitingReview && t.pr_url != before.pr_url {
-        // A PR linked while in review may already be known merged or closed;
-        // the poller never re-checks those, so settle from the cache now.
-        lifecycle::settle_review(tx, &mut t, now)?;
+        // A PR linked while in review may already be known merged; the
+        // poller never re-checks that, so settle from the cache now. A
+        // cached closed state waits for the re-poll the new link asked for.
+        lifecycle::settle_review(tx, &mut t, false, now)?;
     }
     // Proposals only live on human-only tasks that aren't cancelled.
     if t.status == Status::Cancelled && before.status != Status::Cancelled {
@@ -1130,6 +1125,8 @@ fn insert_new_task(
         handoff: crate::model::HandoffInfo::default(),
         pr_url: None,
         review_required: false,
+        pr_linked_at: None,
+        pr_linked_by: None,
         created_at: now,
         updated_at: now,
     };

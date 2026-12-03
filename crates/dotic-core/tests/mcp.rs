@@ -1680,7 +1680,13 @@ async fn complete_reports_final_status_when_pr_already_settled() {
             "https://github.com/o/r/pull/{}",
             if want == "done" { 21 } else { 22 }
         );
-        env.svc.apply_pr_result(&url, Ok(gh(state))).unwrap();
+        // A merge counts for the agent's link only if it came after it: the
+        // PR merged mid-run (the clock stays at t0).
+        let merged_at = (state == PrState::Merged)
+            .then(|| Utc.with_ymd_and_hms(2026, 11, 28, 10, 0, 0).unwrap());
+        env.svc
+            .apply_pr_result(&url, Ok(dotic_core::prs::GhPr { merged_at, ..gh(state) }))
+            .unwrap();
         let id = claimed_task(&env, &mut c).await;
         let (err, text) = c
             .call("update_task", json!({"task_id": id, "pr_url": url}))
@@ -1692,12 +1698,14 @@ async fn complete_reports_final_status_when_pr_already_settled() {
             let t: Value = serde_json::from_str(&texts[0]).unwrap();
             assert_eq!(t["status"], "done", "{texts:?}");
         } else {
-            assert!(
-                texts[0].contains("back to Open") && texts[0].contains("closed without merging"),
-                "{texts:?}"
-            );
+            // A cached closed state may be stale (reopened): the task waits
+            // in review for a fresh poll.
+            assert_eq!(texts[0], REVIEW_PR, "{texts:?}");
             let t: Value = serde_json::from_str(&texts[1]).unwrap();
-            assert_eq!(t["status"], "open");
+            assert_eq!(t["status"], "awaiting_review");
+            env.svc.apply_pr_result(&url, Ok(gh(state))).unwrap();
+            let d = task_json(&mut c, id).await;
+            assert_eq!(d["task"]["status"], "open", "{d}");
         }
     }
 }

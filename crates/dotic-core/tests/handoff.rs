@@ -1528,3 +1528,125 @@ fn mcp_placeholder_without_dir_is_refused() {
     assert_eq!(runs(&env, id), 0);
     assert!(tokens::list_tokens(&env.store).unwrap().is_empty());
 }
+
+fn set_status(env: &Env, id: i64, status: Status) {
+    env.svc
+        .update_task(
+            &Actor::Human,
+            id,
+            TaskPatch {
+                status: Some(status),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn time_handoff_held_while_awaiting_review() {
+    let env = setup();
+    let id = task(&env, AgentPolicy::HumanOnly);
+    env.svc
+        .set_handoff(&Actor::Human, id, later(), None)
+        .unwrap();
+    set_status(&env, id, Status::AwaitingReview);
+    env.clock.set(later());
+    assert!(env.svc.due_handoffs().unwrap().is_empty());
+    assert!(env
+        .svc
+        .hand_off(&Actor::System, id, None, LaunchTrigger::Time)
+        .is_err());
+    // Held, not failed: the race path doesn't mark it failed either.
+    assert_eq!(
+        env.svc
+            .mark_handoff_failed(id, LaunchTrigger::Time, "x")
+            .unwrap(),
+        None
+    );
+    let t = detail(&env, id).task;
+    assert_eq!(t.handoff.state, HandoffState::Scheduled);
+    assert_eq!(runs(&env, id), 0);
+    // Back to Open: it fires normally.
+    set_status(&env, id, Status::Open);
+    assert_eq!(env.svc.due_handoffs().unwrap(), vec![id]);
+    let tk = env
+        .svc
+        .hand_off(&Actor::System, id, None, LaunchTrigger::Time)
+        .unwrap();
+    assert_eq!(tk.task.handoff.state, HandoffState::Fired);
+}
+
+#[test]
+fn ready_check_does_not_hand_off_in_review() {
+    let env = setup();
+    let id = task(&env, AgentPolicy::HumanOnly);
+    let c = env
+        .svc
+        .set_check(&Actor::Human, id, CheckRole::Ready, handoff_def(env.l))
+        .unwrap();
+    set_status(&env, id, Status::AwaitingReview);
+    let out = env.svc.hand_off_on_match(c.id, &c.current_hash()).unwrap();
+    assert!(matches!(out, CheckHandoff::Skipped), "{out:?}");
+    assert!(env
+        .svc
+        .hand_off(&Actor::System, id, Some(env.l), LaunchTrigger::CheckMatch)
+        .is_err());
+    assert_eq!(runs(&env, id), 0);
+    // Still armed, not stopped.
+    assert_eq!(get_check(&env, c.id).stopped_reason, None);
+    // A command-less when-ready check waits too.
+    let b = task(&env, AgentPolicy::HumanOnly);
+    let w = task(&env, AgentPolicy::HumanOnly);
+    env.svc
+        .add_blockers(&Actor::Human, w, vec![dotic_core::prs::BlockerRef::Task(b)])
+        .unwrap();
+    env.svc
+        .set_check(
+            &Actor::Human,
+            w,
+            CheckRole::Ready,
+            CheckDef {
+                command: None,
+                schedule: None,
+                ..handoff_def(env.l)
+            },
+        )
+        .unwrap();
+    set_status(&env, w, Status::AwaitingReview);
+    env.svc.complete_task(&Actor::Human, b).unwrap();
+    assert!(env.svc.fire_ready_on_unblock().unwrap().is_empty());
+    assert_eq!(runs(&env, w), 0);
+    // The human's Hand off now still overrides.
+    env.svc
+        .hand_off(&Actor::Human, id, None, LaunchTrigger::Manual)
+        .unwrap();
+    // Back to Open: the when-ready check fires.
+    set_status(&env, w, Status::Open);
+    let fired = env.svc.fire_ready_on_unblock().unwrap();
+    assert!(matches!(fired.as_slice(), [CheckHandoff::Fired(_)]), "{fired:?}");
+}
+
+#[test]
+fn blocker_added_during_ready_run_holds_handoff() {
+    let env = setup();
+    let id = task(&env, AgentPolicy::HumanOnly);
+    let c = env
+        .svc
+        .set_check(&Actor::Human, id, CheckRole::Ready, handoff_def(env.l))
+        .unwrap();
+    // The run started unblocked; a blocker lands before it matches.
+    let b = task(&env, AgentPolicy::HumanOnly);
+    env.svc
+        .add_blockers(&Actor::Human, id, vec![dotic_core::prs::BlockerRef::Task(b)])
+        .unwrap();
+    let out = env.svc.hand_off_on_match(c.id, &c.current_hash()).unwrap();
+    assert!(matches!(out, CheckHandoff::Skipped), "{out:?}");
+    assert_eq!(runs(&env, id), 0);
+    let ch = get_check(&env, c.id);
+    assert_eq!(ch.stopped_reason, None, "still armed, not failed");
+    assert_ne!(detail(&env, id).task.handoff.state, HandoffState::Failed);
+    // Once unblocked, the next match fires.
+    env.svc.complete_task(&Actor::Human, b).unwrap();
+    let out = env.svc.hand_off_on_match(c.id, &c.current_hash()).unwrap();
+    assert!(matches!(out, CheckHandoff::Fired(_)), "{out:?}");
+}

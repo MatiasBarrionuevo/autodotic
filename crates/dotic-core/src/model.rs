@@ -98,6 +98,12 @@ pub struct Task {
     pub pr_url: Option<String>,
     #[serde(default)]
     pub review_required: bool,
+    /// When `pr_url` was last set to a new value (`None` without a link).
+    #[serde(default)]
+    pub pr_linked_at: Option<DateTime<Utc>>,
+    /// Who last set `pr_url` (`None` without a link).
+    #[serde(default)]
+    pub pr_linked_by: Option<Actor>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

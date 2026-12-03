@@ -452,7 +452,18 @@ async fn not_removed_while_launch_running_then_removed_after() {
     while env.runner.calls() < 1 {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    // The agent completes the task before its process exits.
+    // The agent completes the task before its process exits (review off:
+    // the repo project would otherwise send it to Awaiting review).
+    env.svc
+        .update_task(
+            &Actor::Human,
+            id,
+            TaskPatch {
+                review_required: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
     env.svc.claim_task(&agent(), id).unwrap();
     env.svc.complete_task(&agent(), id).unwrap();
     tick(&env).await;

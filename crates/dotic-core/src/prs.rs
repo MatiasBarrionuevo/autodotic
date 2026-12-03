@@ -26,13 +26,16 @@ fn invalid(input: &str) -> Error {
     Error::Invalid(format!("not a GitHub PR: {input}"))
 }
 
-fn pr_url(owner: &str, repo: &str, n: &str) -> String {
-    format!(
+/// The canonical URL; `None` unless `n` is a PR number above 0 (leading
+/// zeros dropped, so `012` and `12` are one PR).
+fn pr_url(owner: &str, repo: &str, n: &str) -> Option<String> {
+    let n: u64 = n.parse().ok().filter(|n| *n > 0)?;
+    Some(format!(
         "https://github.com/{}/{}/pull/{}",
         owner.to_lowercase(),
         repo.to_lowercase(),
         n
-    )
+    ))
 }
 
 /// `(owner, repo)` of a GitHub remote URL, if it is one.
@@ -59,14 +62,14 @@ pub fn canonical_pr(input: &str, origin: Option<&str>) -> Result<String> {
     )
     .captures(t)
     {
-        return Ok(pr_url(&c[1], &c[2], &c[3]));
+        return pr_url(&c[1], &c[2], &c[3]).ok_or_else(|| invalid(input));
     }
     if let Some(c) = re(&SHORT, r"^([\w.-]+)/([\w.-]+)#(\d+)$").captures(t) {
-        return Ok(pr_url(&c[1], &c[2], &c[3]));
+        return pr_url(&c[1], &c[2], &c[3]).ok_or_else(|| invalid(input));
     }
     if let Some(c) = re(&BARE, r"^#?(\d+)$").captures(t) {
         if let Some((o, r)) = origin.and_then(github_origin) {
-            return Ok(pr_url(&o, &r, &c[1]));
+            return pr_url(&o, &r, &c[1]).ok_or_else(|| invalid(input));
         }
     }
     Err(invalid(input))

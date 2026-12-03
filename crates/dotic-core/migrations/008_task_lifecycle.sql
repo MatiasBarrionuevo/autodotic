@@ -32,6 +32,10 @@ CREATE UNIQUE INDEX idx_checks_task_role ON checks(task_id, role);
 
 ALTER TABLE tasks ADD COLUMN pr_url TEXT;
 ALTER TABLE tasks ADD COLUMN review_required INTEGER NOT NULL DEFAULT 0;
+-- When and by whom pr_url was last set: an agent-linked PR merged before
+-- the link doesn't complete the task on its own.
+ALTER TABLE tasks ADD COLUMN pr_linked_at TEXT;
+ALTER TABLE tasks ADD COLUMN pr_linked_by TEXT;
 
 ALTER TABLE projects ADD COLUMN review_agent_work INTEGER NOT NULL DEFAULT 0;
 UPDATE projects SET review_agent_work = 1 WHERE repo_path IS NOT NULL;

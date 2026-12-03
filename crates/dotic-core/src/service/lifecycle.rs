@@ -30,8 +30,8 @@ pub type OriginResolver = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
 #[derive(Debug, Clone)]
 pub enum CompleteOutcome {
     Done(Task),
-    /// The task went to review. It is returned as stored, which is `Open`
-    /// when its linked PR was already known to be closed.
+    /// The task went to review. It is returned as stored: a linked PR known
+    /// closed is re-polled, and the task stays in review until that poll.
     AwaitingReview(Task),
     /// An agent on a human-only task: completion is proposed.
     Proposed(ProposalView),
@@ -384,7 +384,8 @@ pub(super) fn loosens(before: &Task, patch: &TaskPatch) -> bool {
 
 /// The task (already stored in `AwaitingReview`) just entered review from
 /// `before`: logs `review_requested`, then either settles it from the
-/// linked PR's cached state or, with no PR, tells the human it is ready.
+/// linked PR's cached state or, with no PR, tells the human it is ready
+/// (unless the human moved it there).
 pub(super) fn enter_review(
     tx: &Transaction,
     actor: &Actor,
@@ -404,9 +405,11 @@ pub(super) fn enter_review(
     )?;
     match t.pr_url.clone() {
         Some(url) => {
-            ldb::ensure_pr(tx, &url)?;
-            settle_review(tx, t, now)
+            repoll(tx, &url)?;
+            settle_review(tx, t, false, now)
         }
+        // The human who moved it there needs no telling.
+        None if *actor == Actor::Human => Ok(()),
         None => ldb::push_notice(
             tx,
             t.id,
@@ -416,20 +419,77 @@ pub(super) fn enter_review(
     }
 }
 
+/// A merge closes the task only if the human linked the PR, or the PR
+/// merged after it was linked: an agent can't link an already-merged PR to
+/// finish its own task (R11).
+fn merge_counts(task: &Task, merged_at: Option<DateTime<Utc>>) -> bool {
+    task.pr_linked_by == Some(Actor::Human)
+        || matches!((merged_at, task.pr_linked_at), (Some(m), Some(l)) if m > l)
+}
+
+/// Has the PR polled on the next tick unless it is known merged: a cached
+/// closed or open state may be stale (a closed PR can be reopened).
+fn repoll(tx: &Transaction, url: &str) -> Result<()> {
+    ldb::ensure_pr(tx, url)?;
+    if let Some(mut pr) = ldb::get_pr(tx, url)? {
+        if pr.state != PrState::Merged && pr.last_checked_at.is_some() {
+            pr.last_checked_at = None;
+            ldb::upsert_pr(tx, &pr)?;
+        }
+    }
+    Ok(())
+}
+
+/// `pr_url` just changed: records who linked it and when (both cleared
+/// with the link), and has the new PR re-polled.
+pub(super) fn on_link_change(
+    tx: &Transaction,
+    actor: &Actor,
+    t: &mut Task,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    match &t.pr_url {
+        Some(url) => {
+            repoll(tx, url)?;
+            t.pr_linked_at = Some(now);
+            t.pr_linked_by = Some(actor.clone());
+        }
+        None => {
+            t.pr_linked_at = None;
+            t.pr_linked_by = None;
+        }
+    }
+    Ok(())
+}
+
 /// A task in review whose linked PR is known merged goes `Done`
-/// (`pr_merged`); known closed, back to `Open` (`pr_closed`). Both by the
-/// app, with a notice. Anything else leaves the task alone.
-pub(crate) fn settle_review(tx: &Transaction, task: &mut Task, now: DateTime<Utc>) -> Result<()> {
+/// (`pr_merged`) when the merge counts (see [`merge_counts`]); otherwise it
+/// stays in review and the human is told to check it. Known closed, back to
+/// `Open` (`pr_closed`), but only on a poll (`polled`): a cached closed
+/// state may be stale, and the PR is re-polled on entry (see [`repoll`]).
+/// Both by the app, with a notice. Anything else leaves the task alone.
+pub(crate) fn settle_review(
+    tx: &Transaction,
+    task: &mut Task,
+    polled: bool,
+    now: DateTime<Utc>,
+) -> Result<()> {
     let Some(url) = task.pr_url.as_deref() else {
         return Ok(());
     };
     if task.status != Status::AwaitingReview {
         return Ok(());
     }
-    let state = ldb::get_pr(tx, url)?.map_or(PrState::Unknown, |p| p.state);
+    let pr = ldb::get_pr(tx, url)?;
+    let state = pr.as_ref().map_or(PrState::Unknown, |p| p.state);
     let id = task.id;
     let (status, action, notice) = match state {
+        PrState::Merged if !merge_counts(task, pr.as_ref().and_then(|p| p.merged_at)) => {
+            let body = format!("#{id}'s PR was merged before it was linked; check it and mark done");
+            return ldb::push_notice(tx, id, &body, now);
+        }
         PrState::Merged => (Status::Done, "pr_merged", format!("#{id} done (PR merged)")),
+        PrState::Closed if !polled => return Ok(()),
         PrState::Closed => (
             Status::Open,
             "pr_closed",
@@ -502,7 +562,7 @@ fn on_pr_state_change(
         let mut t = load(tx, id)?;
         match (t.status, state) {
             (Status::Done | Status::Cancelled, _) => {}
-            (Status::AwaitingReview, _) => settle_review(tx, &mut t, now)?,
+            (Status::AwaitingReview, _) => settle_review(tx, &mut t, true, now)?,
             (status, PrState::Merged) => {
                 let body = format!(
                     "#{id}'s PR merged but the task is still {}",
@@ -632,8 +692,8 @@ impl Service {
         self.store.tx(|tx| {
             let mut t = super::insert_new_task(tx, actor, input, now)?;
             if let Some(url) = pr_url {
-                ldb::ensure_pr(tx, &url)?;
                 t.pr_url = Some(url);
+                on_link_change(tx, actor, &mut t, now)?;
                 db::update_task(tx, &t)?;
             }
             add_in_tx(tx, actor, t.id, &blockers, now)?;
@@ -777,6 +837,12 @@ impl Service {
                     ldb::upsert_pr(tx, &pr)?;
                     if pr.state != before {
                         on_pr_state_change(tx, url, pr.state, now)?;
+                    } else if pr.state == PrState::Closed {
+                        // Re-polled after entering review: still closed.
+                        for id in ldb::tasks_linking_pr(tx, url)? {
+                            let mut t = load(tx, id)?;
+                            settle_review(tx, &mut t, true, now)?;
+                        }
                     }
                 }
                 Err(e) => {

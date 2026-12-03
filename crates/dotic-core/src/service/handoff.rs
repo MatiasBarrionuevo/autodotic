@@ -168,6 +168,20 @@ fn is_live(t: &Task) -> bool {
     )
 }
 
+/// Why an automatic trigger (time, check match, when-ready) must wait
+/// instead of firing: the task is awaiting review, or blocked. Held, not
+/// failed: the trigger stays armed and fires once the task is back to Open
+/// or unblocked. The human's Hand off now is never held.
+fn held(tx: &Transaction, t: &Task) -> Result<Option<String>> {
+    if t.status == Status::AwaitingReview {
+        return Ok(Some(format!(
+            "#{} is awaiting review; its hand-off waits",
+            t.id
+        )));
+    }
+    super::lifecycle::blocked_reason(tx, t.id)
+}
+
 /// The task's check if it is an armed check hand-off: the task is live and
 /// the check hands off, hasn't stopped and isn't rejected (pending counts).
 fn armed_check(tx: &Transaction, t: &Task) -> Result<Option<Check>> {
@@ -475,6 +489,11 @@ fn fire(
             "#{task_id} is finished; only open tasks can be handed off"
         )));
     }
+    if trigger != LaunchTrigger::Manual {
+        if let Some(why) = held(tx, &before)? {
+            return Err(Error::Invalid(why));
+        }
+    }
     if ldb::has_unfinished_launch(tx, task_id)? {
         return Err(Error::Invalid(format!(
             "a launch is already running for #{task_id}"
@@ -648,6 +667,10 @@ fn mark_failed(
         return Ok(None);
     };
     if !is_live(&before) {
+        return Ok(None);
+    }
+    // A held trigger (in review or blocked) waits; it hasn't failed.
+    if trigger != LaunchTrigger::Manual && held(tx, &before)?.is_some() {
         return Ok(None);
     }
     // A launch still running owns the hand-off state: a refusal now (e.g.
@@ -1094,17 +1117,14 @@ impl Service {
         })
     }
 
-    /// Ids of live tasks whose scheduled time hand-off is due. A blocked
-    /// task's waits: it fires on the first tick after it unblocks.
+    /// Ids of open or in-progress tasks whose scheduled time hand-off is
+    /// due. A blocked task's waits, and so does one awaiting review: it
+    /// fires on the first tick after it unblocks or goes back to Open.
     pub fn due_handoffs(&self) -> Result<Vec<i64>> {
         let now = self.clock.now();
         self.store.tx(|tx| {
             let filter = TaskFilter {
-                status: Some(vec![
-                    Status::Open,
-                    Status::InProgress,
-                    Status::AwaitingReview,
-                ]),
+                status: Some(vec![Status::Open, Status::InProgress]),
                 ..Default::default()
             };
             let mut ids = Vec::new();
@@ -1275,7 +1295,9 @@ impl Service {
     /// or edited since (a different hash, even only its launcher), the match
     /// belongs to an old definition and nothing happens. Otherwise this is
     /// `hand_off(System, …, CheckMatch)` with the check's launcher, and a
-    /// refusal is `mark_handoff_failed`.
+    /// refusal is `mark_handoff_failed`. A task awaiting review or blocked
+    /// since the run started (re-checked here) is `Skipped`: the check stays
+    /// armed and fires on a later match.
     pub fn hand_off_on_match(&self, check_id: i64, ran_hash: &str) -> Result<CheckHandoff> {
         let now = self.clock.now();
         self.store.tx(|tx| {
@@ -1310,7 +1332,7 @@ impl Service {
     }
 
     /// Fires the hand-off of every approved, unstopped, command-less ready
-    /// check whose task is live and no longer blocked, each exactly like
+    /// check whose task is live, not awaiting review and no longer blocked, each exactly like
     /// [`Service::hand_off_on_match`] in its own transaction. Returns what
     /// each did, without the skipped ones: start a launch from each
     /// `Fired` ticket and announce each `Failed`.
@@ -1323,7 +1345,10 @@ impl Service {
                     continue;
                 }
                 let task = load(tx, c.task_id)?;
-                if is_live(&task) && c.is_runnable_at(&task, now) && !is_blocked(tx, task.id)? {
+                if is_live(&task)
+                    && c.is_runnable_at(&task, now)
+                    && held(tx, &task)?.is_none()
+                {
                     out.push((c.id, c.current_hash()));
                 }
             }

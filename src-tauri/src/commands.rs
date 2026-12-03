@@ -1172,6 +1172,8 @@ mod tests {
             handoff: Default::default(),
             pr_url: None,
             review_required: false,
+            pr_linked_at: None,
+            pr_linked_by: None,
             updated_at: now,
         };
         let v = serde_json::to_value(TaskListItemDto::from(dotic_core::service::TaskListEntry {
