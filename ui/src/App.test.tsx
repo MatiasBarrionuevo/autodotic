@@ -562,6 +562,46 @@ describe("TaskDetail check approval", () => {
     }
   });
 
+  it("check_panel_shows_paused_when_blocked", async () => {
+    const d = detail(
+      task({ id: 1, title: "x" }),
+      mkCheck({ id: 7, approval: "approved", approved_hash: "h" }),
+    );
+    d.checks.ready = mkCheck({ id: 8, role: "ready", approval: "approved", approved_hash: "h" });
+    d.blocked = true;
+    mocked.getTask.mockResolvedValue(d);
+    render(<TaskDetail taskId={1} version={0} />);
+    const ready = await screen.findByRole("region", { name: "Ready when" });
+    const done = screen.getByRole("region", { name: "Done when" });
+    for (const panel of [ready, done]) {
+      expect(within(panel).getByText("Paused while the task is blocked")).toBeInTheDocument();
+      const run = within(panel).getByRole("button", { name: "Run now" });
+      expect(run).toBeDisabled();
+      expect(run).toHaveAttribute("title", "Paused while the task is blocked");
+    }
+  });
+
+  it("run_now_disabled_while_in_review", async () => {
+    const user = userEvent.setup();
+    mocked.getTask.mockResolvedValue(
+      detail(
+        task({ id: 1, title: "x", status: "awaiting_review" }),
+        mkCheck({ id: 7, approval: "approved", approved_hash: "h" }),
+      ),
+    );
+    render(<TaskDetail taskId={1} version={0} />);
+    const done = await screen.findByRole("region", { name: "Done when" });
+    expect(within(done).getByText("Paused while the task is awaiting review")).toBeInTheDocument();
+    const run = within(done).getByRole("button", { name: "Run now" });
+    expect(run).toBeDisabled();
+    expect(run).toHaveAttribute("title", "Paused while the task is awaiting review");
+    await user.click(run);
+    expect(mocked.runNow).not.toHaveBeenCalled();
+    // No check: nothing to pause.
+    const ready = screen.getByRole("region", { name: "Ready when" });
+    expect(within(ready).queryByText(/Paused while/)).not.toBeInTheDocument();
+  });
+
   it("runs_list_has_a_refresh_button", async () => {
     const user = userEvent.setup();
     mocked.getTask.mockResolvedValue(detail(task({ id: 1, title: "x" }), mkCheck({ id: 7 })));

@@ -139,6 +139,12 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
   for (const p of proposals) byAgent.set(p.agent, (byAgent.get(p.agent) ?? 0) + Object.keys(p.changes).length);
   const live = task.status === "open" || task.status === "in_progress";
   const active = live || task.status === "awaiting_review";
+  // While the task is held, the core pauses both its checks.
+  const checksPaused = task.status === "awaiting_review"
+    ? "Paused while the task is awaiting review"
+    : detail.blocked
+      ? "Paused while the task is blocked"
+      : null;
   return (
     <section aria-label="Task detail" className="detail">
       <div className="detail-top">
@@ -248,7 +254,7 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
         <BlockersEditor taskId={taskId} blockers={detail.blockers} tasks={tasks}
           disabled={!active} onChanged={() => { void load(); onChanged?.(); }} />
         <CheckSection role="ready" taskId={taskId} check={ready} launchers={launchers} version={version}
-          onChanged={load} onError={setError} />
+          paused={checksPaused} onChanged={load} onError={setError} />
       </section>
 
       <section className="panel" aria-labelledby={`done-h-${taskId}`}>
@@ -257,7 +263,7 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
         </header>
         <p className="panel-hint">Runs a command on a schedule; it can notify you or complete the task when its output matches.</p>
         <CheckSection role="done" taskId={taskId} check={done} launchers={launchers} version={version}
-          onChanged={load} onError={setError} />
+          paused={checksPaused} onChanged={load} onError={setError} />
       </section>
 
       <section className="panel">
@@ -310,13 +316,15 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
 
 const ROLE_NAME: Record<CheckRole, string> = { ready: "ready", done: "done" };
 
-/** One role's check: its summary, approval, run history and editor. */
-function CheckSection({ role, taskId, check, launchers, version, onChanged, onError }: {
+/** One role's check: its summary, approval, run history and editor.
+ * `paused` says why the check is paused while the task is held, if it is. */
+function CheckSection({ role, taskId, check, launchers, version, paused, onChanged, onError }: {
   role: CheckRole;
   taskId: number;
   check: CheckDto | null;
   launchers: LauncherDto[] | null;
   version: number;
+  paused: string | null;
   onChanged: () => Promise<void>;
   onError: (e: string | null) => void;
 }) {
@@ -367,6 +375,7 @@ function CheckSection({ role, taskId, check, launchers, version, onChanged, onEr
           {check && (
             <>
               <CheckDetails check={check} launchers={launchers} commandTestId="check-summary-command" />
+              {paused && <p className="muted">{paused}</p>}
               <div className="actions">
                 {check.approval !== "approved" && (
                   // The hash is that of the exact check rendered above.
@@ -382,7 +391,8 @@ function CheckSection({ role, taskId, check, launchers, version, onChanged, onEr
                   <button onClick={() => void act(() => api.rejectCheck(check.id))}>Reject</button>
                 )}
                 {check.approval === "approved" && !check.paused && !isStopped(check) && check.def.command !== null && (
-                  <button disabled={running} onClick={() => void runNow(check.id)}>
+                  <button disabled={running || paused !== null} title={paused ?? undefined}
+                    onClick={() => void runNow(check.id)}>
                     {running ? "Running…" : "Run now"}
                   </button>
                 )}
