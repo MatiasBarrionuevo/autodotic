@@ -139,12 +139,19 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
   for (const p of proposals) byAgent.set(p.agent, (byAgent.get(p.agent) ?? 0) + Object.keys(p.changes).length);
   const live = task.status === "open" || task.status === "in_progress";
   const active = live || task.status === "awaiting_review";
-  // While the task is held, the core pauses both its checks.
-  const checksPaused = task.status === "awaiting_review"
-    ? "Paused while the task is awaiting review"
-    : detail.blocked
-      ? "Paused while the task is blocked"
-      : null;
+  // While an active task is held, the core pauses both its checks.
+  const inReview = task.status === "awaiting_review";
+  const checksPaused = !active
+    ? null
+    : inReview
+      ? "Paused while the task is awaiting review"
+      : detail.blocked
+        ? "Paused while the task is blocked"
+        : null;
+  // A command-less "When ready" check waiting for blockers isn't paused:
+  // waiting is what it does (the Hand off panel says on what).
+  const whenReady = ready !== null && ready.def.command === null && ready.def.notify_mode === "on_match_handoff";
+  const readyPaused = whenReady && !inReview ? null : checksPaused;
   return (
     <section aria-label="Task detail" className="detail">
       <div className="detail-top">
@@ -254,7 +261,7 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
         <BlockersEditor taskId={taskId} blockers={detail.blockers} tasks={tasks}
           disabled={!active} onChanged={() => { void load(); onChanged?.(); }} />
         <CheckSection role="ready" taskId={taskId} check={ready} launchers={launchers} version={version}
-          paused={checksPaused} onChanged={load} onError={setError} />
+          paused={readyPaused} onChanged={load} onError={setError} />
       </section>
 
       <section className="panel" aria-labelledby={`done-h-${taskId}`}>

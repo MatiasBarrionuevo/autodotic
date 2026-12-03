@@ -602,6 +602,47 @@ describe("TaskDetail check approval", () => {
     expect(within(ready).queryByText(/Paused while/)).not.toBeInTheDocument();
   });
 
+  it("paused_line_hidden_for_finished_task", async () => {
+    for (const status of ["done", "cancelled"] as const) {
+      const d = detail(
+        task({ id: 1, title: "x", status }),
+        mkCheck({ id: 7, approval: "approved", approved_hash: "h" }),
+      );
+      d.blocked = true;
+      mocked.getTask.mockResolvedValue(d);
+      const { unmount } = render(<TaskDetail taskId={1} version={0} />);
+      await screen.findByRole("region", { name: "Done when" });
+      expect(screen.queryByText(/Paused while/)).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+
+  it("when_ready_check_has_no_paused_line_while_blocked", async () => {
+    const whenReady = mkCheck({
+      id: 8,
+      role: "ready",
+      approval: "approved",
+      approved_hash: "h",
+      def: { ...mkCheck().def, command: null, notify_mode: "on_match_handoff", handoff_launcher_id: 2 },
+    });
+    const d = detail(task({ id: 1, title: "x" }));
+    d.checks.ready = whenReady;
+    d.blocked = true;
+    mocked.getTask.mockResolvedValue(d);
+    const { unmount } = render(<TaskDetail taskId={1} version={0} />);
+    const ready = await screen.findByRole("region", { name: "Ready when" });
+    expect(within(ready).queryByText(/Paused while/)).not.toBeInTheDocument();
+    unmount();
+    // In review it does wait for the review: say so.
+    const r = detail(task({ id: 1, title: "x", status: "awaiting_review" }));
+    r.checks.ready = whenReady;
+    r.blocked = true;
+    mocked.getTask.mockResolvedValue(r);
+    render(<TaskDetail taskId={1} version={0} />);
+    const ready2 = await screen.findByRole("region", { name: "Ready when" });
+    expect(within(ready2).getByText("Paused while the task is awaiting review")).toBeInTheDocument();
+  });
+
   it("runs_list_has_a_refresh_button", async () => {
     const user = userEvent.setup();
     mocked.getTask.mockResolvedValue(detail(task({ id: 1, title: "x" }), mkCheck({ id: 7 })));
