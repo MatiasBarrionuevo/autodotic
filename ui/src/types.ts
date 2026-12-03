@@ -1,7 +1,7 @@
 // Mirrors the serde JSON shapes of the Rust DTOs in src-tauri/src/commands.rs
 // and dotic-core. Timestamps are RFC 3339 strings (chrono DateTime<Utc>).
 
-export type Status = "open" | "in_progress" | "done" | "cancelled";
+export type Status = "open" | "in_progress" | "awaiting_review" | "done" | "cancelled";
 export type AgentPolicy = "human_only" | "agent_ok";
 /** serde external tagging: `"human"` or `{ "agent": "<name>" }`. */
 export type Actor = "human" | "system" | { agent: string };
@@ -44,6 +44,9 @@ export interface Task {
   source: SourceContext | null;
   claim: Claim | null;
   handoff: HandoffInfo;
+  /** Canonical PR URL, when a PR is linked. */
+  pr_url: string | null;
+  review_required: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -82,7 +85,8 @@ export type Condition =
   | { type: "number"; pattern: string; op: CmpOp; value: number };
 
 export type Combinator = "all" | "any";
-export type NotifyMode = "always" | "on_match" | "on_match_handoff";
+export type NotifyMode = "always" | "on_match" | "on_match_handoff" | "on_match_complete";
+export type CheckRole = "ready" | "done";
 
 export type Schedule =
   | { type: "once"; at: string }
@@ -108,6 +112,7 @@ export type ApprovalState = "pending" | "approved" | "rejected";
 export interface CheckDto {
   id: number;
   task_id: number;
+  role: CheckRole;
   def: CheckDef;
   approval: ApprovalState;
   approved_hash: string | null;
@@ -155,12 +160,59 @@ export interface ApproveAllResult {
   skipped: { id: number; reason: string }[];
 }
 
+export type BlockerKind = "task" | "pr";
+
+export interface Blocker {
+  id: number;
+  task_id: number;
+  kind: BlockerKind;
+  /** Set when `kind` is `task`. */
+  blocker_task_id: number | null;
+  /** Canonical PR URL; set when `kind` is `pr`. */
+  pr_url: string | null;
+  added_by: Actor;
+  added_at: string;
+}
+
+/** A blocker plus how to show it. */
+export interface BlockerView {
+  blocker: Blocker;
+  /** `#30` or the short PR form `o/r#n`. */
+  label: string;
+  /** The blocker task's status, or the PR's state. */
+  state: string;
+  cleared: boolean;
+}
+
+export type PrState = "unknown" | "open" | "merged" | "closed";
+
+/** A linked PR as last polled (`PullRequest`). */
+export interface PrInfo {
+  pr_url: string;
+  state: PrState;
+  is_draft: boolean | null;
+  merged_at: string | null;
+  last_checked_at: string | null;
+  last_error: string | null;
+  error_notified: boolean;
+}
+
+/** At most one check per role. */
+export interface TaskChecks {
+  ready: CheckDto | null;
+  done: CheckDto | null;
+}
+
 export interface TaskDetailDto {
   task: Task;
   proposals?: ProposalDto[];
   comments: Comment[];
   activity: ActivityEntry[];
-  check: CheckDto | null;
+  checks: TaskChecks;
+  blockers: BlockerView[];
+  /** True while any blocker is uncleared. */
+  blocked: boolean;
+  pr: PrInfo | null;
 }
 
 export interface PendingCheckDto {
@@ -207,6 +259,8 @@ export interface Launcher {
 /** `Launcher` flattened plus the ids of tasks whose armed hand-off uses it. */
 export interface LauncherDto extends Launcher {
   used_by: number[];
+  /** The command can merge PRs. */
+  can_merge_prs: boolean;
 }
 
 /** `timeout_secs` omitted/null = the backend default (1800 s). */
@@ -255,6 +309,8 @@ export interface CreatedTokenDto {
 export interface Settings {
   mcp_port: number;
   launch_at_login: boolean;
+  /** Minutes between polls of linked PRs (5 to 1440). */
+  pr_poll_minutes: number;
 }
 
 // ---- command inputs -----------------------------------------------------
@@ -276,6 +332,7 @@ export interface NewTask {
   tags?: string[];
   source?: SourceContext | null;
   agent_policy?: AgentPolicy | null;
+  review_required?: boolean | null;
 }
 
 /** Omitted = unchanged; `null` on a nullable field = clear it. */
@@ -289,6 +346,9 @@ export interface TaskPatch {
   agent_policy?: AgentPolicy;
   source?: SourceContext;
   status?: Status;
+  /** Any PR reference form; `null` unlinks. */
+  pr_url?: string | null;
+  review_required?: boolean;
 }
 
 export interface Project {
@@ -300,6 +360,7 @@ export interface Project {
   setup_command: string | null;
   setup_timeout_secs: number;
   default_launcher_id: number | null;
+  review_agent_work: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -313,6 +374,7 @@ export interface ProjectInput {
   setup_command?: string | null;
   setup_timeout_secs?: number | null;
   default_launcher_id?: number | null;
+  review_agent_work?: boolean | null;
 }
 
 /** A task's live worktree; `unsaved` is why removing it would lose work. */

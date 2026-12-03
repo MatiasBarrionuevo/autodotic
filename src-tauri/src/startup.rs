@@ -5,9 +5,10 @@ use crate::settings::Settings;
 use dotic_core::launch_mcp::clear_dir;
 use dotic_core::mcp::serve_mcp;
 use dotic_core::notify::Notifier;
+use dotic_core::prs::ShellGh;
 use dotic_core::scheduler::{Scheduler, ShellRunner, TICK_INTERVAL};
 use dotic_core::service::Service;
-use dotic_core::workspace::ShellGit;
+use dotic_core::workspace::{origin_url_blocking, ShellGit};
 use dotic_core::{Error, Store, SystemClock};
 use std::net::SocketAddr;
 use std::path::Path;
@@ -121,28 +122,39 @@ pub fn run_check_now(
 /// Must run inside a tokio runtime (the scheduler and server are spawned on it).
 pub async fn start_core(
     data_dir: &Path,
-    settings: &Settings,
+    settings: &Arc<Mutex<Settings>>,
     notifier: Arc<dyn Notifier>,
 ) -> dotic_core::Result<CoreHandles> {
     std::fs::create_dir_all(data_dir)?;
     let store = Arc::new(Store::open(&data_dir.join(DB_FILE))?);
     let mcp_dir = data_dir.join("launch-mcp");
-    let service =
-        Service::new(store.clone(), Arc::new(SystemClock)).with_launch_mcp_dir(mcp_dir.clone());
+    let service = Service::new(store.clone(), Arc::new(SystemClock))
+        .with_launch_mcp_dir(mcp_dir.clone())
+        .with_origin_resolver(Arc::new(origin_url_blocking));
     service.recover_interrupted_launches()?;
     // Config files of runs that never finished hold dead tokens.
     clear_dir(&mcp_dir);
     // Read at each launch: Settings can restart the server on another port.
     let port = Arc::new(AtomicU16::new(0));
     let port_for_launches = port.clone();
+    // Read at each poll: Settings changes apply without a restart.
+    let poll_settings = settings.clone();
+    let poll_minutes: dotic_core::scheduler::PollMinutes = Arc::new(move || {
+        poll_settings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .effective_poll_minutes()
+    });
     let scheduler_ref = Arc::new(
         Scheduler::new(service.clone(), Arc::new(ShellRunner), notifier)
             .with_workspaces(Arc::new(ShellGit::new()), data_dir.join("worktrees"))
-            .with_mcp_port(Arc::new(move || port_for_launches.load(Ordering::SeqCst))),
+            .with_mcp_port(Arc::new(move || port_for_launches.load(Ordering::SeqCst)))
+            .with_gh(Arc::new(ShellGh::new()), poll_minutes),
     );
     let scheduler = scheduler_ref.clone().spawn(TICK_INTERVAL);
     let mcp = Arc::new(McpServer::new(service.clone(), store.clone(), port));
-    let mcp_status = mcp.start(settings.mcp_port).await;
+    let mcp_port = settings.lock().unwrap_or_else(|p| p.into_inner()).mcp_port;
+    let mcp_status = mcp.start(mcp_port).await;
     Ok(CoreHandles {
         service,
         store,
@@ -163,11 +175,12 @@ mod tests {
         fn notify(&self, _n: Notification) {}
     }
 
-    fn settings(port: u16) -> Settings {
-        Settings {
+    fn settings(port: u16) -> Arc<Mutex<Settings>> {
+        Arc::new(Mutex::new(Settings {
             mcp_port: port,
             launch_at_login: false,
-        }
+            ..Settings::default()
+        }))
     }
 
     #[tokio::test]
@@ -364,6 +377,76 @@ mod tests {
             .get_check_runs(&Actor::Human, check.id, 10)
             .unwrap();
         assert!(runs.is_empty());
+        core.mcp.stop();
+    }
+
+    #[tokio::test]
+    async fn start_core_resolves_bare_pr_numbers_from_the_project_origin() {
+        use dotic_core::service::{NewTask, ProjectInput, TaskPatch};
+        use dotic_core::Actor;
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["remote", "add", "origin", "https://github.com/o/r.git"],
+        ] {
+            let st = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(st.success());
+        }
+        let core = start_core(dir.path(), &settings(0), Arc::new(NoNotifier))
+            .await
+            .unwrap();
+        let p = core
+            .service
+            .create_project(
+                &Actor::Human,
+                ProjectInput {
+                    name: "proj".into(),
+                    repo_path: Some(repo.to_str().unwrap().into()),
+                    base_branch: Some("main".into()),
+                    extra_dirs: vec![],
+                    setup_command: None,
+                    setup_timeout_secs: None,
+                    default_launcher_id: None,
+                    review_agent_work: None,
+                },
+            )
+            .unwrap();
+        let task = core
+            .service
+            .create_task(
+                &Actor::Human,
+                NewTask {
+                    title: "t".into(),
+                    notes: String::new(),
+                    due_at: None,
+                    remind_at: None,
+                    project: Some(p.name),
+                    tags: vec![],
+                    source: None,
+                    agent_policy: None,
+                    review_required: None,
+                },
+            )
+            .unwrap();
+        let t = core
+            .service
+            .update_task(
+                &Actor::Human,
+                task.id,
+                TaskPatch {
+                    pr_url: Some(Some("12".into())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(t.pr_url.as_deref(), Some("https://github.com/o/r/pull/12"));
         core.mcp.stop();
     }
 

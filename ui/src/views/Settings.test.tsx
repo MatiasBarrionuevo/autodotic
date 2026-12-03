@@ -22,7 +22,7 @@ beforeEach(() => {
   vi.restoreAllMocks();
   // Like Tauri's macOS webview: confirm() never shows and answers "Cancel".
   vi.spyOn(window, "confirm").mockReturnValue(false);
-  mocked.getSettings.mockResolvedValue({ mcp_port: 47821, launch_at_login: true });
+  mocked.getSettings.mockResolvedValue({ mcp_port: 47821, launch_at_login: true, pr_poll_minutes: 60 });
   mocked.listTokens.mockResolvedValue([]);
 });
 
@@ -68,7 +68,7 @@ describe("Settings", () => {
     await user.type(port, "50000");
     expect(screen.getByTestId("snippet").textContent).toContain(":47821/");
     await user.click(screen.getByRole("button", { name: "Save port" }));
-    await waitFor(() => expect(mocked.setSettings).toHaveBeenCalledWith({ mcp_port: 50000, launch_at_login: true }));
+    await waitFor(() => expect(mocked.setSettings).toHaveBeenCalledWith({ mcp_port: 50000, launch_at_login: true, pr_poll_minutes: 60 }));
     await waitFor(() => expect(screen.getByTestId("snippet").textContent).toContain(":50000/"));
   });
 
@@ -85,7 +85,7 @@ describe("Settings", () => {
     mocked.setSettings.mockResolvedValue();
     render(<Settings version={0} onChanged={() => {}} />);
     await user.click(await screen.findByLabelText("Launch at login"));
-    await waitFor(() => expect(mocked.setSettings).toHaveBeenCalledWith({ mcp_port: 47821, launch_at_login: false }));
+    await waitFor(() => expect(mocked.setSettings).toHaveBeenCalledWith({ mcp_port: 47821, launch_at_login: false, pr_poll_minutes: 60 }));
   });
 
   it("lists_tokens_and_revokes", async () => {

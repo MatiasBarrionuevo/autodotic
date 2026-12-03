@@ -35,6 +35,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     notifier::install_click_handler(&handle);
     let notifier = Arc::new(notifier::TauriNotifier::new(handle.clone()));
+    let settings = Arc::new(Mutex::new(settings));
     let core = tauri::async_runtime::block_on(startup::start_core(&data_dir, &settings, notifier))?;
     if let Err(msg) = &core.mcp_status {
         notifier::notify_system(&handle, msg);
@@ -45,7 +46,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         store: core.store,
         mcp: core.mcp,
         scheduler: core.scheduler_ref,
-        settings: Mutex::new(settings),
+        settings,
         settings_path,
         fingerprint: Mutex::new(None),
     });
@@ -86,6 +87,9 @@ fn main() {
             commands::add_comment,
             commands::delete_task,
             commands::set_check,
+            commands::add_blockers,
+            commands::remove_blockers,
+            commands::check_pr_now,
             commands::approve_check,
             commands::reject_check,
             commands::delete_check,

@@ -54,6 +54,8 @@ function task(over: Partial<TaskListItem> & { id: number; title: string }): Task
     source: null,
     claim: null,
     handoff: { at: null, launcher_id: null, state: "none", handed_off_at: null, project: null },
+    pr_url: null,
+    review_required: false,
     created_at: iso(NOW),
     updated_at: iso(NOW),
     has_check: false,
@@ -62,7 +64,15 @@ function task(over: Partial<TaskListItem> & { id: number; title: string }): Task
 }
 
 function detail(t: Task, check: CheckDto | null = null): TaskDetailDto {
-  return { task: t, comments: [], activity: [], check };
+  return {
+    task: t,
+    comments: [],
+    activity: [],
+    checks: { ready: null, done: check },
+    blockers: [],
+    blocked: false,
+    pr: null,
+  };
 }
 
 const listeners: { dataChanged?: () => void } = {};
@@ -457,7 +467,7 @@ describe("App wiring", () => {
 
   it("settings_and_approvals_views_render", async () => {
     const user = userEvent.setup();
-    mocked.getSettings.mockResolvedValue({ mcp_port: 47821, launch_at_login: true });
+    mocked.getSettings.mockResolvedValue({ mcp_port: 47821, launch_at_login: true, pr_poll_minutes: 60 });
     mocked.listTokens.mockResolvedValue([]);
     render(<App />);
     await user.click(screen.getByRole("button", { name: "Settings" }));

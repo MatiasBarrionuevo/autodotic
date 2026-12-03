@@ -144,7 +144,9 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
   if (error && !detail) return <section aria-label="Task detail" className="detail"><p className="error">{error}</p></section>;
   if (!detail) return <section aria-label="Task detail" className="detail" />;
 
-  const { task, comments, activity, check } = detail;
+  const { task, comments, activity } = detail;
+  // Interim (Tasks 10/11 show both roles): the ready check, else the done check.
+  const check = detail.checks.ready ?? detail.checks.done;
   const proposals = detail.proposals ?? [];
   const byAgent = new Map<string, number>();
   for (const p of proposals) byAgent.set(p.agent, (byAgent.get(p.agent) ?? 0) + Object.keys(p.changes).length);

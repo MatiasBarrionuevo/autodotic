@@ -179,7 +179,10 @@ function CheckForm({
     }
     setBusy(true);
     try {
-      await api.setCheck(taskId, built);
+      // Interim (Tasks 10/11 pick the role): an existing check keeps its role;
+      // a new hand-off check is a ready check, any other a done check.
+      const role = check?.role ?? (built.notify_mode === "on_match_handoff" ? "ready" : "done");
+      await api.setCheck(taskId, role, built);
       setError(null);
       onSaved();
     } catch (e) {

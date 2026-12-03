@@ -23,6 +23,8 @@ export function mkTask(over: Partial<Task> & { id: number; title: string }): Tas
     source: null,
     claim: null,
     handoff: { at: null, launcher_id: null, state: "none", handed_off_at: null, project: null },
+    pr_url: null,
+    review_required: false,
     created_at: NOW_ISO,
     updated_at: NOW_ISO,
     ...over,
@@ -33,6 +35,7 @@ export function mkCheck(over: Partial<CheckDto> = {}): CheckDto {
   return {
     id: 7,
     task_id: 1,
+    role: "done",
     def: {
       command: "echo  hi\n  curl -s example.com | grep ok",
       working_dir: "/tmp/work",
@@ -68,6 +71,7 @@ export function mkLauncher(over: Partial<LauncherDto> = {}): LauncherDto {
     created_at: NOW_ISO,
     updated_at: NOW_ISO,
     used_by: [],
+    can_merge_prs: false,
     ...over,
   };
 }
@@ -101,6 +105,7 @@ export function mkProject(over: Partial<Project> = {}): Project {
     setup_command: null,
     setup_timeout_secs: 600,
     default_launcher_id: null,
+    review_agent_work: false,
     created_at: NOW_ISO,
     updated_at: NOW_ISO,
     ...over,

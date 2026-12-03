@@ -81,6 +81,64 @@ impl Git for ShellGit {
     }
 }
 
+const ORIGIN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// `git -C <repo> remote get-url origin`, run synchronously like `ShellGit`
+/// (`$SHELL -lc 'git "$@"' git <args>`, the path passed as an argument, never
+/// interpolated into shell text) with a 5 s timeout. The trimmed stdout on
+/// exit 0, else `None`.
+pub fn origin_url_blocking(repo: &Path) -> Option<String> {
+    origin_url_with(&shell(), repo, ORIGIN_TIMEOUT)
+}
+
+fn origin_url_with(shell: &str, repo: &Path, timeout: Duration) -> Option<String> {
+    use std::io::Read;
+    use std::process::{Command as StdCommand, Stdio};
+    let mut child = StdCommand::new(shell)
+        .arg("-lc")
+        .arg("git \"$@\"")
+        .arg("git")
+        .args(["-C"])
+        .arg(repo)
+        .args(["remote", "get-url", "origin"])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    // Read on a thread so a grandchild holding the pipe cannot outlast the timeout.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    if !status.success() {
+        return None;
+    }
+    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    let out = rx.recv_timeout(left.max(Duration::from_millis(200))).ok()?;
+    let url = String::from_utf8_lossy(&out).trim().to_string();
+    (!url.is_empty()).then_some(url)
+}
+
 fn ok(o: &RunOutput) -> bool {
     o.exit_code == Some(0) && !o.timed_out
 }
@@ -355,5 +413,87 @@ pub async fn remove_worktree(
         Ok(())
     } else {
         Err(first_err(&o))
+    }
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::*;
+    use std::process::Command as C;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let st = C::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(st.success());
+    }
+
+    #[test]
+    fn origin_url_is_trimmed_stdout_on_success() {
+        let d = tempfile::tempdir().unwrap();
+        git(d.path(), &["init", "-q"]);
+        git(
+            d.path(),
+            &["remote", "add", "origin", "https://github.com/o/r.git"],
+        );
+        assert_eq!(
+            origin_url_with("/bin/sh", d.path(), Duration::from_secs(5)).as_deref(),
+            Some("https://github.com/o/r.git")
+        );
+    }
+
+    #[test]
+    fn origin_url_none_without_origin_or_repo() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(
+            origin_url_with("/bin/sh", d.path(), Duration::from_secs(5)),
+            None
+        );
+        git(d.path(), &["init", "-q"]);
+        assert_eq!(
+            origin_url_with("/bin/sh", d.path(), Duration::from_secs(5)),
+            None
+        );
+        assert_eq!(
+            origin_url_with("/bin/sh", &d.path().join("missing"), Duration::from_secs(5)),
+            None
+        );
+    }
+
+    #[test]
+    fn origin_url_never_interpolates_the_path_into_shell_text() {
+        let d = tempfile::tempdir().unwrap();
+        let marker = d.path().join("pwned");
+        // Run from inside a dir so the relative `touch pwned` would land in it.
+        let evil = d.path().join("a'; touch pwned; '");
+        std::fs::create_dir(&evil).unwrap();
+        git(&evil, &["init", "-q"]);
+        git(
+            &evil,
+            &["remote", "add", "origin", "https://example.com/o/r.git"],
+        );
+        assert_eq!(
+            origin_url_with("/bin/sh", &evil, Duration::from_secs(5)).as_deref(),
+            Some("https://example.com/o/r.git")
+        );
+        assert!(!marker.exists() && !evil.join("pwned").exists());
+    }
+
+    #[test]
+    fn origin_url_times_out_and_gives_none() {
+        let d = tempfile::tempdir().unwrap();
+        let sh = d.path().join("slow.sh");
+        std::fs::write(&sh, "#!/bin/sh\nsleep 30\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let t = std::time::Instant::now();
+        assert_eq!(
+            origin_url_with(sh.to_str().unwrap(), d.path(), Duration::from_millis(300)),
+            None
+        );
+        assert!(t.elapsed() < Duration::from_secs(5));
     }
 }

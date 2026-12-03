@@ -85,7 +85,7 @@ describe("Approvals", () => {
     const card = screen.getByRole("article");
     expect(within(card).getByLabelText("Command")).toHaveValue(check.def.command);
     await user.click(within(card).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(mocked.setCheck).toHaveBeenCalledWith(1, check.def));
+    await waitFor(() => expect(mocked.setCheck).toHaveBeenCalledWith(1, "done", check.def));
   });
 
   it("task_link_opens_task", async () => {

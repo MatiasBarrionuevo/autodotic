@@ -43,7 +43,7 @@ describe("CheckEditor", () => {
     await user.clear(screen.getByLabelText("Command"));
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(mocked.setCheck).toHaveBeenCalled());
-    expect(mocked.setCheck.mock.calls[0][1].command).toBeNull();
+    expect(mocked.setCheck.mock.calls[0][2].command).toBeNull();
   });
 
   it("server_invalid_error_shown_inline", async () => {
@@ -65,7 +65,7 @@ describe("CheckEditor", () => {
     await user.type(screen.getByLabelText("Condition 1 pattern"), "ok+");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(mocked.setCheck).toHaveBeenCalled());
-    const [id, def] = mocked.setCheck.mock.calls[0];
+    const [id, , def] = mocked.setCheck.mock.calls[0];
     expect(id).toBe(2);
     expect(def.schedule).toEqual({ type: "cron", expr: "0 9 * * *" });
     expect(def.conditions).toEqual([{ type: "regex", pattern: "ok+" }]);
@@ -130,7 +130,7 @@ describe("CheckEditor", () => {
     const save = screen.getByRole("button", { name: "Save" });
     expect(save).toBeEnabled();
     await user.click(save);
-    await waitFor(() => expect(mocked.setCheck).toHaveBeenCalledWith(1, changed.def));
+    await waitFor(() => expect(mocked.setCheck).toHaveBeenCalledWith(1, "done", changed.def));
   });
 
   it("check_removed_while_open_blocks_save", () => {
@@ -149,7 +149,7 @@ describe("CheckEditor", () => {
     render(<CheckEditor taskId={1} check={check} onSaved={() => {}} />);
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(mocked.setCheck).toHaveBeenCalled());
-    expect(mocked.setCheck.mock.calls[0][1].schedule).toEqual({ type: "once", at });
+    expect(mocked.setCheck.mock.calls[0][2].schedule).toEqual({ type: "once", at });
   });
 });
 
@@ -171,7 +171,7 @@ describe("CheckEditor hand-off", () => {
     await user.selectOptions(picker, "1");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(mocked.setCheck).toHaveBeenCalled());
-    const def = mocked.setCheck.mock.calls[0][1];
+    const def = mocked.setCheck.mock.calls[0][2];
     expect(def.notify_mode).toBe("on_match_handoff");
     expect(def.handoff_launcher_id).toBe(1);
   });
@@ -185,7 +185,7 @@ describe("CheckEditor hand-off", () => {
     await user.click(await screen.findByRole("radio", { name: "When conditions match" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(mocked.setCheck).toHaveBeenCalled());
-    expect(mocked.setCheck.mock.calls[0][1].handoff_launcher_id).toBeUndefined();
-    expect(mocked.setCheck.mock.calls[0][1].notify_mode).toBe("on_match");
+    expect(mocked.setCheck.mock.calls[0][2].handoff_launcher_id).toBeUndefined();
+    expect(mocked.setCheck.mock.calls[0][2].notify_mode).toBe("on_match");
   });
 });

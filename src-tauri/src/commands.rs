@@ -8,10 +8,13 @@ use chrono::{DateTime, Utc};
 use dotic_core::checks::{Check, CheckDef, CheckRole, CheckRun};
 use dotic_core::launch_mcp;
 use dotic_core::launchers::{LaunchRun, LaunchTrigger, Launcher};
+use dotic_core::lifecycle::PullRequest;
 use dotic_core::projects::{Project, TaskWorkspace};
+use dotic_core::prs::{can_merge_prs, parse_blocker_ref, BlockerRef};
 use dotic_core::service::ProjectInput;
 use dotic_core::service::{
-    ApproveAllResult, LauncherInput, NewTask, ProposalView, Service, TaskDetail, TaskPatch,
+    ApproveAllResult, BlockerView, EditOutcome, LauncherInput, NewTask, ProposalView, Service,
+    TaskDetail, TaskPatch,
 };
 use dotic_core::tokens::{self, AgentToken};
 use dotic_core::transcript::{self, TranscriptEntry};
@@ -32,7 +35,8 @@ pub struct AppState {
     pub store: Arc<Store>,
     pub mcp: Arc<McpServer>,
     pub scheduler: Arc<dotic_core::scheduler::Scheduler>,
-    pub settings: Mutex<Settings>,
+    /// Shared with the scheduler, which reads the PR poll interval live.
+    pub settings: Arc<Mutex<Settings>>,
     pub settings_path: PathBuf,
     /// Last published data fingerprint; the poller emits when it moves.
     pub fingerprint: Mutex<Option<dotic_core::service::DataFingerprint>>,
@@ -128,6 +132,8 @@ pub struct NewTaskDto {
     pub source: Option<SourceContext>,
     #[serde(default)]
     pub agent_policy: Option<AgentPolicy>,
+    #[serde(default)]
+    pub review_required: Option<bool>,
 }
 
 impl From<NewTaskDto> for NewTask {
@@ -141,7 +147,7 @@ impl From<NewTaskDto> for NewTask {
             tags: n.tags,
             source: n.source,
             agent_policy: n.agent_policy,
-            review_required: None,
+            review_required: n.review_required,
         }
     }
 }
@@ -166,6 +172,11 @@ pub struct TaskPatchDto {
     pub source: Option<SourceContext>,
     #[serde(default)]
     pub status: Option<Status>,
+    /// Any PR reference form; `null` unlinks.
+    #[serde(default, deserialize_with = "double_option")]
+    pub pr_url: Option<Option<String>>,
+    #[serde(default)]
+    pub review_required: Option<bool>,
 }
 
 impl From<TaskPatchDto> for TaskPatch {
@@ -180,7 +191,8 @@ impl From<TaskPatchDto> for TaskPatch {
             agent_policy: p.agent_policy,
             source: p.source,
             status: p.status,
-            ..Default::default()
+            pr_url: p.pr_url,
+            review_required: p.review_required,
         }
     }
 }
@@ -218,24 +230,41 @@ impl From<(Task, bool)> for TaskListItemDto {
     }
 }
 
+/// A task's checks, at most one per role.
+#[derive(Debug, Serialize)]
+pub struct TaskChecksDto {
+    pub ready: Option<CheckDto>,
+    pub done: Option<CheckDto>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct TaskDetailDto {
     pub task: Task,
     pub comments: Vec<Comment>,
     pub activity: Vec<ActivityEntry>,
-    pub check: Option<CheckDto>,
+    pub checks: TaskChecksDto,
     pub proposals: Vec<ProposalView>,
+    pub blockers: Vec<BlockerView>,
+    /// True while any blocker is uncleared.
+    pub blocked: bool,
+    /// The linked PR as last polled; `None` with no link.
+    pub pr: Option<PullRequest>,
 }
 
-impl From<TaskDetail> for TaskDetailDto {
-    fn from(d: TaskDetail) -> Self {
+impl TaskDetailDto {
+    fn new(d: TaskDetail, pr: Option<PullRequest>) -> Self {
         TaskDetailDto {
             task: d.task,
             comments: d.comments,
             activity: d.activity,
-            // Interim (Task 9 shows both roles): the ready check, else the done check.
-            check: d.checks.ready.or(d.checks.done).map(CheckDto::from),
+            checks: TaskChecksDto {
+                ready: d.checks.ready.map(CheckDto::from),
+                done: d.checks.done.map(CheckDto::from),
+            },
             proposals: d.proposals,
+            blockers: d.blockers,
+            blocked: d.blocked,
+            pr,
         }
     }
 }
@@ -246,6 +275,8 @@ pub struct LauncherDto {
     #[serde(flatten)]
     pub launcher: Launcher,
     pub used_by: Vec<i64>,
+    /// Whether the command can merge PRs (the UI warns when it can).
+    pub can_merge_prs: bool,
 }
 
 fn launcher_dto(state: &AppState, launcher: Launcher) -> CmdResult<LauncherDto> {
@@ -253,7 +284,12 @@ fn launcher_dto(state: &AppState, launcher: Launcher) -> CmdResult<LauncherDto> 
         .service
         .launcher_users(&HUMAN, launcher.id)
         .map_err(err)?;
-    Ok(LauncherDto { launcher, used_by })
+    let can_merge_prs = can_merge_prs(&launcher.command);
+    Ok(LauncherDto {
+        launcher,
+        used_by,
+        can_merge_prs,
+    })
 }
 
 #[derive(Debug, Serialize)]
@@ -348,11 +384,9 @@ pub async fn list_tasks(
 
 #[tauri::command]
 pub async fn get_task(state: State<'_, AppState>, id: i64) -> CmdResult<TaskDetailDto> {
-    state
-        .service
-        .get_task(&HUMAN, id)
-        .map(Into::into)
-        .map_err(err)
+    let detail = state.service.get_task(&HUMAN, id).map_err(err)?;
+    let pr = state.service.pr_status(&HUMAN, id).map_err(err)?;
+    Ok(TaskDetailDto::new(detail, pr))
 }
 
 #[tauri::command]
@@ -408,16 +442,70 @@ pub async fn set_check(
     app: AppHandle,
     state: State<'_, AppState>,
     task_id: i64,
+    role: CheckRole,
     def: CheckDef,
 ) -> CmdResult<CheckDto> {
-    // Interim (Task 9 adds `role`): the role follows the mode.
-    let role = CheckRole::default_for(def.notify_mode);
     let c = state
         .service
         .set_check(&HUMAN, task_id, role, def)
         .map_err(err)?;
     publish_change(&app);
     Ok(c.into())
+}
+
+fn parse_refs(refs: &[String]) -> CmdResult<Vec<BlockerRef>> {
+    refs.iter()
+        .map(|r| parse_blocker_ref(r).map_err(err))
+        .collect()
+}
+
+/// Each ref is `#30`/`30` (a task) or any PR reference form.
+#[tauri::command]
+pub async fn add_blockers(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: i64,
+    refs: Vec<String>,
+) -> CmdResult<Task> {
+    let refs = parse_refs(&refs)?;
+    let t = state
+        .service
+        .add_blockers(&HUMAN, task_id, refs)
+        .map_err(err)?;
+    publish_change(&app);
+    Ok(t)
+}
+
+#[tauri::command]
+pub async fn remove_blockers(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: i64,
+    refs: Vec<String>,
+) -> CmdResult<Task> {
+    let refs = parse_refs(&refs)?;
+    let out = state
+        .service
+        .remove_blockers(&HUMAN, task_id, refs)
+        .map_err(err)?;
+    publish_change(&app);
+    match out {
+        EditOutcome::Applied(t) => Ok(t),
+        // Only an agent's removal is proposed; the human's is applied.
+        EditOutcome::Proposed(_) => Err("blocker removal was queued as a proposal".into()),
+    }
+}
+
+/// Polls the PR on the next scheduler tick, outside the interval.
+#[tauri::command]
+pub async fn check_pr_now(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    url: String,
+) -> CmdResult<()> {
+    state.service.check_pr_now(&HUMAN, &url).map_err(err)?;
+    publish_change(&app);
+    Ok(())
 }
 
 #[tauri::command]

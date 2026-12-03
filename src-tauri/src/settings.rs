@@ -5,12 +5,17 @@ use std::path::Path;
 
 pub const SETTINGS_FILE: &str = "settings.json";
 pub const DEFAULT_MCP_PORT: u16 = 47821;
+pub const DEFAULT_PR_POLL_MINUTES: u64 = 60;
+pub const MIN_PR_POLL_MINUTES: u64 = 5;
+pub const MAX_PR_POLL_MINUTES: u64 = 1440;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub mcp_port: u16,
     pub launch_at_login: bool,
+    /// Minutes between polls of linked pull requests.
+    pub pr_poll_minutes: u64,
 }
 
 impl Default for Settings {
@@ -18,6 +23,7 @@ impl Default for Settings {
         Settings {
             mcp_port: DEFAULT_MCP_PORT,
             launch_at_login: true,
+            pr_poll_minutes: DEFAULT_PR_POLL_MINUTES,
         }
     }
 }
@@ -27,7 +33,18 @@ impl Settings {
         if self.mcp_port == 0 {
             return Err("MCP port must be between 1 and 65535".into());
         }
+        if !(MIN_PR_POLL_MINUTES..=MAX_PR_POLL_MINUTES).contains(&self.pr_poll_minutes) {
+            return Err(format!(
+                "PR poll interval must be between {MIN_PR_POLL_MINUTES} and {MAX_PR_POLL_MINUTES} minutes"
+            ));
+        }
         Ok(())
+    }
+
+    /// The poll interval to use, never below the minimum even if the
+    /// settings are corrupt, so a 0 cannot poll on every tick.
+    pub fn effective_poll_minutes(&self) -> u64 {
+        self.pr_poll_minutes.max(MIN_PR_POLL_MINUTES)
     }
 
     /// Reads `path`; a missing file gives the defaults, and so does an
@@ -80,7 +97,8 @@ mod tests {
             Settings::load(&path),
             Settings {
                 mcp_port: 5000,
-                launch_at_login: true
+                launch_at_login: true,
+                pr_poll_minutes: 60
             }
         );
     }
@@ -92,6 +110,7 @@ mod tests {
         let s = Settings {
             mcp_port: 40000,
             launch_at_login: false,
+            pr_poll_minutes: 15,
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
@@ -101,5 +120,32 @@ mod tests {
             ..Settings::default()
         };
         assert!(zero.validate().is_err());
+    }
+
+    #[test]
+    fn settings_pr_poll_default_60_and_bounds() {
+        assert_eq!(Settings::default().pr_poll_minutes, 60);
+        let with = |m| Settings {
+            pr_poll_minutes: m,
+            ..Settings::default()
+        };
+        assert!(with(5).validate().is_ok());
+        assert!(with(1440).validate().is_ok());
+        assert!(with(4).validate().is_err());
+        assert!(with(0).validate().is_err());
+        assert!(with(1441).validate().is_err());
+        assert_eq!(with(0).effective_poll_minutes(), 5);
+        assert_eq!(with(90).effective_poll_minutes(), 90);
+    }
+
+    #[test]
+    fn old_settings_file_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE);
+        std::fs::write(&path, r#"{"mcp_port": 5000, "launch_at_login": false}"#).unwrap();
+        let s = Settings::load(&path);
+        assert_eq!(s.mcp_port, 5000);
+        assert!(!s.launch_at_login);
+        assert_eq!(s.pr_poll_minutes, 60);
     }
 }

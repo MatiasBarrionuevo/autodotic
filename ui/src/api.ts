@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
   CheckDef,
+  CheckRole,
   CheckDto,
   CheckRun,
   CreatedTokenDto,
@@ -52,8 +53,15 @@ export const rejectProposal = (id: number) => invoke<void>("reject_proposal", { 
 export const approveAllProposals = (items: [number, number][]) =>
   invoke<ApproveAllResult>("approve_all_proposals", { items });
 
-export const setCheck = (taskId: number, def: CheckDef) =>
-  invoke<CheckDto>("set_check", { taskId, def });
+export const setCheck = (taskId: number, role: CheckRole, def: CheckDef) =>
+  invoke<CheckDto>("set_check", { taskId, role, def });
+/** Each ref is `#30`/`30` (a task) or any PR reference form. */
+export const addBlockers = (taskId: number, refs: string[]) =>
+  invoke<Task>("add_blockers", { taskId, refs });
+export const removeBlockers = (taskId: number, refs: string[]) =>
+  invoke<Task>("remove_blockers", { taskId, refs });
+/** Polls the PR on the next tick, outside the interval. */
+export const checkPrNow = (url: string) => invoke<void>("check_pr_now", { url });
 export const approveCheck = (id: number, expectedHash: string) =>
   invoke<CheckDto>("approve_check", { id, expectedHash });
 export const rejectCheck = (id: number) => invoke<CheckDto>("reject_check", { id });
