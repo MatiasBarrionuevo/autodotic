@@ -4,14 +4,24 @@
 //! whether the work is really the same. Also the "Similar:" hint after
 //! quick add.
 //!
-//! The matching rule: the new task's title and notes are split into words;
-//! stop words and words under 3 letters are dropped. A task is a candidate
-//! when at least [`MIN_SHARED_TERMS`] of those words (each as a prefix,
-//! after porter stemming) occur in its title, notes or out of scope, or when
-//! it has the same ticket. Candidates are in the new task's project (any
-//! project when it has none; same-ticket tasks from any project), open, in
-//! progress, awaiting review or done within [`DONE_WINDOW`]. Same-ticket
-//! tasks come first, then by bm25.
+//! The matching rule (ruling R4):
+//! - The new task's title and notes are split into words; stop words, words
+//!   under 3 letters and numbers are dropped. Each word becomes its porter
+//!   stem (the same tokenizer as the index, so "redirects" is "redirect").
+//! - Repeated stems count once. Title stems are all kept; notes add at most
+//!   [`MAX_NOTE_TERMS`] more. When one kept stem is a prefix of another
+//!   ("log" and "login"), only the shorter is kept, and it then matches as a
+//!   prefix, so the pair counts as one shared word.
+//! - Other stems match exactly (`auth` doesn't match "author").
+//! - A task is a candidate when it shares at least [`MIN_SHARED_TERMS`] of
+//!   these stems in its title, notes or out of scope, and at least one of
+//!   them comes from the new task's title; or when it has the same ticket.
+//! - Scope: the new task's project (any project when it has none);
+//!   same-ticket tasks from any project. Status: open, in progress,
+//!   awaiting review, or done within [`DONE_WINDOW`].
+//! - Order: same ticket first, then bm25. Only the top [`MAX_CANDIDATES`]
+//!   are listed; acknowledging those lets the retry create the task even if
+//!   more tasks matched.
 
 use super::{build_new_task, lifecycle, Service};
 use crate::checks::{Check, CheckDef, CheckRole};
@@ -34,8 +44,19 @@ pub const MAX_SIMILAR: usize = 3;
 pub const MIN_SHARED_TERMS: usize = 2;
 /// Done tasks updated within this window are still candidates.
 pub const DONE_WINDOW: Duration = Duration::days(14);
-/// Words of a long note beyond this many are not searched.
-const MAX_TERMS: usize = 64;
+/// Stems the notes add to the title's (first ones first); title stems
+/// are always kept.
+pub const MAX_NOTE_TERMS: usize = 20;
+/// Scratch tables for stemming and for reading the index's stems: temp, so
+/// they are never stored.
+const SCRATCH: &str = "
+    CREATE VIRTUAL TABLE IF NOT EXISTS temp.dup_probe
+        USING fts5(body, tokenize='porter unicode61 remove_diacritics 2');
+    CREATE VIRTUAL TABLE IF NOT EXISTS temp.dup_probe_terms
+        USING fts5vocab(temp, dup_probe, instance);
+    CREATE VIRTUAL TABLE IF NOT EXISTS temp.tasks_fts_terms
+        USING fts5vocab(main, tasks_fts, instance);
+";
 
 const STOP_WORDS_EN: &[&str] = &[
     "about", "after", "all", "also", "and", "any", "are", "before", "but", "can", "could", "does",
@@ -74,7 +95,9 @@ impl From<&Task> for DuplicateCandidate {
     }
 }
 
-/// What [`Service::create_task_checked`] did.
+/// What [`Service::create_task_checked`] did. A refusal lists at most
+/// [`MAX_CANDIDATES`] (the best ones); acknowledging those is enough for the
+/// retry to create the task, even if more tasks matched.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum CreateOutcome {
@@ -104,6 +127,8 @@ impl Service {
         let now = self.clock.now();
         self.store.tx(|tx| {
             let t = build_new_task(tx, actor, input, now, owner.as_deref())?;
+            // Bad input is reported before any duplicate refusal.
+            lifecycle::check_new_blockers(tx, &blockers)?;
             let mut acknowledged = Vec::new();
             if matches!(actor, Actor::Agent(_)) {
                 let (ack, unchecked): (Vec<_>, Vec<_>) = candidates(tx, &t, now, MAX_CANDIDATES)?
@@ -168,26 +193,91 @@ pub(super) fn log_checked(
     Ok(())
 }
 
-/// The distinct search words of a task's title and notes, lowercased.
-fn query_terms(title: &str, notes: &str) -> Vec<String> {
-    let mut seen = HashSet::new();
-    format!("{title} {notes}")
-        .split(|c: char| !c.is_alphanumeric())
+/// A search stem of the new task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Term {
+    stem: String,
+    /// From the new task's title (or absorbed a title stem).
+    title: bool,
+    /// Matches any stem it starts with: it absorbed a longer query stem.
+    prefix: bool,
+}
+
+/// The search words of `text`, lowercased: no stop words, nothing under 3
+/// letters, no numbers.
+fn words(text: &str) -> String {
+    text.split(|c: char| !c.is_alphanumeric())
         .map(str::to_lowercase)
         .filter(|w| {
             w.chars().count() >= 3
+                && !w.chars().all(char::is_numeric)
                 && !STOP_WORDS_EN.contains(&w.as_str())
                 && !STOP_WORDS_ES.contains(&w.as_str())
         })
-        .filter(|w| seen.insert(w.clone()))
-        .take(MAX_TERMS)
-        .collect()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
-/// An FTS5 prefix query for one word (words are alphanumeric, so quoting
-/// is enough).
-fn prefix(term: &str) -> String {
-    format!("\"{term}\"*")
+/// The porter stems of `text`'s search words, in order, as the index
+/// tokenizes them.
+fn stems(tx: &Transaction, text: &str) -> Result<Vec<String>> {
+    tx.execute_batch(SCRATCH)?;
+    tx.execute("DELETE FROM temp.dup_probe", [])?;
+    tx.execute(
+        "INSERT INTO temp.dup_probe(rowid, body) VALUES (1, ?1)",
+        [words(text)],
+    )?;
+    let out = tx
+        .prepare("SELECT term FROM temp.dup_probe_terms ORDER BY offset")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    tx.execute("DELETE FROM temp.dup_probe", [])?;
+    Ok(out)
+}
+
+/// The query: distinct title stems, then at most [`MAX_NOTE_TERMS`] new
+/// notes stems; a stem with a shorter kept stem as its prefix folds into it
+/// (which then matches as a prefix, and is a title stem if either was).
+fn query_terms(title: Vec<String>, notes: Vec<String>) -> Vec<Term> {
+    let mut seen = HashSet::new();
+    let mut all: Vec<Term> = Vec::new();
+    for s in title {
+        if seen.insert(s.clone()) {
+            all.push(Term {
+                stem: s,
+                title: true,
+                prefix: false,
+            });
+        }
+    }
+    let mut from_notes = 0;
+    for s in notes {
+        if from_notes < MAX_NOTE_TERMS && seen.insert(s.clone()) {
+            all.push(Term {
+                stem: s,
+                title: false,
+                prefix: false,
+            });
+            from_notes += 1;
+        }
+    }
+    // Shortest first, so a prefix is kept before the stems it absorbs.
+    let mut by_len = all.clone();
+    by_len.sort_by_key(|t| t.stem.chars().count());
+    let mut kept: Vec<Term> = Vec::new();
+    for t in by_len {
+        match kept.iter_mut().find(|k| t.stem.starts_with(&k.stem)) {
+            Some(k) => {
+                k.prefix = true;
+                k.title |= t.title;
+            }
+            None => kept.push(t),
+        }
+    }
+    // Back to query order.
+    all.into_iter()
+        .filter_map(|t| kept.iter().find(|k| k.stem == t.stem).cloned())
+        .collect()
 }
 
 /// Up to `limit` candidates for `t` (excluding `t` itself when it has an id).
@@ -197,24 +287,42 @@ fn candidates(
     now: DateTime<Utc>,
     limit: usize,
 ) -> Result<Vec<DuplicateCandidate>> {
-    let terms = query_terms(&t.title, &t.notes);
-    // How many distinct words each task shares with `t`.
-    let mut shared: HashMap<i64, usize> = HashMap::new();
+    let terms = query_terms(stems(tx, &t.title)?, stems(tx, &t.notes)?);
+    // Per task: how many query stems it shares, and whether one is a title stem.
+    let mut shared: HashMap<i64, (usize, bool)> = HashMap::new();
     {
-        let mut stmt = tx.prepare("SELECT rowid FROM tasks_fts WHERE tasks_fts MATCH ?1")?;
+        let mut exact =
+            tx.prepare("SELECT DISTINCT doc FROM temp.tasks_fts_terms WHERE term = ?1")?;
+        let mut prefixed = tx.prepare(
+            "SELECT DISTINCT doc FROM temp.tasks_fts_terms WHERE term >= ?1 AND term < ?2",
+        )?;
         for term in &terms {
-            let ids = stmt.query_map([prefix(term)], |r| r.get::<_, i64>(0))?;
+            let ids = if term.prefix {
+                let upper = format!("{}\u{10FFFF}", term.stem);
+                prefixed
+                    .query_map([&term.stem, &upper], |r| r.get::<_, i64>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+            } else {
+                exact
+                    .query_map([&term.stem], |r| r.get::<_, i64>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+            };
             for id in ids {
-                *shared.entry(id?).or_default() += 1;
+                let e = shared.entry(id).or_default();
+                e.0 += 1;
+                e.1 |= term.title;
             }
         }
     }
-    shared.retain(|_, n| *n >= MIN_SHARED_TERMS);
+    shared.retain(|_, (n, title)| *n >= MIN_SHARED_TERMS && *title);
     let mut score: HashMap<i64, f64> = HashMap::new();
     if !shared.is_empty() {
         let any = terms
             .iter()
-            .map(|w| prefix(w))
+            .map(|w| match w.prefix {
+                true => format!("\"{}\"*", w.stem),
+                false => format!("\"{}\"", w.stem),
+            })
             .collect::<Vec<_>>()
             .join(" OR ");
         let mut stmt =
@@ -241,7 +349,7 @@ fn candidates(
         .map(str::trim)
         .filter(|p| !p.is_empty());
     let mut found = Vec::new();
-    for id in score
+    for id in shared
         .keys()
         .chain(same_ticket.iter())
         .copied()
@@ -262,8 +370,8 @@ fn candidates(
         let in_scope =
             ticketed || project.is_none_or(|p| c.project.as_deref().map(str::trim) == Some(p));
         if live && in_scope {
-            // bm25 is lower for better matches; a ticket-only match sorts last
-            // among same-ticket tasks.
+            // bm25 is lower for better matches; a stem the OR query misses
+            // (or a ticket-only match) sorts after the scored ones.
             let s = score.get(&id).copied().unwrap_or(f64::INFINITY);
             found.push((!ticketed, s, id, c));
         }
@@ -278,13 +386,45 @@ fn candidates(
 
 #[cfg(test)]
 mod tests {
-    use super::query_terms;
+    use super::{query_terms, words, Term, MAX_NOTE_TERMS};
+
+    fn v(s: &[&str]) -> Vec<String> {
+        s.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn term(stem: &str, title: bool, prefix: bool) -> Term {
+        Term {
+            stem: stem.into(),
+            title,
+            prefix,
+        }
+    }
 
     #[test]
-    fn terms_drop_stop_words_short_words_and_repeats() {
+    fn words_drop_stop_words_short_words_and_numbers() {
         assert_eq!(
-            query_terms("Fix the CI cache in /login", "Para el cache del login"),
-            vec!["fix", "cache", "login"]
+            words("Fix the CI cache in /login, para el 2026 cache del login 404"),
+            "fix cache login cache login"
         );
+    }
+
+    #[test]
+    fn repeats_count_once_and_prefixes_fold() {
+        assert_eq!(
+            query_terms(v(&["login", "redirect"]), v(&["redirect", "log", "safari"])),
+            vec![
+                term("redirect", true, false),
+                term("log", true, true),
+                term("safari", false, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn notes_add_at_most_twenty_stems() {
+        let notes: Vec<String> = (0..30).map(|i| format!("word{i}x")).collect();
+        let t = query_terms(v(&["title"]), notes);
+        assert_eq!(t.len(), 1 + MAX_NOTE_TERMS);
+        assert!(t[0].title && t[1..].iter().all(|t| !t.title));
     }
 }

@@ -415,3 +415,125 @@ fn migration_backfills_existing_tasks() {
     assert_eq!(candidate_ids(&out).len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Realistic notes (fix round 1, ruling R4).
+
+const PATH_NOTES: &str = "Seen while editing crates/dotic-core/src/service.rs: the error \
+     shows up when the test suite runs; see line 1204 and issue 88.";
+
+#[test]
+fn shared_paths_and_domain_words_in_notes_do_not_match() {
+    let env = setup();
+    human_task(&env, "Rename launcher column", PATH_NOTES, Some("app"));
+    human_task(
+        &env,
+        "Speed up scheduler tick",
+        "Profile crates/dotic-core/src/service.rs; one test has an error budget.",
+        Some("app"),
+    );
+    let out = agent_create(
+        &env,
+        new_task("Add retry to webhook sender", PATH_NOTES, Some("app"), None),
+        &[],
+    );
+    assert!(matches!(out, CreateOutcome::Created(..)), "{out:?}");
+}
+
+#[test]
+fn an_inflection_pair_is_one_shared_word() {
+    let env = setup();
+    human_task(&env, "Fix redirect", "", None);
+    let out = agent_create(
+        &env,
+        new_task("Handle redirects", "The redirect needs logging", None, None),
+        &[],
+    );
+    assert!(matches!(out, CreateOutcome::Created(..)), "{out:?}");
+}
+
+#[test]
+fn a_prefix_pair_is_one_shared_word() {
+    let env = setup();
+    human_task(&env, "Fix login button", "", None);
+    // "log"* and "login"* would both match "login": one word, counted once.
+    let out = agent_create(&env, new_task("Log page", "Login flow", None, None), &[]);
+    assert!(matches!(out, CreateOutcome::Created(..)), "{out:?}");
+}
+
+#[test]
+fn stems_do_not_match_as_open_prefixes() {
+    let env = setup();
+    human_task(&env, "Author Safari page", "", None);
+    let out = agent_create(&env, new_task("Auth Safari", "", None, None), &[]);
+    assert!(matches!(out, CreateOutcome::Created(..)), "{out:?}");
+}
+
+#[test]
+fn notes_alone_are_not_enough() {
+    let env = setup();
+    human_task(&env, "Update CI cache key", "", None);
+    let out = agent_create(
+        &env,
+        new_task(
+            "Rename launcher column",
+            "Unrelated to the CI cache key",
+            None,
+            None,
+        ),
+        &[],
+    );
+    assert!(matches!(out, CreateOutcome::Created(..)), "{out:?}");
+}
+
+#[test]
+fn same_work_with_realistic_notes_matches() {
+    let env = setup();
+    let id = human_task(
+        &env,
+        "Fix Safari login redirect loop",
+        "On Safari 17, LoginForm redirects back to /login after auth succeeds. Repro: \
+         open ui/src/LoginForm.tsx, sign in, watch the network tab. Probably the session \
+         cookie SameSite setting. The error shows in the console; add a test.",
+        Some("web"),
+    );
+    human_task(&env, "Update CI cache key", PATH_NOTES, Some("web"));
+    let out = agent_create(
+        &env,
+        new_task(
+            BOUNCE,
+            "Users report bouncing back to the sign-in page on Safari after auth. Check \
+             ui/src/LoginForm.tsx and the session cookie handling; add a regression test.",
+            Some("web"),
+            None,
+        ),
+        &[],
+    );
+    assert_eq!(candidate_ids(&out), vec![id]);
+}
+
+#[test]
+fn bad_blockers_and_pr_fail_before_the_duplicate_check() {
+    let env = setup();
+    safari(&env, None);
+    let err = env
+        .svc
+        .create_task_checked(
+            &bot(),
+            new_task(BOUNCE, "", None, None),
+            None,
+            vec![BlockerRef::Task(999)],
+            None,
+            &[],
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("#999 does not exist"), "{err}");
+    let err = env.svc.create_task_checked(
+        &bot(),
+        new_task(BOUNCE, "", None, None),
+        None,
+        vec![],
+        Some("not a pr".into()),
+        &[],
+    );
+    assert!(err.is_err(), "{err:?}");
+}

@@ -281,6 +281,20 @@ pub(super) fn write_full(
     Ok((t, c))
 }
 
+/// Checks a new task's blocker references without writing: each task
+/// must exist (a new task can't be in a cycle or block itself).
+pub(super) fn check_new_blockers(tx: &Transaction, refs: &[BlockerRef]) -> Result<()> {
+    for r in refs {
+        if let BlockerRef::Task(b) = r {
+            load(tx, *b).map_err(|e| match e {
+                Error::NotFound => Error::Invalid(format!("task #{b} does not exist")),
+                e => e,
+            })?;
+        }
+    }
+    Ok(())
+}
+
 fn add_in_tx(
     tx: &Transaction,
     actor: &Actor,
