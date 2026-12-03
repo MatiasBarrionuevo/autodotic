@@ -233,6 +233,54 @@ fn path_to(tx: &Transaction, from: i64, to: i64) -> Result<Option<Vec<i64>>> {
     Ok(dfs(tx, from, to, &mut Vec::new(), &mut path)?.then_some(path))
 }
 
+/// Validates a full create's check and canonicalizes its PR reference,
+/// before the transaction.
+pub(super) fn prepare_full(
+    check: &Option<(CheckRole, crate::checks::CheckDef)>,
+    pr_url: Option<String>,
+) -> Result<Option<String>> {
+    if let Some((role, def)) = check {
+        crate::checks::validate(def, *role)?;
+    }
+    match pr_url
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty())
+    {
+        Some(u) => Ok(Some(canonical_pr(&u, None)?)),
+        None => Ok(None),
+    }
+}
+
+/// Writes a task built by `build_new_task` with its PR link, blockers and
+/// check, as one full create; `acknowledged` duplicate candidates are logged
+/// right after `created`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn write_full(
+    tx: &Transaction,
+    actor: &Actor,
+    t: Task,
+    now: DateTime<Utc>,
+    owner: Option<&str>,
+    pr_url: Option<String>,
+    blockers: &[BlockerRef],
+    check: Option<(CheckRole, crate::checks::CheckDef)>,
+    acknowledged: &[i64],
+) -> Result<(Task, Option<crate::checks::Check>)> {
+    let mut t = super::write_new_task(tx, actor, t, now, owner)?;
+    super::duplicates::log_checked(tx, actor, t.id, acknowledged, now)?;
+    if let Some(url) = pr_url {
+        t.pr_url = Some(url);
+        on_link_change(tx, actor, &mut t, now)?;
+        db::update_task(tx, &t)?;
+    }
+    add_in_tx(tx, actor, t.id, blockers, now)?;
+    let c = match check {
+        Some((role, def)) => Some(super::put_check(tx, actor, t.id, role, def, now)?),
+        None => None,
+    };
+    Ok((t, c))
+}
+
 fn add_in_tx(
     tx: &Transaction,
     actor: &Actor,
@@ -696,31 +744,22 @@ impl Service {
         blockers: Vec<BlockerRef>,
         pr_url: Option<String>,
     ) -> Result<(Task, Option<crate::checks::Check>)> {
-        if let Some((role, def)) = &check {
-            crate::checks::validate(def, *role)?;
-        }
-        let pr_url = match pr_url
-            .map(|u| u.trim().to_string())
-            .filter(|u| !u.is_empty())
-        {
-            Some(u) => Some(canonical_pr(&u, None)?),
-            None => None,
-        };
+        let pr_url = prepare_full(&check, pr_url)?;
         let owner = self.prepare_new(&mut input)?;
         let now = self.clock.now();
         self.store.tx(|tx| {
-            let mut t = super::insert_new_task(tx, actor, input, now, owner.as_deref())?;
-            if let Some(url) = pr_url {
-                t.pr_url = Some(url);
-                on_link_change(tx, actor, &mut t, now)?;
-                db::update_task(tx, &t)?;
-            }
-            add_in_tx(tx, actor, t.id, &blockers, now)?;
-            let c = match check {
-                Some((role, def)) => Some(super::put_check(tx, actor, t.id, role, def, now)?),
-                None => None,
-            };
-            Ok((t, c))
+            let t = super::build_new_task(tx, actor, input, now, owner.as_deref())?;
+            write_full(
+                tx,
+                actor,
+                t,
+                now,
+                owner.as_deref(),
+                pr_url,
+                &blockers,
+                check,
+                &[],
+            )
         })
     }
 

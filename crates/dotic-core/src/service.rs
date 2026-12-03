@@ -46,6 +46,8 @@ pub(crate) use lifecycle::{is_blocked, on_status_change, settle_review};
 pub use lifecycle::{BlockerView, CompleteOutcome, OriginResolver, TaskListEntry};
 mod proposals;
 pub use proposals::{ApproveAllResult, EditOutcome, ProposalView};
+mod duplicates;
+pub use duplicates::{CreateOutcome, DuplicateCandidate};
 mod fields;
 mod workspaces;
 pub(crate) use fields::ensure_branch;
@@ -1161,6 +1163,19 @@ fn insert_new_task(
     now: DateTime<Utc>,
     owner: Option<&str>,
 ) -> Result<Task> {
+    let t = build_new_task(tx, actor, input, now, owner)?;
+    write_new_task(tx, actor, t, now, owner)
+}
+
+/// The task row `insert_new_task` would write (validated, project
+/// autofilled, review defaulted), without writing anything.
+fn build_new_task(
+    tx: &Transaction,
+    actor: &Actor,
+    input: NewTask,
+    now: DateTime<Utc>,
+    owner: Option<&str>,
+) -> Result<Task> {
     let title = input.title.trim().to_string();
     if title.is_empty() {
         return Err(Error::Invalid("title must not be empty".into()));
@@ -1209,6 +1224,17 @@ fn insert_new_task(
         (_, Some(v)) => v || project_default,
         (_, None) => project_default,
     };
+    Ok(t)
+}
+
+/// Writes a task from `build_new_task`, generates its branch and logs `created`.
+fn write_new_task(
+    tx: &Transaction,
+    actor: &Actor,
+    mut t: Task,
+    now: DateTime<Utc>,
+    owner: Option<&str>,
+) -> Result<Task> {
     t.id = db::insert_task(tx, &t)?;
     // The id-dependent fallbacks (`task-<id>`, `-<id>`) need the id.
     if let (None, Some(owner)) = (&t.branch, owner) {
