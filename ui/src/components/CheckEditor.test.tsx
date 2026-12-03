@@ -36,13 +36,30 @@ describe("CheckEditor", () => {
     expect(mocked.setCheck).not.toHaveBeenCalled();
   });
 
-  it("empty_command_is_refused_for_a_done_check", async () => {
+  it("empty_command_saves_as_null_reminder", async () => {
     const user = userEvent.setup();
+    mocked.setCheck.mockResolvedValue(mkCheck());
     render(<CheckEditor taskId={1} role="done" check={mkCheck()} onSaved={() => {}} />);
     await user.clear(screen.getByLabelText("Command"));
     await user.click(screen.getByRole("button", { name: "Save" }));
-    expect(screen.getByRole("alert")).toHaveTextContent(/needs a command/);
-    expect(mocked.setCheck).not.toHaveBeenCalled();
+    await waitFor(() => expect(mocked.setCheck).toHaveBeenCalled());
+    expect(mocked.setCheck.mock.calls[0][1]).toBe("done");
+    expect(mocked.setCheck.mock.calls[0][2].command).toBeNull();
+    expect(mocked.setCheck.mock.calls[0][2].schedule).toEqual({ type: "interval", every_secs: 300 });
+  });
+
+  it("commandless_ready_reminder_saves_with_its_schedule", async () => {
+    const user = userEvent.setup();
+    mocked.setCheck.mockResolvedValue(mkCheck());
+    render(<CheckEditor taskId={1} role="ready" check={null} onSaved={() => {}} />);
+    await user.click(screen.getByRole("radio", { name: "Every run" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(mocked.setCheck).toHaveBeenCalled());
+    const [, role, def] = mocked.setCheck.mock.calls[0];
+    expect(role).toBe("ready");
+    expect(def.command).toBeNull();
+    expect(def.notify_mode).toBe("always");
+    expect(def.schedule).toEqual({ type: "interval", every_secs: 3600 });
   });
 
   it("server_invalid_error_shown_inline", async () => {
@@ -211,7 +228,7 @@ describe("CheckEditor hand-off", () => {
     const c = mkCheck({ def: { ...mkCheck().def, command: null, notify_mode: "on_match_complete" } });
     render(<CheckEditor taskId={1} role="done" check={c} onSaved={() => {}} />);
     await user.click(screen.getByRole("button", { name: "Save" }));
-    expect(screen.getByRole("alert")).toHaveTextContent(/needs a command/);
+    expect(screen.getByRole("alert")).toHaveTextContent(/needs a command to verify/);
     expect(mocked.setCheck).not.toHaveBeenCalled();
   });
 
@@ -220,9 +237,6 @@ describe("CheckEditor hand-off", () => {
     mocked.listLaunchers.mockResolvedValue([mkLauncher({ id: 1, name: "claude" })]);
     mocked.setCheck.mockResolvedValue(mkCheck());
     render(<CheckEditor taskId={4} role="ready" check={null} onSaved={() => {}} />);
-    // not a hand-off yet: a command is still required
-    await user.click(screen.getByRole("button", { name: "Save" }));
-    expect(screen.getByRole("alert")).toHaveTextContent(/needs a command/);
     await user.click(screen.getByRole("radio", { name: /hand off to/ }));
     await user.selectOptions(await screen.findByLabelText("Hand-off launcher"), "1");
     await user.click(screen.getByRole("button", { name: "Save" }));

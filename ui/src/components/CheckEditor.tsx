@@ -138,10 +138,8 @@ function CheckForm({
   const commandless = role === "ready" && notify === "on_match_handoff" && command.trim() === "";
 
   function build(): CheckDef | string {
-    if (command.trim() === "" && !commandless) {
-      return notify === "on_match_complete"
-        ? "Completing the task needs a command to verify it."
-        : "This check needs a command. Only a ready check that hands off can go without one.";
+    if (command.trim() === "" && notify === "on_match_complete") {
+      return "Only \"Complete the task\" needs a command to verify it.";
     }
     let schedule: CheckDef["schedule"];
     if (commandless) {
@@ -236,8 +234,8 @@ function CheckForm({
       )}
       <label>
         {role === "ready"
-          ? "Command (optional when handing off: leave empty to hand off as soon as nothing is blocking)"
-          : "Command"}
+          ? "Command (optional; leave empty for a plain recurring reminder, or to hand off as soon as nothing is blocking)"
+          : "Command (optional; leave empty for a plain recurring reminder)"}
         <textarea aria-label="Command" className="mono" rows={Math.max(3, command.split("\n").length)}
           value={command} onChange={(e) => setCommand(e.target.value)} spellCheck={false} />
       </label>

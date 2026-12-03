@@ -28,7 +28,11 @@ export default function CheckDetails({
   return (
     <>
       {def.command === null ? (
-        <p className="muted">No command: hands off as soon as nothing is blocking the task</p>
+        <p className="muted">
+          {check.role === "ready" && def.notify_mode === "on_match_handoff"
+            ? "No command: hands off as soon as nothing is blocking the task"
+            : "Reminder only"}
+        </p>
       ) : (
         <CommandText text={def.command} testId={commandTestId ?? "check-command"} />
       )}
