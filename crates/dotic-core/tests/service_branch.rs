@@ -5,6 +5,7 @@ use chrono::{TimeZone, Utc};
 use dotic_core::service::*;
 use dotic_core::*;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 const OWNER: &str = "mbarrionuevo";
@@ -14,6 +15,8 @@ struct Env {
     svc: Service,
     owner: Arc<Mutex<Option<String>>>,
     refs: Arc<Mutex<Option<bool>>>,
+    /// How many times git was asked.
+    ref_calls: Arc<AtomicUsize>,
 }
 
 fn env_with(owner: Option<&str>) -> Env {
@@ -21,11 +24,20 @@ fn env_with(owner: Option<&str>) -> Env {
     let clock = Arc::new(FakeClock::new(t0));
     let owner = Arc::new(Mutex::new(owner.map(str::to_string)));
     let refs = Arc::new(Mutex::new(Some(true)));
-    let (o, r) = (owner.clone(), refs.clone());
+    let ref_calls = Arc::new(AtomicUsize::new(0));
+    let (o, r, c) = (owner.clone(), refs.clone(), ref_calls.clone());
     let svc = Service::new(Arc::new(Store::open_in_memory().unwrap()), clock)
         .with_branch_owner(Arc::new(move || o.lock().unwrap().clone()))
-        .with_ref_check(Arc::new(move |_: &str| *r.lock().unwrap()));
-    Env { svc, owner, refs }
+        .with_ref_check(Arc::new(move |_: &str| {
+            c.fetch_add(1, Ordering::SeqCst);
+            *r.lock().unwrap()
+        }));
+    Env {
+        svc,
+        owner,
+        refs,
+        ref_calls,
+    }
 }
 
 fn env() -> Env {
@@ -103,6 +115,17 @@ fn set_ticket(e: &Env, id: i64, ticket: Option<&str>) -> Result<Task> {
         id,
         TaskPatch {
             ticket: Some(ticket.map(str::to_string)),
+            ..Default::default()
+        },
+    )
+}
+
+fn set_status(e: &Env, id: i64, status: Status) -> Result<Task> {
+    e.svc.update_task(
+        &h(),
+        id,
+        TaskPatch {
+            status: Some(status),
             ..Default::default()
         },
     )
@@ -477,6 +500,17 @@ fn branch_locked_while_workspace_live() {
     let ws = lock(&e, t.id, "lock");
     let m = invalid(set_branch(&e, t.id, "mbarrionuevo/other"));
     assert!(m.contains(LOCKED), "{m}");
+    // Clearing it is a change too.
+    let m = invalid(e.svc.update_task(
+        &h(),
+        t.id,
+        TaskPatch {
+            branch: Some(None),
+            ..Default::default()
+        },
+    ));
+    assert!(m.contains(LOCKED), "{m}");
+    assert_eq!(get(&e, t.id).branch, t.branch);
     // Writing the branch it already has is no change, so no refusal.
     set_branch(&e, t.id, "mbarrionuevo/PDS-1_fix-login-error").unwrap();
     let t2 = set_ticket(&e, t.id, Some("PDS-9")).unwrap();
@@ -555,10 +589,142 @@ fn agent_edits_follow_notes_rules() {
             ..Default::default()
         },
     ] {
-        let _ = e.svc.edit_task(&a, ho.id, patch);
+        assert!(matches!(
+            e.svc.edit_task(&a, ho.id, patch),
+            Err(Error::Forbidden(_))
+        ));
         let now = get(&e, ho.id);
         assert_eq!(now.ticket, None);
         assert_eq!(now.branch, ho.branch);
         assert_eq!(now.out_of_scope, "");
+        assert_eq!(now.notes, "");
     }
+    assert!(e.svc.get_task(&h(), ho.id).unwrap().proposals.is_empty());
+}
+
+#[test]
+fn unauthorized_branch_edit_is_forbidden_before_checks() {
+    let e = env();
+    let other = e
+        .svc
+        .create_task(&h(), written("o", None, "mbarrionuevo/taken"))
+        .unwrap();
+    let id = e
+        .svc
+        .create_task(
+            &h(),
+            NewTask {
+                agent_policy: Some(AgentPolicy::AgentOk),
+                ..nt("Agent work")
+            },
+        )
+        .unwrap()
+        .id;
+    let calls = e.ref_calls.load(Ordering::SeqCst);
+    // No claim: Forbidden, not "#N already uses this branch", and no git.
+    for branch in ["mbarrionuevo/taken", "mbarrionuevo/fresh"] {
+        let r = e.svc.edit_task(
+            &agent(),
+            id,
+            TaskPatch {
+                branch: Some(Some(branch.into())),
+                ..Default::default()
+            },
+        );
+        match r {
+            Err(Error::Forbidden(m)) => assert!(!m.contains(&format!("#{}", other.id)), "{m}"),
+            other => panic!("expected Forbidden, got {other:?}"),
+        }
+    }
+    assert_eq!(e.ref_calls.load(Ordering::SeqCst), calls);
+    // The human path still asks git.
+    set_branch(&e, id, "mbarrionuevo/fresh").unwrap();
+    assert_eq!(e.ref_calls.load(Ordering::SeqCst), calls + 1);
+}
+
+#[test]
+fn reopen_generated_branch_taken_gets_suffix() {
+    let e = env();
+    let a = e.svc.create_task(&h(), nt("Fix login error")).unwrap();
+    set_status(&e, a.id, Status::Cancelled).unwrap();
+    let b = e.svc.create_task(&h(), nt("Fix login error")).unwrap();
+    assert_eq!(b.branch, a.branch);
+    let a2 = set_status(&e, a.id, Status::Open).unwrap();
+    assert_eq!(a2.status, Status::Open);
+    assert_eq!(a2.branch, Some(format!("{OWNER}/fix-login-error-{}", a.id)));
+    assert!(a2.branch_generated);
+    assert_eq!(get(&e, a.id).branch, a2.branch);
+    let sets = branch_sets(&e, a.id);
+    assert_eq!(sets.len(), 1);
+    assert_eq!(sets[0].actor, Actor::System);
+    // Completing a cancelled task (the finish path) does the same.
+    let c = e.svc.create_task(&h(), nt("Ship it")).unwrap();
+    set_status(&e, c.id, Status::Cancelled).unwrap();
+    e.svc.create_task(&h(), nt("Ship it")).unwrap();
+    let c2 = e.svc.complete_task(&h(), c.id).unwrap();
+    assert_eq!(c2.status, Status::Done);
+    assert_eq!(c2.branch, Some(format!("{OWNER}/ship-it-{}", c.id)));
+}
+
+#[test]
+fn reopen_written_branch_taken_refused() {
+    let e = env();
+    let a = e
+        .svc
+        .create_task(&h(), written("a", None, "mbarrionuevo/shared"))
+        .unwrap();
+    set_status(&e, a.id, Status::Cancelled).unwrap();
+    let b = e
+        .svc
+        .create_task(&h(), written("b", None, "mbarrionuevo/shared"))
+        .unwrap();
+    let m = invalid(set_status(&e, a.id, Status::Open));
+    assert!(
+        m.contains(&format!("#{} already uses this branch", b.id)),
+        "{m}"
+    );
+    let m = invalid(e.svc.complete_task(&h(), a.id));
+    assert!(
+        m.contains(&format!("#{} already uses this branch", b.id)),
+        "{m}"
+    );
+    let now = get(&e, a.id);
+    assert_eq!(now.status, Status::Cancelled);
+    assert_eq!(now.branch, a.branch);
+    // Renaming it in the same edit lets it reopen.
+    let a2 = e
+        .svc
+        .update_task(
+            &h(),
+            a.id,
+            TaskPatch {
+                status: Some(Status::Open),
+                branch: Some(Some("mbarrionuevo/shared-again".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(a2.status, Status::Open);
+    assert_eq!(a2.branch.as_deref(), Some("mbarrionuevo/shared-again"));
+}
+
+#[test]
+fn suffixed_name_taken_falls_back() {
+    let e = env();
+    // Fresh store: ids are 1, 2, 3.
+    let a = e
+        .svc
+        .create_task(&h(), written("a", None, "mbarrionuevo/fix-login-error"))
+        .unwrap();
+    assert_eq!(a.id, 1);
+    e.svc
+        .create_task(&h(), written("b", None, "mbarrionuevo/fix-login-error-3"))
+        .unwrap();
+    let c = e.svc.create_task(&h(), nt("Fix login error")).unwrap();
+    assert_eq!(c.id, 3);
+    assert_eq!(
+        c.branch.as_deref(),
+        Some("mbarrionuevo/fix-login-error-3-2")
+    );
+    assert!(c.branch_generated);
 }

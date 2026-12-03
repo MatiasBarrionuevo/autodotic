@@ -7,8 +7,9 @@
 
 use super::{load, log, workspaces::branch_locked, NewTask, Service, TaskPatch};
 use crate::branch;
+use crate::perms::{authorize, Action, EditField};
 use crate::store::tasks as db;
-use crate::{Actor, Error, Result, Status, Task, TaskFilter};
+use crate::{Actor, AgentPolicy, Error, Result, Status, Task, TaskFilter};
 use chrono::{DateTime, Utc};
 use rusqlite::Transaction;
 use std::sync::Arc;
@@ -20,6 +21,17 @@ pub type BranchOwner = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 /// `git check-ref-format --branch <name>`: `Some(ok)`, or `None` when git
 /// couldn't run (the pattern alone decides then).
 pub type RefCheck = Arc<dyn Fn(&str) -> Option<bool> + Send + Sync>;
+
+/// R1: until these fields are proposable (Task 4), an agent's edit of them
+/// on a human-only task is refused, never applied or silently dropped.
+pub(super) fn refuse_on_human_only(actor: &Actor, task: &Task) -> Result<()> {
+    if matches!(actor, Actor::Agent(_)) && task.agent_policy == AgentPolicy::HumanOnly {
+        return Err(Error::Forbidden(
+            "ticket, branch and out_of_scope can't be proposed on a human-only task yet; ask the human in a comment".into(),
+        ));
+    }
+    Ok(())
+}
 
 pub(super) const LOCKED: &str =
     "the branch is in use by the task's workspace; remove the workspace first";
@@ -86,19 +98,71 @@ pub(crate) fn ensure_branch(tx: &Transaction, t: &mut Task, owner: &str) -> Resu
     if branch_locked(tx, t.id)? {
         return Ok(());
     }
-    let mut name = branch::generate(owner, t.ticket.as_deref(), &t.title, t.id);
-    if db::branch_holder(tx, &name, t.id)?.is_some() {
-        name = branch::with_suffix(&name, t.id);
-    }
-    t.branch = Some(name);
+    let name = branch::generate(owner, t.ticket.as_deref(), &t.title, t.id);
+    t.branch = Some(free_generated(tx, name, t.id)?);
     t.branch_generated = true;
     Ok(())
 }
 
-/// Applies a patch's ticket, branch and out_of_scope to `t` (which starts as
-/// `before` plus the patch's other fields). Returns whether the branch must
-/// follow the rules afterwards (a generated branch whose ticket changed, or
-/// a cleared branch).
+/// A name for a generated branch that no other live task holds: `name`,
+/// else `name-<id>`, else `name-<id>-2`, `-3` and so on. All still match the
+/// pattern.
+fn free_generated(tx: &Transaction, name: String, id: i64) -> Result<String> {
+    if db::branch_holder(tx, &name, id)?.is_none() {
+        return Ok(name);
+    }
+    let base = branch::with_suffix(&name, id);
+    let mut candidate = base.clone();
+    let mut n = 2;
+    while db::branch_holder(tx, &candidate, id)?.is_some() {
+        candidate = format!("{base}-{n}");
+        n += 1;
+    }
+    Ok(candidate)
+}
+
+/// The task leaves Cancelled, so its branch counts again. If another task
+/// took the branch meanwhile, a generated one moves to a free name
+/// (`branch_set` by the app); a written one, or any branch while a live
+/// workspace locks it, is refused. Doesn't write the task.
+pub(super) fn reclaim_on_reopen(
+    tx: &Transaction,
+    before: &Task,
+    t: &mut Task,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    if before.status != Status::Cancelled || t.status == Status::Cancelled {
+        return Ok(());
+    }
+    let Some(b) = t.branch.clone() else {
+        return Ok(());
+    };
+    let Some(other) = db::branch_holder(tx, &b, t.id)? else {
+        return Ok(());
+    };
+    if !t.branch_generated || branch_locked(tx, t.id)? {
+        return Err(Error::Invalid(format!(
+            "#{other} already uses this branch; rename this task's branch before reopening it"
+        )));
+    }
+    let prev = t.clone();
+    t.branch = Some(free_generated(tx, b, t.id)?);
+    log(
+        tx,
+        &Actor::System,
+        t.id,
+        "branch_set",
+        Some(&prev),
+        Some(t),
+        now,
+    )
+}
+
+/// Applies a patch's ticket, branch and out_of_scope to `t`, a copy of
+/// `before` (the caller applies the patch's other fields afterwards). A
+/// branch change is refused while a live workspace locks it. Returns whether
+/// the branch must follow the rules once every field is applied (a generated
+/// branch whose ticket changed, or a cleared branch).
 pub(super) fn apply_patch(
     tx: &Transaction,
     before: &Task,
@@ -202,11 +266,36 @@ impl Service {
         Ok(owner)
     }
 
-    /// Before the update transaction: normalizes the ticket and branch and
-    /// checks a newly written branch (pattern, holder, then git). Returns the
-    /// owner to update with.
-    pub(super) fn prepare_patch(&self, id: i64, patch: &mut TaskPatch) -> Result<Option<String>> {
+    /// Before the update transaction: authorizes the new fields for `actor`
+    /// (so an unauthorized caller learns nothing and runs no git), then
+    /// normalizes the ticket and branch and checks a newly written branch
+    /// (pattern, holder, then git). Returns the owner to update with.
+    pub(super) fn prepare_patch(
+        &self,
+        actor: &Actor,
+        id: i64,
+        patch: &mut TaskPatch,
+    ) -> Result<Option<String>> {
         let owner = self.branch_owner();
+        let mut actions = Vec::new();
+        if patch.ticket.is_some() {
+            actions.push(Action::Edit(EditField::Ticket));
+        }
+        if patch.branch.is_some() {
+            actions.push(Action::Edit(EditField::Branch));
+        }
+        if patch.out_of_scope.is_some() {
+            actions.push(Action::Edit(EditField::OutOfScope));
+        }
+        if actions.is_empty() {
+            return Ok(owner);
+        }
+        let now = self.clock.now();
+        let current = self.store.tx(|tx| load(tx, id))?;
+        refuse_on_human_only(actor, &current)?;
+        for a in &actions {
+            authorize(actor, Some(&current), a, now)?;
+        }
         if let Some(v) = &patch.ticket {
             patch.ticket = Some(ticket_input(v.as_deref())?);
         }
@@ -214,11 +303,10 @@ impl Service {
             patch.branch = Some(branch_input(v.as_deref()));
         }
         if let Some(Some(b)) = &patch.branch {
-            let current = self.store.tx(|tx| load(tx, id))?;
             if current.branch.as_deref() != Some(b.as_str()) {
                 let ticket = match &patch.ticket {
                     Some(t) => t.clone(),
-                    None => current.ticket,
+                    None => current.ticket.clone(),
                 };
                 check_written(b, owner.as_deref(), ticket.as_deref())?;
                 self.store.tx(|tx| check_holder(tx, b, id))?;

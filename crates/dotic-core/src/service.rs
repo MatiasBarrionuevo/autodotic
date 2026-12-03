@@ -289,7 +289,7 @@ impl Service {
 
     pub fn update_task(&self, actor: &Actor, id: i64, patch: TaskPatch) -> Result<Task> {
         let mut patch = self.canonical_patch(id, patch)?;
-        let owner = self.prepare_patch(id, &mut patch)?;
+        let owner = self.prepare_patch(actor, id, &mut patch)?;
         let now = self.clock.now();
         self.store
             .tx(|tx| update_in_tx(tx, actor, id, patch, now, owner.as_deref()))
@@ -387,6 +387,7 @@ impl Service {
             };
             t.claim = None;
             t.updated_at = now;
+            fields::reclaim_on_reopen(tx, &before, &mut t, now)?;
             db::update_task(tx, &t)?;
             if to_review {
                 lifecycle::enter_review(tx, actor, &before, &mut t, now)?;
@@ -1126,6 +1127,7 @@ fn update_in_tx(
     if follow {
         fields::follow_rules(tx, &mut t, owner, now)?;
     }
+    fields::reclaim_on_reopen(tx, &before, &mut t, now)?;
     db::update_task(tx, &t)?;
     lifecycle::on_status_change(tx, &before, &t, now)?;
     if t.status == Status::AwaitingReview && before.status != Status::AwaitingReview {

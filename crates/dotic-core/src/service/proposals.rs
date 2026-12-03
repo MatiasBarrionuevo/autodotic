@@ -239,22 +239,14 @@ impl Service {
     /// `pr_url` change, is proposed.
     pub fn edit_task(&self, actor: &Actor, id: i64, patch: TaskPatch) -> Result<EditOutcome> {
         let mut patch = self.canonical_patch(id, patch)?;
-        let owner = self.prepare_patch(id, &mut patch)?;
+        let owner = self.prepare_patch(actor, id, &mut patch)?;
         let owner = owner.as_deref();
         let now = self.clock.now();
         self.store.tx(|tx| {
             let task = load(tx, id)?;
-            // Not proposable yet: refused rather than dropped or applied.
-            let new_fields = patch.ticket.is_some()
-                || patch.branch.is_some()
-                || patch.out_of_scope.is_some();
-            if new_fields
-                && matches!(actor, Actor::Agent(_))
-                && task.agent_policy == AgentPolicy::HumanOnly
-            {
-                return Err(Error::Forbidden(
-                    "ticket, branch and out_of_scope can't be proposed on a human-only task yet; ask the human in a comment".into(),
-                ));
+            // Checked again in the transaction: the policy may have changed.
+            if patch.ticket.is_some() || patch.branch.is_some() || patch.out_of_scope.is_some() {
+                super::fields::refuse_on_human_only(actor, &task)?;
             }
             let req = requested_changes(&patch);
             let name = match actor {
