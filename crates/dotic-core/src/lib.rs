@@ -10,6 +10,7 @@ pub mod notify;
 pub mod perms;
 pub mod projects;
 pub mod proposals;
+pub mod prs;
 pub mod scheduler;
 pub mod service;
 pub mod store;
