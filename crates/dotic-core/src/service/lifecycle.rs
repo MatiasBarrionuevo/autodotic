@@ -451,6 +451,27 @@ fn on_pr_state_change(
     now: DateTime<Utc>,
 ) -> Result<()> {
     let s = short_pr(url);
+    // Blocked tasks first: a dependent also blocked by a review task that
+    // links this PR is then still blocked here, and that task going done
+    // below sends its one "unblocked" notice.
+    for dep_id in ldb::tasks_blocked_by_pr(tx, url)? {
+        match state {
+            PrState::Merged => {
+                log(tx, &Actor::System, dep_id, "blocker_cleared", url, now)?;
+                let dep = load(tx, dep_id)?;
+                if !terminal(dep.status) && !is_blocked(tx, dep_id)? && !handoff_armed(tx, &dep)? {
+                    ldb::push_notice(tx, dep_id, &format!("#{dep_id} is unblocked"), now)?;
+                }
+            }
+            PrState::Closed => {
+                if !terminal(load(tx, dep_id)?.status) {
+                    let body = format!("#{dep_id}'s blocker PR {s} was closed without merging");
+                    ldb::push_notice(tx, dep_id, &body, now)?;
+                }
+            }
+            PrState::Unknown | PrState::Open => {}
+        }
+    }
     for id in ldb::tasks_linking_pr(tx, url)? {
         let mut t = load(tx, id)?;
         match (t.status, state) {
@@ -468,24 +489,6 @@ fn on_pr_state_change(
                 ldb::push_notice(tx, id, &body, now)?;
             }
             _ => {}
-        }
-    }
-    for dep_id in ldb::tasks_blocked_by_pr(tx, url)? {
-        match state {
-            PrState::Merged => {
-                log(tx, &Actor::System, dep_id, "blocker_cleared", url, now)?;
-                let dep = load(tx, dep_id)?;
-                if !terminal(dep.status) && !is_blocked(tx, dep_id)? && !handoff_armed(tx, &dep)? {
-                    ldb::push_notice(tx, dep_id, &format!("#{dep_id} is unblocked"), now)?;
-                }
-            }
-            PrState::Closed => {
-                if !terminal(load(tx, dep_id)?.status) {
-                    let body = format!("#{dep_id}'s blocker PR {s} was closed without merging");
-                    ldb::push_notice(tx, dep_id, &body, now)?;
-                }
-            }
-            PrState::Unknown | PrState::Open => {}
         }
     }
     Ok(())

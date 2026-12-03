@@ -488,3 +488,23 @@ async fn no_gh_no_polling() {
     sched.tick().unwrap().finish().await;
     assert!(env.gh.calls().is_empty());
 }
+
+#[tokio::test]
+async fn merge_unblocks_dependent_of_review_task_and_its_pr_once() {
+    let env = setup();
+    let review = task(&env);
+    link(&env, review, PR);
+    set_status(&env, review, Status::AwaitingReview);
+    let dep = task(&env);
+    block_on_pr(&env, dep, PR);
+    env.svc
+        .add_blockers(&Actor::Human, dep, vec![BlockerRef::Task(review)])
+        .unwrap();
+    notices(&env);
+    env.gh.set(PR, gh(PrState::Merged));
+    drain(&env).await;
+    assert_eq!(get(&env, review).status, Status::Done);
+    let unblocked = format!("#{dep} is unblocked");
+    let n = notices(&env);
+    assert_eq!(n.iter().filter(|b| **b == unblocked).count(), 1, "{n:?}");
+}
