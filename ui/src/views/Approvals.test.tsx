@@ -213,4 +213,31 @@ describe("Approvals", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
     expect(mocked.approveProposal).toHaveBeenCalledTimes(1);
   });
+
+  it("approvals_lifecycle_labels", async () => {
+    const ready = mkCheck({ id: 8, role: "ready" });
+    const done = mkCheck({ id: 9, role: "done" });
+    mocked.listPendingChecks.mockResolvedValue([{ task: t, check: ready }, { task: t, check: done }]);
+    mocked.listOpenProposals.mockResolvedValue([
+      {
+        task: t, has_check: false,
+        proposal: mkProposal({
+          changes: {
+            blockers_removed: { base: null, value: ["#30", "https://github.com/o/r/pull/2173"] },
+            pr_url: { base: null, value: "https://github.com/o/r/pull/2173" },
+            review_required: { base: true, value: false },
+            status: { base: "open", value: "awaiting_review" },
+          },
+        }),
+      },
+    ]);
+    render(<Approvals version={0} onOpenTask={() => {}} onChanged={() => {}} />);
+    expect(await screen.findByText("Remove blocker #30")).toBeInTheDocument();
+    expect(screen.getByText("Remove blocker o/r#2173")).toBeInTheDocument();
+    expect(screen.getByText("PR → o/r#2173")).toBeInTheDocument();
+    expect(screen.getByText("Turn off review")).toBeInTheDocument();
+    expect(screen.getByText("Awaiting review")).toBeInTheDocument();
+    expect(screen.getByText("Ready check")).toBeInTheDocument();
+    expect(screen.getByText("Done check")).toBeInTheDocument();
+  });
 });

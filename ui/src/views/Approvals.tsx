@@ -150,10 +150,14 @@ export default function Approvals({ version, onOpenTask, onChanged }: Props) {
           <h3>
             <button className="link" onClick={() => onOpenTask(task.id)}>{task.title}</button>
           </h3>
-          <p className="muted">Proposed by <span className="agent-name">{actorName(check.proposed_by)}</span></p>
+          <p className="muted">
+            <span className="role-chip">{check.role === "ready" ? "Ready check" : "Done check"}</span>
+            {" · "}Proposed by <span className="agent-name">{actorName(check.proposed_by)}</span>
+          </p>
           {editing === check.id ? (
             <CheckEditor
               taskId={task.id}
+              role={check.role}
               check={check}
               onSaved={() => {
                 setEditing(null);

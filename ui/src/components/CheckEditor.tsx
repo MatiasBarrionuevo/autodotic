@@ -1,12 +1,14 @@
 import { useEffect, useState } from "react";
 import * as api from "../api";
 import { fromLocalInput, toLocalInput } from "../dates";
-import type { CheckDef, CheckDto, CmpOp, Combinator, Condition, LauncherDto, NotifyMode } from "../types";
+import type { CheckDef, CheckDto, CheckRole, CmpOp, Combinator, Condition, LauncherDto, NotifyMode } from "../types";
 import { OP_LABEL } from "./checkText";
 import CommandText, { hasHiddenChars } from "./hiddenChars";
 
 interface Props {
   taskId: number;
+  /** Which of the task's two checks this edits: Ready when / Done when. */
+  role: CheckRole;
   /** Existing check to edit; null creates one. */
   check: CheckDto | null;
   /** Called after a successful save (human save = approved). */
@@ -85,6 +87,7 @@ export default function CheckEditor(props: Props) {
 
 function CheckForm({
   taskId,
+  role,
   check,
   onSaved,
   onCancel,
@@ -130,9 +133,20 @@ function CheckForm({
 
   const setCond = (i: number, c: Condition) => setConds(conds.map((x, j) => (j === i ? c : x)));
 
+  // Only a ready check that hands off may go without a command: it just waits
+  // for the blockers to clear, so its schedule and conditions don't apply.
+  const commandless = role === "ready" && notify === "on_match_handoff" && command.trim() === "";
+
   function build(): CheckDef | string {
+    if (command.trim() === "" && !commandless) {
+      return notify === "on_match_complete"
+        ? "Completing the task needs a command to verify it."
+        : "This check needs a command. Only a ready check that hands off can go without one.";
+    }
     let schedule: CheckDef["schedule"];
-    if (kind === "interval") {
+    if (commandless) {
+      schedule = DEFAULT_DEF.schedule;
+    } else if (kind === "interval") {
       const secs = Math.round(Number(everyMin) * 60);
       if (!Number.isFinite(secs) || secs < 60) return "Interval must be at least 60 seconds.";
       schedule = { type: "interval", every_secs: secs };
@@ -150,7 +164,7 @@ function CheckForm({
     }
     const t = Number(timeout);
     if (!Number.isInteger(t) || t < 1 || t > 3600) return "Timeout must be between 1 and 3600 seconds.";
-    for (const c of conds) {
+    for (const c of commandless ? [] : conds) {
       if (c.type === "exit_code" || c.type === "number") {
         if (!Number.isFinite(c.value)) return "Condition values must be numbers.";
       }
@@ -162,8 +176,8 @@ function CheckForm({
       command: command.trim() === "" ? null : command,
       working_dir: dir.trim() === "" ? null : dir.trim(),
       schedule,
-      conditions: conds,
-      combinator: comb,
+      conditions: commandless ? [] : conds,
+      combinator: commandless ? "all" : comb,
       notify_mode: notify,
       timeout_secs: t,
       ...(notify === "on_match_handoff" ? { handoff_launcher_id: Number(launcherId) } : {}),
@@ -179,9 +193,6 @@ function CheckForm({
     }
     setBusy(true);
     try {
-      // Interim (Tasks 10/11 pick the role): an existing check keeps its role;
-      // a new hand-off check is a ready check, any other a done check.
-      const role = check?.role ?? (built.notify_mode === "on_match_handoff" ? "ready" : "done");
       await api.setCheck(taskId, role, built);
       setError(null);
       onSaved();
@@ -224,11 +235,14 @@ function CheckForm({
         </p>
       )}
       <label>
-        Command (optional; leave empty for a plain recurring reminder)
+        {role === "ready"
+          ? "Command (optional when handing off: leave empty to hand off as soon as nothing is blocking)"
+          : "Command"}
         <textarea aria-label="Command" className="mono" rows={Math.max(3, command.split("\n").length)}
           value={command} onChange={(e) => setCommand(e.target.value)} spellCheck={false} />
       </label>
       {hasHiddenChars(command) && <CommandText text={command} />}
+      {!commandless && (<>
       <label>
         Working directory
         <input value={dir} onChange={(e) => setDir(e.target.value)} />
@@ -310,6 +324,7 @@ function CheckForm({
           Add condition
         </button>
       </fieldset>
+      </>)}
       <fieldset>
         <legend>Notify</legend>
         <label>
@@ -322,12 +337,21 @@ function CheckForm({
             onChange={() => setNotify("on_match")} />
           When conditions match
         </label>
-        <label>
-          <input type="radio" name="notify-mode" checked={notify === "on_match_handoff"}
-            onChange={() => setNotify("on_match_handoff")} />
-          On match → hand off to
-        </label>{" "}
-        {notify === "on_match_handoff" && (
+        {role === "done" && (
+          <label>
+            <input type="radio" name="notify-mode" checked={notify === "on_match_complete"}
+              onChange={() => setNotify("on_match_complete")} />
+            Complete the task
+          </label>
+        )}
+        {role === "ready" && (
+          <label>
+            <input type="radio" name="notify-mode" checked={notify === "on_match_handoff"}
+              onChange={() => setNotify("on_match_handoff")} />
+            On match → hand off to
+          </label>
+        )}{" "}
+        {role === "ready" && notify === "on_match_handoff" && (
           <select aria-label="Hand-off launcher" value={launcherId}
             onChange={(e) => setLauncherId(e.target.value)}>
             <option value="">Choose a launcher…</option>
@@ -337,10 +361,12 @@ function CheckForm({
           </select>
         )}
       </fieldset>
-      <label>
-        Timeout (seconds)
-        <input value={timeout} inputMode="numeric" onChange={(e) => setTimeoutSecs(e.target.value)} />
-      </label>
+      {!commandless && (
+        <label>
+          Timeout (seconds)
+          <input value={timeout} inputMode="numeric" onChange={(e) => setTimeoutSecs(e.target.value)} />
+        </label>
+      )}
       {error && <p className="error" role="alert">{error}</p>}
       <button type="submit" disabled={busy || stale}>Save</button>
       {onCancel && <button type="button" onClick={onCancel}>Cancel</button>}

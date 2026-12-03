@@ -1,4 +1,5 @@
 import type {
+  BlockerView,
   CheckDto,
   LaunchRun,
   LauncherDto,
@@ -144,5 +145,26 @@ export function mkLaunchRun(over: Partial<LaunchRun> = {}): LaunchRun {
     session_id: null,
     workspace_id: null,
     ...over,
+  };
+}
+
+/** A task blocker (`#30`) or, with `pr`, a PR blocker. */
+export function mkBlocker(over: { task?: number; pr?: string; state?: string; cleared?: boolean; label?: string } = {}): BlockerView {
+  const pr = over.pr ?? null;
+  const taskId = over.task ?? 30;
+  const short = pr ? pr.replace(/^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)$/, "$1/$2#$3") : `#${taskId}`;
+  return {
+    blocker: {
+      id: pr ? 2 : 1,
+      task_id: 1,
+      kind: pr ? "pr" : "task",
+      blocker_task_id: pr ? null : taskId,
+      pr_url: pr,
+      added_by: "human",
+      added_at: NOW_ISO,
+    },
+    label: over.label ?? short,
+    state: over.state ?? (pr ? "open" : "in_progress"),
+    cleared: over.cleared ?? false,
   };
 }

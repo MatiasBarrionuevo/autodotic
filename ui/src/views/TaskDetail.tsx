@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { STATUS_LABEL } from "../status";
 import * as api from "../api";
 import ActivityList, { actorName } from "../components/ActivityList";
+import BlockersEditor from "../components/BlockersEditor";
 import CheckEditor, { chipClass, chipLabel, isStopped } from "../components/CheckEditor";
 import CheckDetails, { handoffResolved } from "../components/CheckDetails";
 import ConfirmButton from "../components/ConfirmButton";
@@ -11,7 +12,7 @@ import HandoffPanel from "../components/HandoffPanel";
 import ProposalCard from "../components/ProposalCard";
 import { shortPr } from "../pr";
 import { formatDateTime, formatRelative, formatShort, fromLocalInput, toLocalInput } from "../dates";
-import type { AgentPolicy, LauncherDto, PrInfo, Project, TaskDetailDto, TaskPatch } from "../types";
+import type { AgentPolicy, CheckDto, CheckRole, LauncherDto, PrInfo, Project, Task, TaskDetailDto, TaskPatch } from "../types";
 
 interface Props {
   taskId: number;
@@ -25,17 +26,16 @@ interface Props {
   onChanged?: () => void;
   /** Opens the Projects view. */
   onOpenProjects?: () => void;
+  /** All tasks, for picking a blocker (the list the quick-jump searches). */
+  tasks?: Task[];
 }
 
 const parseTags = (s: string) =>
   s.split(",").map((t) => t.trim()).filter(Boolean);
 
-export default function TaskDetail({ taskId, version, onDeleted, onClose, onChanged, onOpenProjects }: Props) {
+export default function TaskDetail({ taskId, version, onDeleted, onClose, onChanged, onOpenProjects, tasks = [] }: Props) {
   const [detail, setDetail] = useState<TaskDetailDto | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [editingCheck, setEditingCheck] = useState(false);
-  const [running, setRunning] = useState(false);
-  const [runsVersion, setRunsVersion] = useState(0);
   const [launchers, setLaunchers] = useState<LauncherDto[] | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   // A proposal approve/reject is in flight (guards double clicks).
@@ -119,20 +119,6 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
     }
   }
 
-  async function runNow(checkId: number) {
-    setRunning(true);
-    try {
-      await api.runNow(checkId);
-      setError(null);
-      setRunsVersion((v) => v + 1);
-      await load();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setRunning(false);
-    }
-  }
-
   async function checkPr(url: string) {
     try {
       await api.checkPrNow(url);
@@ -143,21 +129,11 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
     }
   }
 
-  async function removeCheck(checkId: number) {
-    try {
-      await api.deleteCheck(checkId);
-      await load();
-    } catch (e) {
-      setError(String(e));
-    }
-  }
-
   if (error && !detail) return <section aria-label="Task detail" className="detail"><p className="error">{error}</p></section>;
   if (!detail) return <section aria-label="Task detail" className="detail" />;
 
   const { task, comments, activity } = detail;
-  // Interim (Tasks 10/11 show both roles): the ready check, else the done check.
-  const check = detail.checks.ready ?? detail.checks.done;
+  const { ready, done } = detail.checks;
   const proposals = detail.proposals ?? [];
   const byAgent = new Map<string, number>();
   for (const p of proposals) byAgent.set(p.agent, (byAgent.get(p.agent) ?? 0) + Object.keys(p.changes).length);
@@ -190,7 +166,7 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
               key={p.id}
               task={task}
               proposal={p}
-              hasCheck={check !== null}
+              hasCheck={ready !== null || done !== null}
               disabled={busy}
               onApprove={(id, v) => void proposalAction(() => api.approveProposal(id, v))}
               onReject={(id) => void proposalAction(() => api.rejectProposal(id))}
@@ -261,68 +237,31 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
           onCommit={(v) => v !== task.tags.join(", ") && save({ tags: parseTags(v) })} />
       </div>
 
-      <section className="panel" aria-labelledby={`check-h-${taskId}`}>
+      <section className="panel" aria-labelledby={`ready-h-${taskId}`}>
         <header className="panel-head">
-          <h3 id={`check-h-${taskId}`}>Check</h3>
-          {check && <span className={`chip ${chipClass(check)}`}>{chipLabel(check)}</span>}
+          <h3 id={`ready-h-${taskId}`}>Ready when</h3>
+          {detail.blocked && <span className="chip blocked">Blocked</span>}
         </header>
-        <p className="panel-hint">Runs a command on a schedule and notifies you when its output matches.</p>
-        {editingCheck ? (
-          // Not keyed by hash: a change underneath must not silently swap the
-          // form's contents; CheckEditor flags it and blocks Save instead.
-          <CheckEditor
-            taskId={taskId}
-            check={check}
-            onSaved={() => { setEditingCheck(false); void load(); }}
-            onCancel={() => setEditingCheck(false)}
-          />
-        ) : (
-          <>
-            {check && (
-              <>
-                {check.def.command === null && <p className="muted">Reminder only</p>}
-                <CheckDetails check={check} launchers={launchers} commandTestId="check-summary-command" />
-                <div className="actions">
-                  {check.approval !== "approved" && (
-                    // The hash is that of the exact check rendered above.
-                    <button
-                      className="primary"
-                      disabled={!handoffResolved(check, launchers)}
-                      onClick={() => void checkAction(() => api.approveCheck(check.id, check.current_hash))}
-                    >
-                      Approve
-                    </button>
-                  )}
-                  {check.approval === "pending" && (
-                    <button onClick={() => void checkAction(() => api.rejectCheck(check.id))}>Reject</button>
-                  )}
-                  {check.approval === "approved" && !check.paused && !isStopped(check) && (
-                    <button disabled={running} onClick={() => void runNow(check.id)}>
-                      {running ? "Running…" : "Run now"}
-                    </button>
-                  )}
-                </div>
-              </>
-            )}
-            <div className="actions">
-              <button onClick={() => setEditingCheck(true)}>{check ? "Edit check" : "Add check"}</button>
-              {check && (
-                <ConfirmButton
-                  className="danger"
-                  label="Remove check"
-                  question="Remove this check and its run history?"
-                  confirmLabel="Yes, remove"
-                  onConfirm={() => removeCheck(check.id)}
-                />
-              )}
-            </div>
-          </>
-        )}
-        {check && <CheckRuns checkId={check.id} version={version + runsVersion} />}
+        <p className="panel-hint">
+          What has to be true before an agent should pick this up: tasks and PRs that must finish, and an optional check.
+        </p>
+        <BlockersEditor taskId={taskId} blockers={detail.blockers} tasks={tasks}
+          disabled={!active} onChanged={() => { void load(); onChanged?.(); }} />
+        <CheckSection role="ready" taskId={taskId} check={ready} launchers={launchers} version={version}
+          onChanged={load} onError={setError} />
+      </section>
+
+      <section className="panel" aria-labelledby={`done-h-${taskId}`}>
+        <header className="panel-head">
+          <h3 id={`done-h-${taskId}`}>Done when</h3>
+        </header>
+        <p className="panel-hint">Runs a command on a schedule; it can notify you or complete the task when its output matches.</p>
+        <CheckSection role="done" taskId={taskId} check={done} launchers={launchers} version={version}
+          onChanged={load} onError={setError} />
       </section>
 
       <section className="panel">
-        <HandoffPanel task={task} check={check} launchers={launchers ?? []}
+        <HandoffPanel task={task} check={ready} blockers={detail.blockers} pr={detail.pr} launchers={launchers ?? []}
           projectId={task.project ? (projects.find((p) => p.name === task.project)?.id ?? null) : null}
           onChanged={() => void load()} />
       </section>
@@ -366,6 +305,106 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
         />
       </div>
     </section>
+  );
+}
+
+const ROLE_NAME: Record<CheckRole, string> = { ready: "ready", done: "done" };
+
+/** One role's check: its summary, approval, run history and editor. */
+function CheckSection({ role, taskId, check, launchers, version, onChanged, onError }: {
+  role: CheckRole;
+  taskId: number;
+  check: CheckDto | null;
+  launchers: LauncherDto[] | null;
+  version: number;
+  onChanged: () => Promise<void>;
+  onError: (e: string | null) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [runsVersion, setRunsVersion] = useState(0);
+  const name = ROLE_NAME[role];
+
+  async function act(fn: () => Promise<unknown>) {
+    try {
+      await fn();
+      onError(null);
+      await onChanged();
+    } catch (e) {
+      onError(String(e));
+    }
+  }
+
+  async function runNow(checkId: number) {
+    setRunning(true);
+    try {
+      await api.runNow(checkId);
+      onError(null);
+      setRunsVersion((v) => v + 1);
+      await onChanged();
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  return (
+    <div className="check-section" aria-label={`${name} check`} role="group">
+      {check && <p><span className={`chip ${chipClass(check)}`}>{chipLabel(check)}</span></p>}
+      {editing ? (
+        // Not keyed by hash: a change underneath must not silently swap the
+        // form's contents; CheckEditor flags it and blocks Save instead.
+        <CheckEditor
+          taskId={taskId}
+          role={role}
+          check={check}
+          onSaved={() => { setEditing(false); void onChanged(); }}
+          onCancel={() => setEditing(false)}
+        />
+      ) : (
+        <>
+          {check && (
+            <>
+              <CheckDetails check={check} launchers={launchers} commandTestId="check-summary-command" />
+              <div className="actions">
+                {check.approval !== "approved" && (
+                  // The hash is that of the exact check rendered above.
+                  <button
+                    className="primary"
+                    disabled={!handoffResolved(check, launchers)}
+                    onClick={() => void act(() => api.approveCheck(check.id, check.current_hash))}
+                  >
+                    Approve
+                  </button>
+                )}
+                {check.approval === "pending" && (
+                  <button onClick={() => void act(() => api.rejectCheck(check.id))}>Reject</button>
+                )}
+                {check.approval === "approved" && !check.paused && !isStopped(check) && check.def.command !== null && (
+                  <button disabled={running} onClick={() => void runNow(check.id)}>
+                    {running ? "Running…" : "Run now"}
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+          <div className="actions">
+            <button onClick={() => setEditing(true)}>{check ? `Edit ${name} check` : `Add ${name} check`}</button>
+            {check && (
+              <ConfirmButton
+                className="danger"
+                label={`Remove ${name} check`}
+                question="Remove this check and its run history?"
+                confirmLabel="Yes, remove"
+                onConfirm={() => act(() => api.deleteCheck(check.id))}
+              />
+            )}
+          </div>
+        </>
+      )}
+      {check && check.def.command !== null && <CheckRuns checkId={check.id} version={version + runsVersion} />}
+    </div>
   );
 }
 

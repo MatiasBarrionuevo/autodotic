@@ -424,3 +424,13 @@ pre.diff .diff-del { text-decoration: none; }
 .inline-field { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
 .inline-field input { width: 5em; }
 .project-form .check-row { flex-direction: row; align-items: center; gap: 6px; }
+
+/* Ready when: blockers and the When ready hand-off row */
+.blocker-list, .blocker-picks { list-style: none; margin: 0 0 8px; padding: 0; }
+.blocker-list .blocker { padding: 2px 0; }
+.blocker.cleared .blocker-label { color: var(--muted); text-decoration: line-through; }
+.cleared-mark { color: var(--ok); }
+.blocker-add { margin: 4px 0; }
+.chip.blocked { background: var(--agent-tint); color: var(--agent); }
+.role-chip { font-weight: 600; }
+.handoff-waiting { margin: 4px 0 0; color: var(--agent); }

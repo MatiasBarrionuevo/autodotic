@@ -1,4 +1,5 @@
 import { formatDateTime } from "../dates";
+import { shortPr } from "../pr";
 import { STATUS_LABEL } from "../status";
 import type { ProposalDto, ProposalField, Task } from "../types";
 import ConfirmButton from "./ConfirmButton";
@@ -18,6 +19,7 @@ interface Props {
 
 const FIELD_ORDER: ProposalField[] = [
   "title", "notes", "due_at", "remind_at", "project", "tags", "status",
+  "blockers_removed", "pr_url", "review_required",
 ];
 
 const LABELS: Record<ProposalField, string> = {
@@ -28,7 +30,26 @@ const LABELS: Record<ProposalField, string> = {
   project: "project",
   tags: "tags",
   status: "status",
+  blockers_removed: "blockers",
+  pr_url: "PR",
+  review_required: "review",
 };
+
+/** A blocker ref (`#30` or a PR URL) as shown on a row. */
+const refLabel = (r: unknown) => shortPr(String(r));
+
+/**
+ * Fields that read as an action rather than a before/after pair, rendered from
+ * the value alone (a `blockers_removed` base is null).
+ */
+function actionLines(f: ProposalField, v: unknown): string[] | null {
+  if (f === "blockers_removed") {
+    return (Array.isArray(v) ? v : []).map((r) => `Remove blocker ${refLabel(r)}`);
+  }
+  if (f === "pr_url") return [v === null || v === undefined || v === "" ? "PR → (none)" : `PR → ${shortPr(String(v))}`];
+  if (f === "review_required") return [v ? "Turn on review" : "Turn off review"];
+  return null;
+}
 
 type DiffLine = { kind: " " | "+" | "-"; text: string };
 
@@ -120,11 +141,14 @@ export default function ProposalCard({ task, proposal, hasCheck, onApprove, onRe
       <dl className="proposal-fields">
         {fields.map((f) => {
           const c = proposal.changes[f]!;
+          const lines = actionLines(f, c.value);
           return (
             <div key={f} className="proposal-field" data-field={f}>
               <dt>{LABELS[f]}</dt>
               <dd>
-                {f === "notes" ? (
+                {lines ? (
+                  lines.map((l) => <div key={l} className="diff-add">{l}</div>)
+                ) : f === "notes" ? (
                   <pre className="diff">
                     {lineDiff(String(c.base ?? ""), String(c.value ?? "")).map((l, i) => (
                       <div key={i} className={`diff-${l.kind === "+" ? "add" : l.kind === "-" ? "del" : "same"}`}>

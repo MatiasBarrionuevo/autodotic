@@ -1,11 +1,19 @@
 import { useRef, useState } from "react";
 import * as api from "../api";
-import { formatDateTime, fromLocalInput } from "../dates";
-import type { CheckDto, LauncherDto, Task } from "../types";
+import { formatDateTime, formatRelative, fromLocalInput } from "../dates";
+import type { BlockerView, CheckDef, CheckDto, LauncherDto, PrInfo, Task } from "../types";
+import { describeCondition, describeSchedule } from "./checkText";
+import { stateLabel } from "./BlockersEditor";
+import ConfirmButton from "./ConfirmButton";
 
 interface Props {
   task: Task;
+  /** The task's ready check (role `ready`), if any. */
   check: CheckDto | null;
+  /** The task's blockers; the "When ready" row waits on the uncleared ones. */
+  blockers?: BlockerView[];
+  /** The task's linked PR, for "checked N min ago" on a PR blocker. */
+  pr?: PrInfo | null;
   launchers: LauncherDto[];
   /** The task's project; its launchers and the General ones are offered. */
   projectId?: number | null;
@@ -14,6 +22,21 @@ interface Props {
 }
 
 const NO_LAUNCHER = "Add a launcher in Settings";
+const NOTHING_TO_WAIT_FOR = "nothing to wait for, use Hand off now";
+
+/** `#30 (in progress)` or `PR o/r#2173 (open, checked 12 min ago)`. */
+function waitingOn(b: BlockerView, pr: PrInfo | null): string {
+  if (b.blocker.kind === "task") return `${b.label} (${stateLabel(b.state)})`;
+  const own = pr && pr.pr_url === b.blocker.pr_url ? pr : null;
+  const checked = own?.last_checked_at ? `, checked ${formatRelative(own.last_checked_at)}` : "";
+  return `PR ${b.label} (${stateLabel(b.state)}${checked})`;
+}
+
+/** What a ready check with a command waits for, besides the blockers. */
+function checkSummary(def: CheckDef): string {
+  const conds = def.conditions.map(describeCondition).join(def.combinator === "all" ? " and " : " or ");
+  return [describeSchedule(def.schedule).replace(/^Every/, "every"), conds].filter(Boolean).join(", ");
+}
 
 /** A hand-off is armed for a check when it names a launcher, hasn't stopped
  * and hasn't been rejected. */
@@ -24,7 +47,7 @@ function armedCheckLauncher(check: CheckDto | null): number | null {
   return id;
 }
 
-export default function HandoffPanel({ task, check, launchers, projectId = null, onChanged }: Props) {
+export default function HandoffPanel({ task, check, blockers = [], pr = null, launchers, projectId = null, onChanged }: Props) {
   const enabled = launchers.filter(
     (l) => l.enabled && (l.project_id === null || l.project_id === projectId),
   );
@@ -37,6 +60,7 @@ export default function HandoffPanel({ task, check, launchers, projectId = null,
   const [launchAgent, setLaunchAgent] = useState(true);
   const [flipLauncher, setFlipLauncher] = useState<string>("");
   const [atLauncher, setAtLauncher] = useState<string>("");
+  const [readyLauncher, setReadyLauncher] = useState<string>("");
   const [hint, setHint] = useState<string | null>(null);
   const atRef = useRef<HTMLInputElement>(null);
 
@@ -59,6 +83,50 @@ export default function HandoffPanel({ task, check, launchers, projectId = null,
   const atId = atLauncher || (defaultId === undefined ? "" : String(defaultId));
   const willLaunch = launchAgent && hasLaunchers;
   const armedCheckId = armedCheckLauncher(check);
+
+  const waiting = blockers.filter((b) => !b.cleared);
+  const blockedBy = waiting.map((b) => (b.blocker.kind === "task" ? b.label : `PR ${b.label}`)).join(", ");
+  const hasReadyCommand = check?.def.command != null;
+  const nothingToWait = waiting.length === 0 && blockers.length === 0 && !hasReadyCommand;
+  const readyDefault = armedCheckId !== null && enabled.some((l) => l.id === armedCheckId)
+    ? String(armedCheckId)
+    : defaultId === undefined ? "" : String(defaultId);
+  const readyId = readyLauncher || readyDefault;
+  const readyLabel = check
+    ? hasReadyCommand
+      ? `When ready (blockers cleared and ${checkSummary(check.def)} matches)`
+      : "When ready (hand off as soon as nothing is blocking)"
+    : "When ready";
+
+  function saveReady() {
+    // Edits the existing ready check's launcher, or creates a command-less one.
+    // Human-set, so the backend approves it as set and pins the project.
+    const base: CheckDef = check?.def ?? {
+      command: null,
+      working_dir: null,
+      schedule: { type: "interval", every_secs: 3600 },
+      conditions: [],
+      combinator: "all",
+      notify_mode: "on_match_handoff",
+      timeout_secs: 60,
+    };
+    void act(() =>
+      api.setCheck(task.id, "ready", { ...base, notify_mode: "on_match_handoff", handoff_launcher_id: Number(readyId) }),
+    );
+  }
+
+  /** Hand off now; a blocked task asks first, naming what it is still waiting on. */
+  const confirmable = (label: string, run: () => Promise<unknown>) =>
+    waiting.length > 0 ? (
+      <ConfirmButton
+        label={label}
+        question={`Blocked by ${blockedBy}. Hand off now anyway?`}
+        confirmLabel="Yes, hand off"
+        onConfirm={() => act(run)}
+      />
+    ) : (
+      <button onClick={() => void act(run)}>{label}</button>
+    );
 
   function saveAt() {
     const el = atRef.current;
@@ -103,17 +171,11 @@ export default function HandoffPanel({ task, check, launchers, projectId = null,
             launch agent
           </label>{" "}
           {willLaunch && picker("Launcher for agent-ok", flipId, setFlipLauncher)}{" "}
-          <button
-            onClick={() =>
-              void act(() =>
-                willLaunch
-                  ? api.handOffNow(task.id, Number(flipId))
-                  : api.updateTask(task.id, { agent_policy: "agent_ok" }),
-              )
-            }
-          >
-            Make agent-ok
-          </button>
+          {willLaunch
+            ? confirmable("Make agent-ok", () => api.handOffNow(task.id, Number(flipId)))
+            : <button onClick={() => void act(() => api.updateTask(task.id, { agent_policy: "agent_ok" }))}>
+                Make agent-ok
+              </button>}
         </div>
       )}
 
@@ -142,6 +204,27 @@ export default function HandoffPanel({ task, check, launchers, projectId = null,
         </div>
       )}
 
+      {live && (
+        <div className="handoff-row handoff-ready">
+          <span className="row-label">{readyLabel}</span>{" "}
+          <select aria-label="Launcher for when ready" value={readyId}
+            disabled={!hasLaunchers || nothingToWait} onChange={(e) => setReadyLauncher(e.target.value)}>
+            {enabled.map((l) => (
+              <option key={l.id} value={l.id}>{l.name}</option>
+            ))}
+          </select>{" "}
+          <button disabled={!hasLaunchers || nothingToWait || readyId === ""} onClick={saveReady}>
+            {armedCheckId !== null ? "Change launcher" : "Hand off when ready"}
+          </button>
+          {nothingToWait && <span className="muted"> {NOTHING_TO_WAIT_FOR}</span>}
+          {waiting.length > 0 && (
+            <p className="handoff-waiting">
+              Waiting on {waiting.map((b) => waitingOn(b, pr)).join(", ")}
+            </p>
+          )}
+        </div>
+      )}
+
       {live && armedCheckId !== null && (
         <p>
           {check?.approval === "pending"
@@ -162,11 +245,7 @@ export default function HandoffPanel({ task, check, launchers, projectId = null,
             {task.handoff.handed_off_at && ` · ${formatDateTime(task.handoff.handed_off_at)}`}
           </p>
           {live && (state === "failed" || state === "incomplete") && (
-            <button
-              onClick={() => void act(() => api.handOffNow(task.id, task.handoff.launcher_id))}
-            >
-              Launch again
-            </button>
+            confirmable("Launch again", () => api.handOffNow(task.id, task.handoff.launcher_id))
           )}
         </div>
       )}

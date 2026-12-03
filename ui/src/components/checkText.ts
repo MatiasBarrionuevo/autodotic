@@ -42,4 +42,6 @@ export const describeNotify = (m: CheckDef["notify_mode"]) =>
     ? "Notify on every run"
     : m === "on_match"
       ? "Notify when conditions match"
-      : "Notify when conditions match, then hand off to an agent";
+      : m === "on_match_complete"
+        ? "Notify when conditions match, then mark the task done"
+        : "Notify when conditions match, then hand off to an agent";

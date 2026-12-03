@@ -130,7 +130,8 @@ export interface CheckDto {
 }
 
 export type ProposalField =
-  | "title" | "notes" | "due_at" | "remind_at" | "project" | "tags" | "status";
+  | "title" | "notes" | "due_at" | "remind_at" | "project" | "tags" | "status"
+  | "blockers_removed" | "pr_url" | "review_required";
 
 export interface ProposalChange {
   base: unknown;

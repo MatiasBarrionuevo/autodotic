@@ -235,6 +235,26 @@ describe("TaskDetail", () => {
   });
 });
 
+describe("TaskDetail ready/done panels", () => {
+  it("shows blockers under Ready when and a done check under Done when", async () => {
+    const t = task({ id: 9, title: "x" });
+    const d = detail(t, mkCheck({ role: "done" }));
+    d.blockers = [{
+      blocker: { id: 1, task_id: 9, kind: "task", blocker_task_id: 30, pr_url: null, added_by: "human", added_at: iso(NOW) },
+      label: "#30", state: "in_progress", cleared: false,
+    }];
+    d.blocked = true;
+    mocked.getTask.mockResolvedValue(d);
+    render(<TaskDetail taskId={9} version={0} />);
+    const ready = await screen.findByRole("region", { name: "Ready when" });
+    expect(within(ready).getByText("#30")).toBeInTheDocument();
+    expect(within(ready).getByRole("button", { name: "Add ready check" })).toBeInTheDocument();
+    const done = screen.getByRole("region", { name: "Done when" });
+    expect(within(done).getByRole("button", { name: "Edit done check" })).toBeInTheDocument();
+    expect(within(done).queryByLabelText("Add blocker")).not.toBeInTheDocument();
+  });
+});
+
 describe("TaskDetail actions", () => {
   it("delete_button_confirms_deletes_and_clears_selection", async () => {
     const user = userEvent.setup();
@@ -312,7 +332,7 @@ describe("TaskDetail actions", () => {
     mocked.getTask.mockResolvedValue(detail(t, mkCheck({ id: 70, task_id: 5 })));
     mocked.deleteCheck.mockResolvedValue();
     render(<TaskDetail taskId={5} version={0} />);
-    await user.click(await screen.findByRole("button", { name: "Remove check" }));
+    await user.click(await screen.findByRole("button", { name: "Remove done check" }));
     await user.click(screen.getByRole("button", { name: "Yes, remove" }));
     await waitFor(() => expect(mocked.deleteCheck).toHaveBeenCalledWith(70));
   });
@@ -321,7 +341,7 @@ describe("TaskDetail actions", () => {
     const user = userEvent.setup();
     mocked.getTask.mockResolvedValue(detail(task({ id: 5, title: "x" }), mkCheck()));
     render(<TaskDetail taskId={5} version={0} />);
-    await user.click(await screen.findByRole("button", { name: "Remove check" }));
+    await user.click(await screen.findByRole("button", { name: "Remove done check" }));
     await user.click(screen.getByRole("button", { name: "Keep" }));
     expect(mocked.deleteCheck).not.toHaveBeenCalled();
   });
@@ -342,7 +362,7 @@ describe("TaskDetail actions", () => {
     const c1 = mkCheck({ task_id: 6, approval: "approved", current_hash: "h1" });
     mocked.getTask.mockResolvedValue(detail(t, c1));
     const { rerender } = render(<TaskDetail taskId={6} version={0} />);
-    await user.click(await screen.findByRole("button", { name: "Edit check" }));
+    await user.click(await screen.findByRole("button", { name: "Edit done check" }));
     const cmd = screen.getByLabelText("Command");
     await user.clear(cmd);
     await user.type(cmd, "my draft");
@@ -535,7 +555,7 @@ describe("TaskDetail check approval", () => {
       const { unmount } = render(<TaskDetail taskId={1} version={0} />);
       expect(await screen.findByText(label)).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Run now" })).not.toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Edit check" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Edit done check" })).toBeInTheDocument();
       unmount();
     }
   });

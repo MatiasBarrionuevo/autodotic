@@ -2,8 +2,8 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../api";
-import { mkCheck, mkLauncher, mkTask, NOW_ISO } from "../fixtures";
-import type { LaunchRun } from "../types";
+import { mkBlocker, mkCheck, mkLauncher, mkTask, NOW_ISO } from "../fixtures";
+import type { LaunchRun, PrInfo } from "../types";
 import HandoffPanel from "./HandoffPanel";
 
 vi.mock("../api", () => ({
@@ -12,6 +12,7 @@ vi.mock("../api", () => ({
   setHandoff: vi.fn(),
   cancelHandoff: vi.fn(),
   listLaunchRuns: vi.fn(),
+  setCheck: vi.fn(),
 }));
 const mocked = vi.mocked(api);
 
@@ -237,5 +238,82 @@ describe("HandoffPanel", () => {
       expect(screen.queryByRole("button", { name: "Cancel hand-off" })).not.toBeInTheDocument();
       unmount();
     }
+  });
+
+  describe("when ready", () => {
+    const prUrl = "https://github.com/o/r/pull/2173";
+    const blockers = [mkBlocker({ task: 30, state: "in_progress" }), mkBlocker({ pr: prUrl, state: "open" })];
+
+    it("when_ready_creates_ready_check", async () => {
+      mocked.setCheck.mockResolvedValue(mkCheck());
+      const onChanged = vi.fn();
+      render(<HandoffPanel task={humanTask} check={null} launchers={launchers} blockers={blockers} onChanged={onChanged} />);
+      expect(screen.getByLabelText("Launcher for when ready")).toHaveValue("2");
+      await userEvent.selectOptions(screen.getByLabelText("Launcher for when ready"), "1");
+      await userEvent.click(screen.getByRole("button", { name: "Hand off when ready" }));
+      await waitFor(() => expect(mocked.setCheck).toHaveBeenCalled());
+      const [id, role, def] = mocked.setCheck.mock.calls[0];
+      expect([id, role]).toEqual([5, "ready"]);
+      expect(def.command).toBeNull();
+      expect(def.notify_mode).toBe("on_match_handoff");
+      expect(def.handoff_launcher_id).toBe(1);
+      expect(onChanged).toHaveBeenCalled();
+    });
+
+    it("shows what it is waiting on, with when the PR was last checked", () => {
+      const checkedAt = new Date(Date.now() - 12 * 60_000).toISOString();
+      const pr: PrInfo = {
+        pr_url: prUrl, state: "open", is_draft: false, merged_at: null,
+        last_checked_at: checkedAt, last_error: null, error_notified: false,
+      };
+      render(<HandoffPanel task={humanTask} check={null} launchers={launchers} blockers={blockers} pr={pr} />);
+      expect(
+        screen.getByText("Waiting on #30 (in progress), PR o/r#2173 (open, checked 12 min ago)"),
+      ).toBeInTheDocument();
+    });
+
+    it("leaves cleared blockers out of the status line", () => {
+      render(<HandoffPanel task={humanTask} check={null} launchers={launchers}
+        blockers={[mkBlocker({ task: 31, state: "done", cleared: true }), mkBlocker({ task: 30 })]} />);
+      expect(screen.getByText("Waiting on #30 (in progress)")).toBeInTheDocument();
+    });
+
+    it("when_ready_disabled_without_blockers", () => {
+      render(<HandoffPanel task={humanTask} check={null} launchers={launchers} blockers={[]} />);
+      expect(screen.getByRole("button", { name: "Hand off when ready" })).toBeDisabled();
+      expect(screen.getByText("nothing to wait for, use Hand off now")).toBeInTheDocument();
+    });
+
+    it("with a ready command it needs no blockers, and edits the check's launcher", async () => {
+      const ready = mkCheck({
+        role: "ready", approval: "approved",
+        def: { ...mkCheck().def, notify_mode: "on_match_handoff", handoff_launcher_id: 1 },
+      });
+      mocked.setCheck.mockResolvedValue(ready);
+      render(<HandoffPanel task={humanTask} check={ready} launchers={launchers} blockers={[]} />);
+      expect(screen.getByText(/When ready \(blockers cleared and every 5 min, exit code = 0 matches\)/)).toBeInTheDocument();
+      expect(screen.getByLabelText("Launcher for when ready")).toHaveValue("1");
+      await userEvent.selectOptions(screen.getByLabelText("Launcher for when ready"), "2");
+      await userEvent.click(screen.getByRole("button", { name: "Change launcher" }));
+      await waitFor(() => expect(mocked.setCheck).toHaveBeenCalledWith(5, "ready", { ...ready.def, handoff_launcher_id: 2 }));
+    });
+
+    it("hand_off_now_blocked_confirms", async () => {
+      mocked.handOffNow.mockResolvedValue(humanTask);
+      render(<HandoffPanel task={humanTask} check={null} launchers={launchers} blockers={blockers} />);
+      await userEvent.click(screen.getByRole("button", { name: "Make agent-ok" }));
+      expect(mocked.handOffNow).not.toHaveBeenCalled();
+      expect(screen.getByText(/Blocked by #30, PR o\/r#2173/)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Yes, hand off" }));
+      await waitFor(() => expect(mocked.handOffNow).toHaveBeenCalledWith(5, 2));
+    });
+
+    it("hand off now on a task whose blockers all cleared does not confirm", async () => {
+      mocked.handOffNow.mockResolvedValue(humanTask);
+      render(<HandoffPanel task={humanTask} check={null} launchers={launchers}
+        blockers={[mkBlocker({ task: 31, state: "done", cleared: true })]} />);
+      await userEvent.click(screen.getByRole("button", { name: "Make agent-ok" }));
+      await waitFor(() => expect(mocked.handOffNow).toHaveBeenCalledWith(5, 2));
+    });
   });
 });

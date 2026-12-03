@@ -213,6 +213,7 @@ export default function App() {
                 key={selectedId}
                 taskId={selectedId}
                 version={version}
+                tasks={tasks}
                 onClose={() => setSelectedId(null)}
                 onChanged={() => void refresh()}
                 onOpenProjects={() => setView("projects")}
