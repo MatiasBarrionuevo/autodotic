@@ -1,5 +1,6 @@
 //! Launcher management and hand-off bookkeeping.
 
+use super::lifecycle::Hold;
 use super::proposals::close_open_proposals;
 use super::{is_blocked, json, load, log, project_for_task, Service};
 use crate::checks::{ApprovalState, Check, CheckDef, CheckRole, RunOutput, StopReason};
@@ -173,13 +174,14 @@ fn is_live(t: &Task) -> bool {
 /// failed: the trigger stays armed and fires once the task is back to Open
 /// or unblocked. The human's Hand off now is never held.
 fn held(tx: &Transaction, t: &Task) -> Result<Option<String>> {
-    if t.status == Status::AwaitingReview {
-        return Ok(Some(format!(
+    match super::lifecycle::hold(tx, t)? {
+        None => Ok(None),
+        Some(Hold::AwaitingReview) => Ok(Some(format!(
             "#{} is awaiting review; its hand-off waits",
             t.id
-        )));
+        ))),
+        Some(Hold::Blocked) => super::lifecycle::blocked_reason(tx, t.id),
     }
-    super::lifecycle::blocked_reason(tx, t.id)
 }
 
 /// The task's check if it is an armed check hand-off: the task is live and

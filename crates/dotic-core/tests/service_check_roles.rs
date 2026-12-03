@@ -345,7 +345,7 @@ fn blocked_task_ready_check_not_due() {
 }
 
 #[test]
-fn done_check_runs_while_blocked() {
+fn done_check_paused_while_blocked() {
     let env = setup();
     let id = task(&env);
     let b = task(&env);
@@ -360,8 +360,178 @@ fn done_check_runs_while_blocked() {
         )
         .unwrap();
     env.clock.advance(Duration::seconds(301));
+    assert!(!env.svc.due_checks().unwrap().contains(&c.id));
+    assert!(env.svc.begin_check_run(c.id).unwrap().is_none());
+    // Refusing the run doesn't claim it: it stays due for after the hold.
+    assert_eq!(checks(&env, id).done.unwrap().next_run_at, c.next_run_at);
+}
+
+fn set_status(env: &Env, id: i64, status: Status) {
+    env.svc
+        .update_task(
+            &Actor::Human,
+            id,
+            TaskPatch {
+                status: Some(status),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn done_check_not_due_while_blocked() {
+    let env = setup();
+    for mode in [
+        NotifyMode::Always,
+        NotifyMode::OnMatch,
+        NotifyMode::OnMatchComplete,
+    ] {
+        let id = task(&env);
+        let b = task(&env);
+        let c = env
+            .svc
+            .set_check(&Actor::Human, id, CheckRole::Done, def(Some("done?"), mode))
+            .unwrap();
+        // A plain reminder (no command) pauses too.
+        let r = task(&env);
+        let rc = env
+            .svc
+            .set_check(
+                &Actor::Human,
+                r,
+                CheckRole::Done,
+                def(None, NotifyMode::Always),
+            )
+            .unwrap();
+        block(&env, id, b);
+        block(&env, r, b);
+        env.clock.advance(Duration::seconds(301));
+        let due = env.svc.due_checks().unwrap();
+        assert!(!due.contains(&c.id), "{mode:?}");
+        assert!(!due.contains(&rc.id), "reminder");
+        env.svc.complete_task(&Actor::Human, b).unwrap();
+        let due = env.svc.due_checks().unwrap();
+        assert!(due.contains(&c.id), "{mode:?} due once unblocked");
+        assert!(due.contains(&rc.id), "reminder due once unblocked");
+        env.svc.delete_check(&Actor::Human, c.id).unwrap();
+        env.svc.delete_check(&Actor::Human, rc.id).unwrap();
+    }
+}
+
+#[test]
+fn done_check_not_due_while_awaiting_review() {
+    let env = setup();
+    let id = task(&env);
+    let c = env
+        .svc
+        .set_check(
+            &Actor::Human,
+            id,
+            CheckRole::Done,
+            def(Some("done?"), NotifyMode::OnMatchComplete),
+        )
+        .unwrap();
+    set_status(&env, id, Status::AwaitingReview);
+    env.clock.advance(Duration::seconds(301));
+    assert!(!env.svc.due_checks().unwrap().contains(&c.id));
+    assert!(env.svc.begin_check_run(c.id).unwrap().is_none());
+    // Pausing for review changes nothing about approval.
+    let held = checks(&env, id).done.unwrap();
+    assert!(held.is_runnable());
+    assert!(!held.paused);
+    set_status(&env, id, Status::Open);
     assert!(env.svc.due_checks().unwrap().contains(&c.id));
+}
+
+#[test]
+fn ready_check_not_due_while_awaiting_review() {
+    let env = setup();
+    let id = task(&env);
+    let c = env
+        .svc
+        .set_check(
+            &Actor::Human,
+            id,
+            CheckRole::Ready,
+            handoff(Some("ready?"), env.l),
+        )
+        .unwrap();
+    set_status(&env, id, Status::AwaitingReview);
+    env.clock.advance(Duration::seconds(301));
+    assert!(!env.svc.due_checks().unwrap().contains(&c.id));
+    assert!(env.svc.begin_check_run(c.id).unwrap().is_none());
+    set_status(&env, id, Status::Open);
+    assert!(env.svc.due_checks().unwrap().contains(&c.id));
+}
+
+#[test]
+fn run_now_refused_while_held() {
+    let env = setup();
+    let id = task(&env);
+    let b = task(&env);
+    let c = env
+        .svc
+        .set_check(
+            &Actor::Human,
+            id,
+            CheckRole::Done,
+            def(Some("done?"), NotifyMode::OnMatch),
+        )
+        .unwrap();
+    block(&env, id, b);
+    let e = env.svc.run_now(&Actor::Human, c.id).unwrap_err();
+    assert_eq!(
+        err_text(e),
+        format!("#{id} is blocked; its checks are paused")
+    );
+    env.svc.complete_task(&Actor::Human, b).unwrap();
+    set_status(&env, id, Status::AwaitingReview);
+    let e = env.svc.run_now(&Actor::Human, c.id).unwrap_err();
+    assert_eq!(
+        err_text(e),
+        format!("#{id} is awaiting review; its checks are paused")
+    );
+    // A run requested before the hold waits for it to lift.
+    set_status(&env, id, Status::Open);
+    env.svc.run_now(&Actor::Human, c.id).unwrap();
+    set_status(&env, id, Status::AwaitingReview);
+    assert!(!env.svc.due_checks().unwrap().contains(&c.id));
+    assert!(env.svc.begin_check_run(c.id).unwrap().is_none());
+    set_status(&env, id, Status::Open);
     assert!(env.svc.begin_check_run(c.id).unwrap().is_some());
+}
+
+#[test]
+fn held_check_runs_once_after_hold_lifts() {
+    let env = setup();
+    let id = task(&env);
+    let b = task(&env);
+    let c = env
+        .svc
+        .set_check(
+            &Actor::Human,
+            id,
+            CheckRole::Done,
+            def(Some("done?"), NotifyMode::OnMatch),
+        )
+        .unwrap();
+    block(&env, id, b);
+    // Held across several intervals: next_run_at doesn't move.
+    env.clock.advance(Duration::seconds(1000));
+    assert!(env.svc.due_checks().unwrap().is_empty());
+    assert_eq!(checks(&env, id).done.unwrap().next_run_at, c.next_run_at);
+    env.svc.complete_task(&Actor::Human, b).unwrap();
+    // One catch-up run, then back on schedule.
+    assert_eq!(env.svc.due_checks().unwrap(), vec![c.id]);
+    assert!(env.svc.begin_check_run(c.id).unwrap().is_some());
+    assert!(env.svc.due_checks().unwrap().is_empty());
+    assert_eq!(
+        checks(&env, id).done.unwrap().next_run_at,
+        Some(env.clock.now() + Duration::seconds(300))
+    );
+    env.clock.advance(Duration::seconds(300));
+    assert_eq!(env.svc.due_checks().unwrap(), vec![c.id]);
 }
 
 #[tokio::test]

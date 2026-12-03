@@ -156,9 +156,18 @@ Anything else is rejected with a clear message. They are stored in canonical URL
 **What being blocked stops:**
 
 - `claim_task` is refused ("blocked by #30, PR o/r#2173").
-- The ready check doesn't run (§8.2).
+- Both checks pause, the ready check and the done check (see "Checks pause while the task is held" below).
 - A time hand-off that comes due while the task is blocked waits until it unblocks, then fires on the next tick.
 - Matias's manual **Hand off now** still works. It sits behind a ConfirmButton that names the blockers. A human override is allowed.
+
+**Checks pause while the task is held.** A task is *held* while it has at least one uncleared blocker or its status is `awaiting_review`. While it is held, both of its checks pause, whatever their notify mode (the ready check, and the done check including `on_match_complete` and plain reminders):
+
+- The check is not due, and it doesn't run. **Run now** is refused: "#31 is blocked; its checks are paused" (or "is awaiting review").
+- Its `next_run_at` isn't advanced. On the first tick after the hold lifts, it runs once to catch up, then follows its schedule.
+- If the hold starts while a check's command is running, the run is stored in history, but `last_match` isn't updated, no notification is sent, and nothing hands off or completes. The next run after the hold lifts decides from the previous `last_match`, so a match then hands off or completes.
+- A paused check is still approved. Pausing changes nothing about approval.
+- Not affected: `remind_at` reminders, due-date notifications, and stop-at-due (it still applies as today). Command-less "When ready" checks and time hand-offs already wait while held.
+- The check panels show "Paused while the task is blocked" (or "awaiting review") under each check, and Run now is disabled.
 
 **Unblocked notification.** When the last blocker clears on a task that isn't terminal and has **no** armed hand-off, Matias gets one notification ("#31 is unblocked"). If a hand-off is armed, the hand-off notification covers it.
 
@@ -173,7 +182,7 @@ Anything else is rejected with a clear message. They are stored in canonical URL
 
 **A ready check** (role `ready`) is today's check with the same notify modes (`always`, `on_match`, `on_match_handoff`) and the same approval, hash and stop-at-due rules. There are two differences:
 
-1. **It doesn't run while the task is blocked.** Its `next_run_at` is held, and it runs on the first tick after unblocking.
+1. **It doesn't run while the task is held** (blocked or awaiting review; §8.1 "Checks pause while the task is held"). Its `next_run_at` isn't advanced, and it runs on the first tick after the hold lifts. A command-less ready check likewise waits while the task is in review.
 2. **It may have no command** when `notify_mode = on_match_handoff`. That means "hand off as soon as the task is unblocked".
    - `schedule` is ignored for such a check. The builder may make `schedule` optional in `CheckDef` **as long as existing definitions hash identically**: serde serialises `Some(x)` the same as `x`, so `skip_serializing_if = "Option::is_none"` keeps old hashes.
    - Validation: a command-less `on_match_handoff` check is only valid with role `ready`, and only on a task that has at least one blocker when it's created or approved. Otherwise it's refused: "nothing to wait for, use Hand off now".
@@ -195,7 +204,7 @@ A done check (role `done`) has notify modes `always`, `on_match` and a new **`on
 - `on_match_complete`: on the first match, the task becomes `done` (actor `system`, activity action `check_completed`, naming the check). Matias gets a notification.
   - This applies whatever the task's policy or review toggle. A human approved that exact definition, so it *is* the verification.
   - It requires a command.
-- **When it runs:** on its schedule whenever the task is non-terminal, whether or not the task is blocked. It still stops at the due time, as today.
+- **When it runs:** on its schedule whenever the task is non-terminal and not held. While the task is blocked or awaiting review it pauses like the ready check (§8.1 "Checks pause while the task is held") and catches up on the first tick after. It still stops at the due time, as today.
 - **Hand-off has no effect on it.** It keeps running after a hand-off.
 - Existing non-hand-off checks become done checks with their current mode, so nothing changes for them.
 

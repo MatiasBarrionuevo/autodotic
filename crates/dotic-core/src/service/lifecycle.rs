@@ -123,6 +123,23 @@ pub(crate) fn is_blocked(tx: &Transaction, task_id: i64) -> Result<bool> {
     Ok(views(tx, task_id)?.iter().any(|v| !v.cleared))
 }
 
+/// Why a task is held. While held, automatic triggers (time, check match,
+/// when-ready) wait instead of firing, and both of its checks pause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Hold {
+    AwaitingReview,
+    Blocked,
+}
+
+/// The task's hold, `None` when it isn't held: it is awaiting review, or it
+/// has an uncleared blocker.
+pub(super) fn hold(tx: &Transaction, t: &Task) -> Result<Option<Hold>> {
+    if t.status == Status::AwaitingReview {
+        return Ok(Some(Hold::AwaitingReview));
+    }
+    Ok(is_blocked(tx, t.id)?.then_some(Hold::Blocked))
+}
+
 /// The claim refusal for a blocked task, `None` when it isn't blocked.
 pub(super) fn blocked_reason(tx: &Transaction, task_id: i64) -> Result<Option<String>> {
     let open: Vec<String> = views(tx, task_id)?

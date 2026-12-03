@@ -576,6 +576,9 @@ impl Service {
                         .into(),
                 ));
             }
+            if let Some(why) = checks_held(tx, &task)? {
+                return Err(Error::Invalid(why));
+            }
             let mut c = before.clone();
             c.next_run_at = Some(now);
             c.run_requested = true;
@@ -647,10 +650,10 @@ impl Service {
         self.clock.now()
     }
 
-    /// Ids of runnable checks whose `next_run_at` has passed. A ready check
-    /// is held while its task is blocked (it runs on the first tick after);
-    /// a done check runs either way. This is only a selection: callers must
-    /// go through `begin_check_run` before executing.
+    /// Ids of runnable checks whose `next_run_at` has passed. Both checks of
+    /// a held task (blocked or awaiting review) are skipped; they run on the
+    /// first tick after the hold lifts. This is only a selection: callers
+    /// must go through `begin_check_run` before executing.
     pub fn due_checks(&self) -> Result<Vec<i64>> {
         let now = self.clock.now();
         self.store.tx(|tx| {
@@ -660,7 +663,7 @@ impl Service {
                     continue;
                 }
                 let task = load(tx, c.task_id)?;
-                if c.is_runnable_at(&task, now) && !held_by_blockers(tx, &c)? {
+                if c.is_runnable_at(&task, now) && checks_held(tx, &task)?.is_none() {
                     ids.push(c.id);
                 }
             }
@@ -671,7 +674,9 @@ impl Service {
     /// Re-reads the check in a fresh transaction, advances its `next_run_at`
     /// from now (claiming the run), and returns the check as read with its task
     /// only if it is still due and runnable (approved, hash matches, not
-    /// paused). A definition edited after selection therefore never runs.
+    /// paused, its task not held). A definition edited after selection
+    /// therefore never runs. A held task's check isn't claimed, so its
+    /// `next_run_at` stays put.
     pub fn begin_check_run(&self, check_id: i64) -> Result<Option<(Check, Task)>> {
         let now = self.clock.now();
         self.store.tx(|tx| {
@@ -681,7 +686,7 @@ impl Service {
             let task = load(tx, c.task_id)?;
             if !c.is_runnable_at(&task, now)
                 || !c.next_run_at.is_some_and(|t| t <= now)
-                || held_by_blockers(tx, &c)?
+                || checks_held(tx, &task)?.is_some()
             {
                 return Ok(None);
             }
@@ -700,6 +705,11 @@ impl Service {
     /// given, but only if the check still has the definition that ran
     /// (`ran_hash`): a result of a replaced definition must not seed the new
     /// one's alert edge. Rescheduling already happened in `begin_check_run`.
+    ///
+    /// Returns false when the task became held (blocked or awaiting review)
+    /// while the command ran: the run is stored, not notified, `last_match`
+    /// is left alone, and the caller must not notify, hand off or complete.
+    /// The next run after the hold lifts decides from the old `last_match`.
     #[allow(clippy::too_many_arguments)]
     pub fn record_run(
         &self,
@@ -710,10 +720,11 @@ impl Service {
         matched: bool,
         notified: bool,
         last_match: Option<bool>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let now = self.clock.now();
         self.store.tx(|tx| {
             let mut c = load_check(tx, check_id)?;
+            let counts = checks_held(tx, &load(tx, c.task_id)?)?.is_none();
             cdb::insert_run(
                 tx,
                 &CheckRun {
@@ -723,14 +734,14 @@ impl Service {
                     ended_at: now,
                     output,
                     matched,
-                    notified,
+                    notified: notified && counts,
                 },
             )?;
-            if last_match.is_some() && c.current_hash() == ran_hash {
+            if counts && last_match.is_some() && c.current_hash() == ran_hash {
                 c.last_match = last_match;
                 cdb::update_check(tx, &c)?;
             }
-            Ok(())
+            Ok(counts)
         })
     }
 
@@ -738,8 +749,8 @@ impl Service {
     /// definition `ran_hash` and matched: the task becomes done (by the app,
     /// logged as `check_completed` naming the check), its blockers are
     /// re-evaluated and a notice is queued. `None` when the check was edited
-    /// or replaced since it ran, isn't a runnable completing done check, or
-    /// the task is already finished.
+    /// or replaced since it ran, isn't a runnable completing done check, the
+    /// task is already finished, or it is held (blocked or awaiting review).
     pub fn complete_on_match(&self, check_id: i64, ran_hash: &str) -> Result<Option<Task>> {
         let now = self.clock.now();
         self.store.tx(|tx| {
@@ -755,7 +766,9 @@ impl Service {
                 return Ok(None);
             }
             let before = load(tx, c.task_id)?;
-            if matches!(before.status, Status::Done | Status::Cancelled) {
+            if matches!(before.status, Status::Done | Status::Cancelled)
+                || checks_held(tx, &before)?.is_some()
+            {
                 return Ok(None);
             }
             let mut t = before.clone();
@@ -1143,9 +1156,19 @@ fn insert_new_task(
     Ok(t)
 }
 
-/// A ready check is held while its task is blocked.
-fn held_by_blockers(tx: &Transaction, c: &Check) -> Result<bool> {
-    Ok(c.role == CheckRole::Ready && lifecycle::is_blocked(tx, c.task_id)?)
+/// Why the task's checks are paused, `None` when they aren't: while the
+/// task is held (blocked or awaiting review) both its ready and done checks
+/// are not due and don't run, and `next_run_at` stays put, so the first
+/// tick after the hold lifts runs them once to catch up. A paused check is
+/// still approved: this changes nothing about approval.
+fn checks_held(tx: &Transaction, t: &Task) -> Result<Option<String>> {
+    Ok(lifecycle::hold(tx, t)?.map(|h| {
+        let why = match h {
+            lifecycle::Hold::Blocked => "blocked",
+            lifecycle::Hold::AwaitingReview => "awaiting review",
+        };
+        format!("#{} is {why}; its checks are paused", t.id)
+    }))
 }
 
 /// A command-less hand-off waits for blockers, so the task must have one

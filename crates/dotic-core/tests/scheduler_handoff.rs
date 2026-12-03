@@ -1005,3 +1005,110 @@ async fn migrated_ready_check_still_hands_off() {
         Some(StopReason::HandedOff)
     );
 }
+
+fn set_status(env: &Env, id: i64, status: Status) {
+    env.svc
+        .update_task(
+            &Actor::Human,
+            id,
+            TaskPatch {
+                status: Some(status),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+}
+
+fn check_runs(env: &Env, cid: i64) -> Vec<CheckRun> {
+    env.store.tx(|tx| cdb::list_runs(tx, cid, 100)).unwrap()
+}
+
+#[tokio::test]
+async fn ready_check_hands_off_after_review_returns_to_open() {
+    let env = setup_with(FakeRunner::with_exit_codes(&[0, 0]));
+    let (id, cid) = mk_check(&env, None);
+    set_status(&env, id, Status::AwaitingReview);
+    step(&env).await;
+    step(&env).await;
+    assert!(env.runner.commands().is_empty(), "paused while in review");
+    assert!(check_runs(&env, cid).is_empty());
+    assert_eq!(get_check(&env, cid).last_match, None);
+    set_status(&env, id, Status::Open);
+    // The next tick catches up, matches, and hands off.
+    tick(&env).await;
+    assert_eq!(
+        env.runner.commands(),
+        vec!["echo hi".to_string(), format!("run {id}")]
+    );
+    assert_eq!(
+        get_check(&env, cid).stopped_reason,
+        Some(StopReason::HandedOff)
+    );
+    assert_eq!(runs(&env, id)[0].trigger, LaunchTrigger::CheckMatch);
+}
+
+#[tokio::test(start_paused = true)]
+async fn blocker_added_mid_run_discards_match() {
+    let env =
+        setup_with(FakeRunner::with_exit_codes(&[0]).delayed(std::time::Duration::from_secs(10)));
+    let (id, cid) = mk_check(&env, None);
+    let b = task(&env, None);
+    env.clock.advance(Duration::seconds(300));
+    let t = env.sched.tick().unwrap();
+    while env.runner.calls() == 0 {
+        tokio::task::yield_now().await;
+    }
+    block(&env, id, b);
+    t.finish().await;
+    assert_eq!(env.runner.commands(), vec!["echo hi".to_string()]);
+    let stored = check_runs(&env, cid);
+    assert_eq!(stored.len(), 1, "the run is in history");
+    assert!(stored[0].matched);
+    assert!(!stored[0].notified);
+    let c = get_check(&env, cid);
+    assert_eq!(c.last_match, None, "the held match isn't kept");
+    assert_eq!(c.stopped_reason, None);
+    assert!(runs(&env, id).is_empty());
+    assert_eq!(get_task(&env, id).handoff.state, HandoffState::None);
+    assert!(bodies(&env).is_empty(), "{:?}", bodies(&env));
+    // Unblocked: the next run decides from the old last_match and hands off.
+    env.svc.complete_task(&Actor::Human, b).unwrap();
+    step(&env).await;
+    assert_eq!(
+        env.runner.commands(),
+        vec![
+            "echo hi".to_string(),
+            "echo hi".to_string(),
+            format!("run {id}")
+        ]
+    );
+    assert_eq!(
+        get_check(&env, cid).stopped_reason,
+        Some(StopReason::HandedOff)
+    );
+}
+
+#[tokio::test]
+async fn done_check_completes_after_unblock() {
+    let env = setup_with(FakeRunner::with_exit_codes(&[0]));
+    let id = task(&env, None);
+    let b = task(&env, None);
+    block(&env, id, b);
+    let d = CheckDef {
+        command: Some("done?".into()),
+        notify_mode: NotifyMode::OnMatchComplete,
+        handoff_launcher_id: None,
+        ..handoff_def(env.l)
+    };
+    env.svc
+        .set_check(&Actor::Human, id, CheckRole::Done, d)
+        .unwrap();
+    step(&env).await;
+    step(&env).await;
+    assert!(env.runner.commands().is_empty(), "paused while blocked");
+    assert_eq!(get_task(&env, id).status, Status::Open);
+    env.svc.complete_task(&Actor::Human, b).unwrap();
+    tick(&env).await;
+    assert_eq!(env.runner.commands(), vec!["done?".to_string()]);
+    assert_eq!(get_task(&env, id).status, Status::Done);
+}

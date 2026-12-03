@@ -1083,7 +1083,7 @@ impl Scheduler {
         };
         let notify = decision != AlertDecision::Silent;
         // Recorded first, so the match is persisted whatever the hand-off does.
-        self.service.record_run(
+        let counts = self.service.record_run(
             check_id,
             &check.current_hash(),
             started,
@@ -1092,6 +1092,11 @@ impl Scheduler {
             notify,
             last_match,
         )?;
+        // The task became held (blocked or in review) while the command ran:
+        // the run is in history, but it decides nothing.
+        if !counts {
+            return Ok(Some(RunOutcome { notified: false }));
+        }
         // The first match before the due time is what hands off or completes.
         let first_match =
             decision == AlertDecision::Notify && matched && task.due_at.is_none_or(|d| started < d);
