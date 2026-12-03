@@ -5,8 +5,8 @@ use super::{lifecycle, load, update_in_tx, Service, TaskPatch};
 use crate::error::error_text;
 use crate::perms::{authorize, Action};
 use crate::proposals::{
-    blockers_removed, merge, requested_changes, same_values, stale_fields, to_patch, ProposableFields, Proposal,
-    ProposalField, ProposalState,
+    blockers_removed, merge, requested_changes, same_values, stale_fields, to_patch,
+    ProposableFields, Proposal, ProposalField, ProposalState,
 };
 use crate::store::checks as cdb;
 use crate::store::proposals as pdb;
@@ -235,7 +235,10 @@ impl Service {
     /// `update_task` for every caller, except that an agent's edits to a
     /// human-only task become (or merge into) its proposal. `source` and
     /// `agent_policy: HumanOnly` in the same patch still apply directly.
+    /// Turning review on applies directly too; turning it off, and any
+    /// `pr_url` change, is proposed.
     pub fn edit_task(&self, actor: &Actor, id: i64, patch: TaskPatch) -> Result<EditOutcome> {
+        let patch = self.canonical_patch(id, patch)?;
         let now = self.clock.now();
         self.store.tx(|tx| {
             let task = load(tx, id)?;
@@ -250,9 +253,12 @@ impl Service {
             };
             authorize(actor, Some(&task), &Action::ProposeEdit, now)?;
             if let Some(s) = patch.status {
-                if s != Status::Open || task.status != Status::Done {
+                let reopen = s == Status::Open && task.status == Status::Done;
+                let review = s == Status::AwaitingReview
+                    && matches!(task.status, Status::Open | Status::InProgress);
+                if !reopen && !review {
                     return Err(Error::Invalid(
-                        "status can only be proposed as open on a done task".into(),
+                        "status can only be proposed as open on a done task, or awaiting_review on an open one".into(),
                     ));
                 }
             }
@@ -263,17 +269,30 @@ impl Service {
                 Some(t) => Some(t.trim().to_string()),
                 None => None,
             };
-            let task = if patch.source.is_some() || patch.agent_policy.is_some() {
+            let review_on = patch.review_required.filter(|on| *on);
+            let task = if patch.source.is_some()
+                || patch.agent_policy.is_some()
+                || review_on.is_some()
+            {
                 let direct = TaskPatch {
                     source: patch.source.clone(),
                     agent_policy: patch.agent_policy,
+                    review_required: review_on,
                     ..Default::default()
                 };
                 update_in_tx(tx, actor, id, direct, now)?
             } else {
                 task
             };
-            let req = requested_changes(&TaskPatch { title, ..patch });
+            let review_required = patch.review_required.filter(|on| !*on);
+            let req = requested_changes(&TaskPatch {
+                title,
+                review_required,
+                ..patch
+            });
+            if req.is_empty() {
+                return Ok(EditOutcome::Applied(task));
+            }
             propose(tx, name, &task, req, now)
         })
     }
@@ -281,9 +300,18 @@ impl Service {
     /// `complete_task`, except that an agent completing a human-only task
     /// proposes `status: done` instead.
     pub fn complete_or_propose(&self, actor: &Actor, id: i64) -> Result<EditOutcome> {
+        if let Some(outcome) = self.propose_completion(actor, id)? {
+            return Ok(outcome);
+        }
+        self.complete_task(actor, id).map(EditOutcome::Applied)
+    }
+
+    /// An agent completing a human-only task proposes `status: done`;
+    /// `None` for everyone else.
+    pub(super) fn propose_completion(&self, actor: &Actor, id: i64) -> Result<Option<EditOutcome>> {
         if let Actor::Agent(name) = actor {
             let now = self.clock.now();
-            let proposed = self.store.tx(|tx| {
+            return self.store.tx(|tx| {
                 let task = load(tx, id)?;
                 if task.agent_policy != AgentPolicy::HumanOnly {
                     return Ok(None);
@@ -297,12 +325,9 @@ impl Service {
                     ..Default::default()
                 });
                 propose(tx, name, &task, req, now).map(Some)
-            })?;
-            if let Some(outcome) = proposed {
-                return Ok(outcome);
-            }
+            });
         }
-        self.complete_task(actor, id).map(EditOutcome::Applied)
+        Ok(None)
     }
 
     /// Human only: applies the proposal the human reviewed (at `version`) as
@@ -356,7 +381,11 @@ impl Service {
                 lifecycle::remove_in_tx(tx, &Actor::Human, task.id, &refs, now)?;
             }
             let patch = to_patch(&p)?;
-            let t = if p.changes.keys().all(|f| *f == ProposalField::BlockersRemoved) {
+            let t = if p
+                .changes
+                .keys()
+                .all(|f| *f == ProposalField::BlockersRemoved)
+            {
                 load(tx, task.id)?
             } else {
                 update_in_tx(tx, &Actor::Human, task.id, patch, now)?

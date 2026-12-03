@@ -49,6 +49,7 @@ fn input(name: &str, repo: Option<&PathBuf>) -> ProjectInput {
         setup_command: None,
         setup_timeout_secs: None,
         default_launcher_id: None,
+        review_agent_work: None,
     }
 }
 
@@ -62,6 +63,7 @@ fn new_task(project: Option<&str>, source: Option<SourceContext>) -> NewTask {
         tags: vec![],
         source,
         agent_policy: None,
+        review_required: None,
     }
 }
 

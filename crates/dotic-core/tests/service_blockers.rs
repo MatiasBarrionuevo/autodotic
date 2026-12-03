@@ -39,6 +39,7 @@ fn task(env: &Env, policy: AgentPolicy) -> i64 {
                 tags: vec![],
                 source: None,
                 agent_policy: Some(policy),
+                review_required: None,
             },
         )
         .unwrap()

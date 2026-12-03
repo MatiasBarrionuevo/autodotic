@@ -378,7 +378,7 @@ fn new_session_id() -> String {
 /// How a launch ended, as recorded by [`Service::finish_launch`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchOutcome {
-    /// Exited 0 with the task done.
+    /// The task was done or awaiting review when the run ended.
     Completed,
     /// Exited 0 but the task isn't done.
     Incomplete,
@@ -1126,8 +1126,8 @@ impl Service {
         self.store.tx(|tx| ldb::clear_run_session(tx, run_id))
     }
 
-    /// Records how a launch ended. A task that is done by then is
-    /// `Completed` whatever the exit (the agent finished the work, then
+    /// Records how a launch ended. A task that is done (or awaiting review)
+    /// by then is `Completed` whatever the exit (the agent finished the work, then
     /// exited non-zero, timed out or was killed); the run keeps its exit code.
     /// Otherwise a failure (timed out or a non-zero exit) sets the hand-off
     /// `Failed`; exit 0 on a task that isn't done sets it `Incomplete`. The
@@ -1151,7 +1151,7 @@ impl Service {
                 return Ok(LaunchOutcome::Gone);
             };
             let fired = before.handoff.state == HandoffState::Fired;
-            if before.status == Status::Done {
+            if matches!(before.status, Status::Done | Status::AwaitingReview) {
                 return Ok(LaunchOutcome::Completed);
             }
             if interrupted || output.timed_out || output.exit_code != Some(0) {

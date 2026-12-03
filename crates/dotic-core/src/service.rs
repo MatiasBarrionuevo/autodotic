@@ -5,7 +5,7 @@ use crate::checks::{
     def_hash, next_run, validate, ApprovalState, Check, CheckDef, CheckRole, CheckRun, NotifyMode,
     RunOutput,
 };
-use crate::perms::{authorize, authorize_due_change, Action, EditField};
+use crate::perms::{authorize, authorize_due_change, authorize_status, Action, EditField};
 use crate::proposals::Proposal;
 use crate::store::checks as cdb;
 use crate::store::launchers as ldb;
@@ -41,9 +41,9 @@ pub use projects::ProjectInput;
 #[allow(unused_imports)]
 pub(crate) use projects::{canonical, project_for_task};
 mod lifecycle;
-pub use lifecycle::BlockerView;
 #[allow(unused_imports)]
-pub(crate) use lifecycle::{is_blocked, on_status_change};
+pub(crate) use lifecycle::{is_blocked, on_status_change, settle_review};
+pub use lifecycle::{BlockerView, CompleteOutcome, OriginResolver};
 mod proposals;
 pub use proposals::{ApproveAllResult, EditOutcome, ProposalView};
 mod workspaces;
@@ -58,6 +58,9 @@ pub struct NewTask {
     pub tags: Vec<String>,
     pub source: Option<SourceContext>,
     pub agent_policy: Option<AgentPolicy>,
+    /// `None` means the project's `review_agent_work` (off with no project).
+    /// Agents can only turn it on.
+    pub review_required: Option<bool>,
 }
 
 /// `Some` means "change this field"; the nested `Option` clears it with `Some(None)`.
@@ -72,6 +75,9 @@ pub struct TaskPatch {
     pub agent_policy: Option<AgentPolicy>,
     pub source: Option<SourceContext>,
     pub status: Option<Status>,
+    /// Any PR reference form; stored canonical. `Some(None)` unlinks it.
+    pub pr_url: Option<Option<String>>,
+    pub review_required: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -104,6 +110,8 @@ pub struct Service {
     clock: Arc<dyn Clock>,
     /// Folder for per-run MCP config files; `None` until configured.
     launch_mcp_dir: Option<std::path::PathBuf>,
+    /// Reads a repo's `origin` URL, for bare `#n` PR references.
+    origin_resolver: Option<OriginResolver>,
 }
 
 fn json(t: &Task) -> Result<serde_json::Value> {
@@ -214,7 +222,14 @@ impl Service {
             store,
             clock,
             launch_mcp_dir: None,
+            origin_resolver: None,
         }
+    }
+
+    /// How to read a project repo's `origin` URL (for bare `#n` PRs).
+    pub fn with_origin_resolver(mut self, resolver: OriginResolver) -> Service {
+        self.origin_resolver = Some(resolver);
+        self
     }
 
     /// Where launches write their per-run MCP config (`run-<id>.json`).
@@ -251,6 +266,7 @@ impl Service {
     }
 
     pub fn update_task(&self, actor: &Actor, id: i64, patch: TaskPatch) -> Result<Task> {
+        let patch = self.canonical_patch(id, patch)?;
         let now = self.clock.now();
         self.store.tx(|tx| update_in_tx(tx, actor, id, patch, now))
     }
@@ -312,13 +328,23 @@ impl Service {
     }
 
     pub fn release_task(&self, actor: &Actor, id: i64) -> Result<Task> {
-        self.finish(actor, id, Action::Release, Status::Open, "released")
+        self.finish(actor, id, Action::Release, Status::Open, "released", false)
     }
 
+    /// Marks the task done, whoever asks (no review step).
     pub fn complete_task(&self, actor: &Actor, id: i64) -> Result<Task> {
-        self.finish(actor, id, Action::Complete, Status::Done, "completed")
+        self.finish(
+            actor,
+            id,
+            Action::Complete,
+            Status::Done,
+            "completed",
+            false,
+        )
     }
 
+    /// With `review`, an agent's completion of a task that wants review (the
+    /// toggle is on or a PR is linked) moves it to `AwaitingReview` instead.
     fn finish(
         &self,
         actor: &Actor,
@@ -326,18 +352,30 @@ impl Service {
         action: Action,
         status: Status,
         label: &str,
+        review: bool,
     ) -> Result<Task> {
         let now = self.clock.now();
         self.store.tx(|tx| {
             let before = load(tx, id)?;
             authorize(actor, Some(&before), &action, now)?;
+            let to_review = review
+                && matches!(actor, Actor::Agent(_))
+                && (before.review_required || before.pr_url.is_some());
             let mut t = before.clone();
-            t.status = status;
+            t.status = if to_review {
+                Status::AwaitingReview
+            } else {
+                status
+            };
             t.claim = None;
             t.updated_at = now;
             db::update_task(tx, &t)?;
-            log(tx, actor, id, label, Some(&before), Some(&t), now)?;
-            lifecycle::on_status_change(tx, &before, &t, now)?;
+            if to_review {
+                lifecycle::enter_review(tx, actor, &before, &mut t, now)?;
+            } else {
+                log(tx, actor, id, label, Some(&before), Some(&t), now)?;
+                lifecycle::on_status_change(tx, &before, &t, now)?;
+            }
             sync_check_pause(tx, actor, &t, now)?;
             handoff::disarm_time_on_finish(tx, actor, t, now)
         })
@@ -916,6 +954,8 @@ fn update_in_tx(
         agent_policy,
         source,
         status,
+        pr_url,
+        review_required,
     } = &patch;
     if title.is_none()
         && notes.is_none()
@@ -926,10 +966,15 @@ fn update_in_tx(
         && agent_policy.is_none()
         && source.is_none()
         && status.is_none()
+        && pr_url.is_none()
+        && review_required.is_none()
     {
         return Err(Error::Invalid("empty patch".into()));
     }
     let before = load(tx, id)?;
+    if matches!(actor, Actor::Agent(_)) && lifecycle::loosens(&before, &patch) {
+        return Err(Error::Forbidden("ask the human in a comment".into()));
+    }
     let mut actions = Vec::new();
     if patch.title.is_some() {
         actions.push(Action::Edit(EditField::Title));
@@ -955,14 +1000,18 @@ fn update_in_tx(
     if patch.source.is_some() {
         actions.push(Action::AddSource);
     }
-    match patch.status {
-        Some(Status::Cancelled) => actions.push(Action::Cancel),
-        Some(_) => actions.push(Action::Edit(EditField::Status)),
-        None => {}
+    if patch.pr_url.is_some() {
+        actions.push(Action::Edit(EditField::PrUrl));
+    }
+    if patch.review_required.is_some() {
+        actions.push(Action::Edit(EditField::ReviewRequired));
     }
     // Authorize everything before writing anything.
     for a in &actions {
         authorize(actor, Some(&before), a, now)?;
+    }
+    if let Some(to) = patch.status {
+        authorize_status(actor, &before, to, now)?;
     }
     if let Some(after) = patch.due_at {
         let has_check = !cdb::get_checks_for_task(tx, id)?.is_empty();
@@ -996,9 +1045,21 @@ fn update_in_tx(
         t.source = Some(v);
         projects::autofill_project(tx, &mut t)?;
     }
+    if let Some(v) = patch.pr_url {
+        if let Some(url) = &v {
+            crate::store::lifecycle::ensure_pr(tx, url)?;
+        }
+        t.pr_url = v;
+    }
+    if let Some(v) = patch.review_required {
+        t.review_required = v;
+    }
     if let Some(v) = patch.status {
         t.status = v;
-        if matches!(v, Status::Open | Status::Done | Status::Cancelled) {
+        if matches!(
+            v,
+            Status::Open | Status::Done | Status::Cancelled | Status::AwaitingReview
+        ) {
             t.claim = None;
         }
     }
@@ -1016,6 +1077,9 @@ fn update_in_tx(
     db::update_task(tx, &t)?;
     log(tx, actor, id, "updated", Some(&before), Some(&t), now)?;
     lifecycle::on_status_change(tx, &before, &t, now)?;
+    if t.status == Status::AwaitingReview && before.status != Status::AwaitingReview {
+        lifecycle::enter_review(tx, actor, &before, &mut t, now)?;
+    }
     // Proposals only live on human-only tasks that aren't cancelled.
     if t.status == Status::Cancelled && before.status != Status::Cancelled {
         proposals::close_open_proposals(tx, id, "task_cancelled", actor, now)?;
@@ -1066,6 +1130,13 @@ fn insert_new_task(
         updated_at: now,
     };
     projects::autofill_project(tx, &mut t)?;
+    let project_default = projects::project_for_task(tx, &t)?.is_some_and(|p| p.review_agent_work);
+    t.review_required = match (actor, input.review_required) {
+        (Actor::Human, Some(v)) => v,
+        // Agents can only turn review on.
+        (_, Some(v)) => v || project_default,
+        (_, None) => project_default,
+    };
     t.id = db::insert_task(tx, &t)?;
     log(tx, actor, t.id, "created", None, Some(&t), now)?;
     Ok(t)

@@ -70,6 +70,7 @@ fn task(env: &Env, policy: AgentPolicy) -> i64 {
                 tags: vec![],
                 source: None,
                 agent_policy: Some(policy),
+                review_required: None,
             },
         )
         .unwrap()
@@ -277,6 +278,7 @@ fn set_handoff_without_default_is_invalid() {
                 tags: vec![],
                 source: None,
                 agent_policy: None,
+                review_required: None,
             },
         )
         .unwrap()
@@ -634,6 +636,7 @@ fn human_create_with_inline_check_on_disabled_launcher_creates_nothing() {
             tags: vec![],
             source: None,
             agent_policy: Some(AgentPolicy::AgentOk),
+            review_required: None,
         },
         Some((CheckRole::Ready, handoff_def(disabled.id))),
     );
@@ -657,6 +660,7 @@ fn inline_handoff_check_follows_set_check_approval_rules() {
         tags: vec![],
         source: None,
         agent_policy: Some(AgentPolicy::AgentOk),
+        review_required: None,
     };
     let (_, c) = env
         .svc
@@ -1164,6 +1168,7 @@ fn project_default_preferred_for_manual_handoff() {
                 setup_command: None,
                 setup_timeout_secs: None,
                 default_launcher_id: None,
+                review_agent_work: None,
             },
         )
         .unwrap();
@@ -1189,6 +1194,7 @@ fn project_default_preferred_for_manual_handoff() {
                 setup_command: None,
                 setup_timeout_secs: None,
                 default_launcher_id: Some(pl.id),
+                review_agent_work: None,
             },
         )
         .unwrap();
@@ -1205,6 +1211,7 @@ fn project_default_preferred_for_manual_handoff() {
                     tags: vec![],
                     source: None,
                     agent_policy: None,
+                    review_required: None,
                 },
             )
             .unwrap()
@@ -1245,6 +1252,7 @@ fn project_in(env: &Env, name: &str, repo: Option<&str>) -> i64 {
                 setup_command: Some("make setup".into()),
                 setup_timeout_secs: Some(42),
                 default_launcher_id: None,
+                review_agent_work: None,
             },
         )
         .unwrap()
@@ -1264,6 +1272,7 @@ fn project_task(env: &Env, project: Option<&str>, policy: AgentPolicy) -> i64 {
                 tags: vec![],
                 source: None,
                 agent_policy: Some(policy),
+                review_required: None,
             },
         )
         .unwrap()

@@ -110,6 +110,7 @@ fn task(svc: &Service) -> i64 {
             tags: vec![],
             source: None,
             agent_policy: None,
+            review_required: None,
         },
     )
     .unwrap()
@@ -322,6 +323,7 @@ fn run_with_workspace_plan(e: &Env) -> (i64, i64, i64, WorkspacePlan) {
                 setup_command: None,
                 setup_timeout_secs: None,
                 default_launcher_id: None,
+                review_agent_work: None,
             },
         )
         .unwrap();

@@ -141,6 +141,7 @@ impl From<NewTaskDto> for NewTask {
             tags: n.tags,
             source: n.source,
             agent_policy: n.agent_policy,
+            review_required: None,
         }
     }
 }
@@ -179,6 +180,7 @@ impl From<TaskPatchDto> for TaskPatch {
             agent_policy: p.agent_policy,
             source: p.source,
             status: p.status,
+            ..Default::default()
         }
     }
 }

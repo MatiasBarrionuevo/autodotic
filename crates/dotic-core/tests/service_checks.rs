@@ -29,6 +29,7 @@ fn nt(title: &str, policy: AgentPolicy) -> NewTask {
         tags: vec![],
         source: None,
         agent_policy: Some(policy),
+        review_required: None,
     }
 }
 

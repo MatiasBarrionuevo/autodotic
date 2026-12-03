@@ -1,13 +1,15 @@
 //! Task and PR blockers: adding, removing, the blocked state, and the
-//! re-evaluation that runs whenever a task's status changes.
+//! re-evaluation that runs whenever a task's status changes. Also Awaiting
+//! review: entering it, settling it from the linked PR's cached state, and
+//! the PR link itself.
 
-use super::proposals::propose;
-use super::{load, EditOutcome, Service};
+use super::proposals::{propose, ProposalView};
+use super::{load, EditOutcome, Service, TaskPatch};
 use crate::checks::{ApprovalState, CheckRole, NotifyMode};
 use crate::lifecycle::{Blocker, BlockerKind, PrState};
 use crate::perms::{authorize, Action};
 use crate::proposals::{blockers_removed, requested_changes_blockers};
-use crate::prs::{parse_blocker_ref, short_pr, BlockerRef};
+use crate::prs::{canonical_pr, parse_blocker_ref, short_pr, BlockerRef};
 use crate::store::checks as cdb;
 use crate::store::lifecycle as ldb;
 use crate::store::proposals as pdb;
@@ -17,6 +19,23 @@ use chrono::{DateTime, Utc};
 use rusqlite::Transaction;
 use serde::Serialize;
 use serde_json::json;
+use std::path::Path;
+use std::sync::Arc;
+
+/// Reads a repo's `origin` remote URL (`None` when it has none or it can't
+/// be read). Called outside any transaction.
+pub type OriginResolver = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
+
+/// What [`Service::complete_or_review`] did.
+#[derive(Debug, Clone)]
+pub enum CompleteOutcome {
+    Done(Task),
+    /// The task went to review. It is returned as stored, which is `Open`
+    /// when its linked PR was already known to be closed.
+    AwaitingReview(Task),
+    /// An agent on a human-only task: completion is proposed.
+    Proposed(ProposalView),
+}
 
 /// A blocker with what the UI and agents need to show it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -329,7 +348,148 @@ pub(crate) fn on_status_change(
     Ok(())
 }
 
+/// True when the patch loosens the task: replacing or clearing a set
+/// `pr_url`, or turning review off. Agents can't do that directly.
+pub(super) fn loosens(before: &Task, patch: &TaskPatch) -> bool {
+    let pr = matches!(&patch.pr_url, Some(v) if before.pr_url.is_some() && *v != before.pr_url);
+    let review = patch.review_required == Some(false) && before.review_required;
+    pr || review
+}
+
+/// The task (already stored in `AwaitingReview`) just entered review from
+/// `before`: logs `review_requested`, then either settles it from the
+/// linked PR's cached state or, with no PR, tells the human it is ready.
+pub(super) fn enter_review(
+    tx: &Transaction,
+    actor: &Actor,
+    before: &Task,
+    t: &mut Task,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    debug_assert_eq!(t.status, Status::AwaitingReview);
+    super::log(
+        tx,
+        actor,
+        t.id,
+        "review_requested",
+        Some(before),
+        Some(t),
+        now,
+    )?;
+    match t.pr_url.clone() {
+        Some(url) => {
+            ldb::ensure_pr(tx, &url)?;
+            settle_review(tx, t, now)
+        }
+        None => ldb::push_notice(
+            tx,
+            t.id,
+            &format!("#{} is ready for your review", t.id),
+            now,
+        ),
+    }
+}
+
+/// A task in review whose linked PR is known merged goes `Done`
+/// (`pr_merged`); known closed, back to `Open` (`pr_closed`). Both by the
+/// app, with a notice. Anything else leaves the task alone.
+pub(crate) fn settle_review(tx: &Transaction, task: &mut Task, now: DateTime<Utc>) -> Result<()> {
+    let Some(url) = task.pr_url.as_deref() else {
+        return Ok(());
+    };
+    if task.status != Status::AwaitingReview {
+        return Ok(());
+    }
+    let state = ldb::get_pr(tx, url)?.map_or(PrState::Unknown, |p| p.state);
+    let id = task.id;
+    let (status, action, notice) = match state {
+        PrState::Merged => (Status::Done, "pr_merged", format!("#{id} done (PR merged)")),
+        PrState::Closed => (
+            Status::Open,
+            "pr_closed",
+            format!("#{id}'s PR was closed without merging; back to Open"),
+        ),
+        PrState::Unknown | PrState::Open => return Ok(()),
+    };
+    let before = task.clone();
+    task.status = status;
+    task.claim = None;
+    task.updated_at = now;
+    db::update_task(tx, task)?;
+    super::log(
+        tx,
+        &Actor::System,
+        id,
+        action,
+        Some(&before),
+        Some(task),
+        now,
+    )?;
+    on_status_change(tx, &before, task, now)?;
+    super::sync_check_pause(tx, &Actor::System, task, now)?;
+    *task = super::handoff::disarm_time_on_finish(tx, &Actor::System, task.clone(), now)?;
+    ldb::push_notice(tx, id, &notice, now)
+}
+
+/// `#12` or `12`: a PR number that needs the repo's origin.
+fn is_bare_number(s: &str) -> bool {
+    let n = s.strip_prefix('#').unwrap_or(s);
+    !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+}
+
 impl Service {
+    /// The patch with `pr_url` canonical (an empty reference unlinks).
+    /// Runs before the edit's transaction: a bare number reads the task's
+    /// project repo and asks the origin resolver.
+    pub(super) fn canonical_patch(&self, task_id: i64, mut patch: TaskPatch) -> Result<TaskPatch> {
+        if let Some(Some(input)) = &patch.pr_url {
+            let input = input.trim().to_string();
+            patch.pr_url = Some(if input.is_empty() {
+                None
+            } else {
+                Some(self.canonical_pr_for(task_id, &input)?)
+            });
+        }
+        Ok(patch)
+    }
+
+    fn canonical_pr_for(&self, task_id: i64, input: &str) -> Result<String> {
+        let err = match canonical_pr(input, None) {
+            Ok(url) => return Ok(url),
+            Err(e) => e,
+        };
+        let Some(resolve) = self
+            .origin_resolver
+            .as_ref()
+            .filter(|_| is_bare_number(input))
+        else {
+            return Err(err);
+        };
+        let repo = self.store.tx(|tx| {
+            let t = load(tx, task_id)?;
+            Ok(super::project_for_task(tx, &t)?.and_then(|p| p.repo_path))
+        })?;
+        match repo.and_then(|r| resolve(Path::new(&r))) {
+            Some(origin) => canonical_pr(input, Some(&origin)),
+            None => Err(err),
+        }
+    }
+
+    /// `complete_or_propose`, except that an agent completing an agent-ok
+    /// task that wants review (toggle on or a PR linked) moves it to
+    /// Awaiting review instead of done.
+    pub fn complete_or_review(&self, actor: &Actor, id: i64) -> Result<CompleteOutcome> {
+        let t = match self.propose_completion(actor, id)? {
+            Some(EditOutcome::Proposed(v)) => return Ok(CompleteOutcome::Proposed(v)),
+            Some(EditOutcome::Applied(t)) => t,
+            None => self.finish(actor, id, Action::Complete, Status::Done, "completed", true)?,
+        };
+        Ok(match t.status {
+            Status::Done => CompleteOutcome::Done(t),
+            _ => CompleteOutcome::AwaitingReview(t),
+        })
+    }
+
     /// Adds blockers; one already on the task is skipped. Agents may add on
     /// any task they can see.
     pub fn add_blockers(&self, actor: &Actor, task_id: i64, refs: Vec<BlockerRef>) -> Result<Task> {

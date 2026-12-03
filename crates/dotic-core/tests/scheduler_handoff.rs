@@ -73,6 +73,7 @@ fn task(env: &Env, due_at: Option<DateTime<Utc>>) -> i64 {
                 tags: vec![],
                 source: None,
                 agent_policy: None,
+                review_required: None,
             },
         )
         .unwrap()
@@ -820,6 +821,7 @@ async fn project_change_after_arming_fails_the_launch() {
                 tags: vec![],
                 source: None,
                 agent_policy: Some(AgentPolicy::AgentOk),
+                review_required: None,
             },
         )
         .unwrap()

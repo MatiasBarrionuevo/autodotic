@@ -28,6 +28,9 @@ pub enum ProposalField {
     Project,
     Tags,
     Status,
+    PrUrl,
+    /// Only ever proposed as `false` (turning review on applies directly).
+    ReviewRequired,
     /// Blocker refs (`"#30"` or a canonical PR URL) to remove. Not part of
     /// the task snapshot: it has no base, and goes stale only when a ref is
     /// no longer a blocker (checked by the service, not by `stale_fields`).
@@ -36,7 +39,7 @@ pub enum ProposalField {
 
 impl ProposalField {
     /// The fields snapshotted on the task; `BlockersRemoved` is not one.
-    pub const ALL: [ProposalField; 7] = [
+    pub const ALL: [ProposalField; 9] = [
         ProposalField::Title,
         ProposalField::Notes,
         ProposalField::DueAt,
@@ -44,6 +47,8 @@ impl ProposalField {
         ProposalField::Project,
         ProposalField::Tags,
         ProposalField::Status,
+        ProposalField::PrUrl,
+        ProposalField::ReviewRequired,
     ];
 
     /// The field's wire name (`due_at`, ...).
@@ -56,6 +61,8 @@ impl ProposalField {
             ProposalField::Project => "project",
             ProposalField::Tags => "tags",
             ProposalField::Status => "status",
+            ProposalField::PrUrl => "pr_url",
+            ProposalField::ReviewRequired => "review_required",
             ProposalField::BlockersRemoved => "blockers_removed",
         }
     }
@@ -71,6 +78,11 @@ pub struct ProposableFields {
     pub project: Option<String>,
     pub tags: Vec<String>,
     pub status: Status,
+    /// Absent in proposals stored before the field existed.
+    #[serde(default)]
+    pub pr_url: Option<String>,
+    #[serde(default)]
+    pub review_required: bool,
 }
 
 fn json<T: Serialize>(v: &T) -> Value {
@@ -87,6 +99,8 @@ impl ProposableFields {
             project: t.project.clone(),
             tags: t.tags.clone(),
             status: t.status,
+            pr_url: t.pr_url.clone(),
+            review_required: t.review_required,
         }
     }
 
@@ -100,6 +114,8 @@ impl ProposableFields {
             ProposalField::Project => self.project = from.project.clone(),
             ProposalField::Tags => self.tags = from.tags.clone(),
             ProposalField::Status => self.status = from.status,
+            ProposalField::PrUrl => self.pr_url = from.pr_url.clone(),
+            ProposalField::ReviewRequired => self.review_required = from.review_required,
             ProposalField::BlockersRemoved => {}
         }
     }
@@ -113,6 +129,8 @@ impl ProposableFields {
             ProposalField::Project => json(&self.project),
             ProposalField::Tags => json(&self.tags),
             ProposalField::Status => json(&self.status),
+            ProposalField::PrUrl => json(&self.pr_url),
+            ProposalField::ReviewRequired => json(&self.review_required),
             ProposalField::BlockersRemoved => Value::Null,
         }
     }
@@ -163,6 +181,12 @@ pub fn requested_changes(patch: &TaskPatch) -> BTreeMap<ProposalField, Value> {
     }
     if let Some(v) = &patch.status {
         m.insert(ProposalField::Status, json(v));
+    }
+    if let Some(v) = &patch.pr_url {
+        m.insert(ProposalField::PrUrl, json(v));
+    }
+    if let Some(v) = &patch.review_required {
+        m.insert(ProposalField::ReviewRequired, json(v));
     }
     m
 }
@@ -244,6 +268,8 @@ pub fn to_patch(p: &Proposal) -> Result<TaskPatch> {
         project: val(p, ProposalField::Project)?,
         tags: val(p, ProposalField::Tags)?,
         status: val(p, ProposalField::Status)?,
+        pr_url: val(p, ProposalField::PrUrl)?,
+        review_required: val(p, ProposalField::ReviewRequired)?,
         ..Default::default()
     })
 }

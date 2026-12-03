@@ -217,6 +217,7 @@ async fn validate_repo_canonicalises_and_requires_base() {
         setup_command: None,
         setup_timeout_secs: None,
         default_launcher_id: None,
+        review_agent_work: None,
     };
     let out = validate_repo(&git(), input(&fx.main.join("sub"), Some("")))
         .await
@@ -294,6 +295,7 @@ async fn bad_base_names_are_refused_everywhere_without_touching_the_repo() {
                 setup_command: None,
                 setup_timeout_secs: None,
                 default_launcher_id: None,
+                review_agent_work: None,
             };
             let e = validate_repo(&git(), input).await.unwrap_err();
             assert!(e.contains("invalid base branch"), "{e}");

@@ -107,6 +107,7 @@ fn setup_git(label: &str, setup_cmd: Option<&str>, runner: FakeRunner, git: Arc<
                 setup_command: setup_cmd.map(String::from),
                 setup_timeout_secs: None,
                 default_launcher_id: None,
+                review_agent_work: None,
             },
         )
         .unwrap();
@@ -172,6 +173,7 @@ fn task(env: &Env) -> i64 {
                 tags: vec![],
                 source: None,
                 agent_policy: None,
+                review_required: None,
             },
         )
         .unwrap()

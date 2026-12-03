@@ -522,6 +522,7 @@ impl DoticTools {
             tags: a.tags,
             source: a.source,
             agent_policy: None,
+            review_required: None,
         };
         let check = a.check;
         let handoff_launcher = a.handoff_launcher;
@@ -570,6 +571,7 @@ impl DoticTools {
             agent_policy: a.agent_policy,
             source: a.source,
             status: a.status.map(|ReopenStatus::Open| Status::Open),
+            ..Default::default()
         };
         run_texts(&parts, move |actor| {
             outcome_texts(svc.edit_task(actor, a.task_id, patch)?)

@@ -533,6 +533,7 @@ fn project(svc: &Service, name: &str) -> i64 {
             setup_command: None,
             setup_timeout_secs: None,
             default_launcher_id: None,
+            review_agent_work: None,
         },
     )
     .unwrap()

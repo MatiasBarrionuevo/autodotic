@@ -228,6 +228,7 @@ mod tests {
                         tags: vec![],
                         source: None,
                         agent_policy: None,
+                        review_required: None,
                     },
                 )
                 .unwrap();
@@ -286,6 +287,7 @@ mod tests {
                     tags: vec![],
                     source: None,
                     agent_policy: None,
+                    review_required: None,
                 },
             )
             .unwrap();
@@ -338,6 +340,7 @@ mod tests {
             tags: vec![],
             source: None,
             agent_policy: None,
+            review_required: None,
         };
         let task = core.service.create_task(&Actor::Human, new).unwrap();
         let def = CheckDef {

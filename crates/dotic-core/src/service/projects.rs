@@ -28,6 +28,10 @@ pub struct ProjectInput {
     pub setup_timeout_secs: Option<u64>,
     #[serde(default)]
     pub default_launcher_id: Option<i64>,
+    /// Whether new tasks in this project want review before done. `None`:
+    /// on when the project has a repo (new projects), unchanged (updates).
+    #[serde(default)]
+    pub review_agent_work: Option<bool>,
 }
 
 /// The absolute, symlink-free form of an existing folder.
@@ -152,6 +156,7 @@ fn clean(tx: &Transaction, input: &ProjectInput, own_id: Option<i64>) -> Result<
             ));
         }
     }
+    let review_agent_work = input.review_agent_work.unwrap_or(repo_path.is_some());
     let now = Utc::now();
     Ok(Project {
         id: own_id.unwrap_or(0),
@@ -162,7 +167,7 @@ fn clean(tx: &Transaction, input: &ProjectInput, own_id: Option<i64>) -> Result<
         setup_command: non_empty(&input.setup_command),
         setup_timeout_secs: timeout,
         default_launcher_id: input.default_launcher_id,
-        review_agent_work: false,
+        review_agent_work,
         created_at: now,
         updated_at: now,
     })
@@ -199,7 +204,9 @@ impl Service {
             let before = pdb::get_project(tx, id)?.ok_or(Error::NotFound)?;
             let mut p = clean(tx, &input, Some(id))?;
             p.created_at = before.created_at;
-            p.review_agent_work = before.review_agent_work;
+            p.review_agent_work = input
+                .review_agent_work
+                .unwrap_or(before.review_agent_work);
             p.updated_at = now;
             // A new repo would put new worktrees on the paths of the old
             // repo's live ones (the path depends on the project, not the repo).

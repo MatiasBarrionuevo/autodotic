@@ -160,6 +160,7 @@ mod tests {
             tags: vec![],
             source: None,
             agent_policy: None,
+            review_required: None,
         };
         svc.create_task(&Actor::Human, n).unwrap().id
     }

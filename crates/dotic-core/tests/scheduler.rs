@@ -48,6 +48,7 @@ fn nt(title: &str) -> NewTask {
         tags: vec![],
         source: None,
         agent_policy: None,
+        review_required: None,
     }
 }
 

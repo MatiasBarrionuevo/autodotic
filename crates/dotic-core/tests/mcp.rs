@@ -332,6 +332,7 @@ async fn propose_check_lands_pending() {
                 tags: vec![],
                 source: None,
                 agent_policy: Some(AgentPolicy::AgentOk),
+                review_required: None,
             },
         )
         .unwrap()
@@ -405,6 +406,7 @@ async fn agent_ok_claim_update_complete_flow() {
                 tags: vec![],
                 source: None,
                 agent_policy: Some(AgentPolicy::AgentOk),
+                review_required: None,
             },
         )
         .unwrap()
@@ -678,6 +680,7 @@ fn agent_ok_task(env: &Env) -> i64 {
                 tags: vec![],
                 source: None,
                 agent_policy: Some(AgentPolicy::AgentOk),
+                review_required: None,
             },
         )
         .unwrap()
@@ -1061,6 +1064,7 @@ fn human_only_task(env: &Env, title: &str) -> i64 {
                 tags: vec![],
                 source: None,
                 agent_policy: Some(AgentPolicy::HumanOnly),
+                review_required: None,
             },
         )
         .unwrap()
@@ -1112,6 +1116,7 @@ async fn pending_text_lists_proposed_values() {
                 tags: vec![],
                 source: None,
                 agent_policy: Some(AgentPolicy::HumanOnly),
+                review_required: None,
             },
         )
         .unwrap()
@@ -1245,6 +1250,7 @@ fn mk_project(env: &Env, name: &str, repo: Option<&str>) -> i64 {
                 setup_command: None,
                 setup_timeout_secs: None,
                 default_launcher_id: None,
+                review_agent_work: None,
             },
         )
         .unwrap()
@@ -1282,6 +1288,7 @@ fn task_in(env: &Env, project: Option<&str>) -> i64 {
                 tags: vec![],
                 source: None,
                 agent_policy: Some(AgentPolicy::AgentOk),
+                review_required: None,
             },
         )
         .unwrap()

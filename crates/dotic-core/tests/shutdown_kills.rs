@@ -56,6 +56,7 @@ async fn shutdown_kills_the_launch_process_group_before_returning() {
                 tags: vec![],
                 source: None,
                 agent_policy: None,
+                review_required: None,
             },
         )
         .unwrap();

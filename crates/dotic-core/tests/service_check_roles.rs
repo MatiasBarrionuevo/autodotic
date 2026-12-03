@@ -65,6 +65,7 @@ fn task(env: &Env) -> i64 {
                 tags: vec![],
                 source: None,
                 agent_policy: None,
+                review_required: None,
             },
         )
         .unwrap()
@@ -196,6 +197,7 @@ fn commandless_ready_needs_blocker() {
                 tags: vec![],
                 source: None,
                 agent_policy: None,
+                review_required: None,
             },
             Some((CheckRole::Ready, handoff(None, env.l))),
         )
