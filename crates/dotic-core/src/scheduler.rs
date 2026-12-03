@@ -998,6 +998,23 @@ impl Scheduler {
                 (id, tokio::spawn(run))
             })
             .collect();
+        // Last, so notices queued earlier in this tick go out with it. Work
+        // the tick only just spawned (PR poll, check runs) queues its notices
+        // after this point; they go out on the next tick.
+        match self.service.take_lifecycle_notices() {
+            Ok(items) => {
+                let notes = items
+                    .into_iter()
+                    .map(|(task, body)| Notification {
+                        title: task.title,
+                        body,
+                        task_id: task.id,
+                    })
+                    .collect();
+                report.notifications += self.notify_batch(notes, |n| format!("{n} task updates"));
+            }
+            Err(e) => eprintln!("scheduler: lifecycle notifications failed: {e}"),
+        }
         Ok(Tick {
             report,
             checks,

@@ -515,6 +515,20 @@ fn is_bare_number(s: &str) -> bool {
 }
 
 impl Service {
+    /// Queued lifecycle notices (oldest first) with their task, each
+    /// returned once. A notice whose task no longer exists is dropped.
+    pub fn take_lifecycle_notices(&self) -> Result<Vec<(Task, String)>> {
+        self.store.tx(|tx| {
+            let mut out = Vec::new();
+            for n in ldb::take_notices(tx)? {
+                if let Some(task) = db::get_task(tx, n.task_id)? {
+                    out.push((task, n.body));
+                }
+            }
+            Ok(out)
+        })
+    }
+
     /// The patch with `pr_url` canonical (an empty reference unlinks).
     /// Runs before the edit's transaction: a bare number reads the task's
     /// project repo and asks the origin resolver.

@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use dotic_core::lifecycle::PrState;
-use dotic_core::notify::RecordingNotifier;
+use dotic_core::notify::{Notification, RecordingNotifier};
 use dotic_core::prs::{BlockerRef, FakeGh, Gh, GhPr};
 use dotic_core::scheduler::{FakeRunner, Scheduler};
 use dotic_core::service::*;
@@ -22,6 +22,9 @@ struct Env {
     gh: Arc<FakeGh>,
     sched: Arc<Scheduler>,
     minutes: Arc<AtomicU64>,
+    rec: Arc<RecordingNotifier>,
+    /// How many recorded notifications `notices` has already returned.
+    seen: AtomicUsize,
 }
 
 fn t0() -> DateTime<Utc> {
@@ -35,11 +38,12 @@ fn setup() -> Env {
     let gh = Arc::new(FakeGh::default());
     let minutes = Arc::new(AtomicU64::new(60));
     let m = minutes.clone();
+    let rec = Arc::new(RecordingNotifier::default());
     let sched = Arc::new(
         Scheduler::new(
             svc.clone(),
             Arc::new(FakeRunner::with_exit_codes(&[])),
-            Arc::new(RecordingNotifier::default()),
+            rec.clone(),
         )
         .with_gh(gh.clone(), Arc::new(move || m.load(Ordering::SeqCst))),
     );
@@ -50,6 +54,8 @@ fn setup() -> Env {
         gh,
         sched,
         minutes,
+        rec,
+        seen: AtomicUsize::new(0),
     }
 }
 
@@ -125,10 +131,16 @@ fn pr_state(env: &Env, url: &str) -> PrState {
         .state
 }
 
+/// Lifecycle notices the scheduler has delivered since the last call (the
+/// tick drains the queue into the notifier).
 fn notices(env: &Env) -> Vec<String> {
-    env.store
-        .tx(|tx| Ok(ldb::take_notices(tx)?.into_iter().map(|n| n.body).collect()))
-        .unwrap()
+    delivered(env).into_iter().map(|n| n.body).collect()
+}
+
+fn delivered(env: &Env) -> Vec<Notification> {
+    let all = env.rec.all();
+    let from = env.seen.swap(all.len(), Ordering::SeqCst);
+    all[from..].to_vec()
 }
 
 fn actions(env: &Env, id: i64) -> Vec<String> {
@@ -378,7 +390,7 @@ async fn gh_error_never_changes_status_and_notifies_once() {
     assert!(pr.last_checked_at.is_some());
     assert_eq!(get(&env, review).status, Status::AwaitingReview);
     // One notice for the URL, on the first referencing task.
-    let n = env.store.tx(ldb::take_notices).unwrap();
+    let n = delivered(&env);
     assert_eq!(n.len(), 1);
     assert_eq!(n[0].task_id, review);
     assert_eq!(n[0].body, "Can't check PR o/r#7: gh: not logged in");
