@@ -16,6 +16,8 @@ pub struct Settings {
     pub launch_at_login: bool,
     /// Minutes between polls of linked pull requests.
     pub pr_poll_minutes: u64,
+    /// Prefix of generated branch names (`<owner>/...`); empty until set.
+    pub branch_owner: String,
 }
 
 impl Default for Settings {
@@ -24,6 +26,7 @@ impl Default for Settings {
             mcp_port: DEFAULT_MCP_PORT,
             launch_at_login: true,
             pr_poll_minutes: DEFAULT_PR_POLL_MINUTES,
+            branch_owner: String::new(),
         }
     }
 }
@@ -37,6 +40,12 @@ impl Settings {
             return Err(format!(
                 "PR poll interval must be between {MIN_PR_POLL_MINUTES} and {MAX_PR_POLL_MINUTES} minutes"
             ));
+        }
+        if !self.branch_owner.is_empty() && !dotic_core::branch::valid_owner(&self.branch_owner) {
+            return Err(
+                "Branch prefix may only use lowercase letters, digits, '.', '_' and '-', and must start with a letter or digit"
+                    .into(),
+            );
         }
         Ok(())
     }
@@ -98,7 +107,8 @@ mod tests {
             Settings {
                 mcp_port: 5000,
                 launch_at_login: true,
-                pr_poll_minutes: 60
+                pr_poll_minutes: 60,
+                branch_owner: String::new()
             }
         );
     }
@@ -111,6 +121,7 @@ mod tests {
             mcp_port: 40000,
             launch_at_login: false,
             pr_poll_minutes: 15,
+            branch_owner: "mx".into(),
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
@@ -147,5 +158,31 @@ mod tests {
         assert_eq!(s.mcp_port, 5000);
         assert!(!s.launch_at_login);
         assert_eq!(s.pr_poll_minutes, 60);
+    }
+
+    #[test]
+    fn branch_owner_defaults_empty() {
+        assert_eq!(Settings::default().branch_owner, "");
+        assert!(Settings::default().validate().is_ok());
+    }
+
+    #[test]
+    fn invalid_branch_owner_rejected() {
+        let with = |o: &str| Settings {
+            branch_owner: o.into(),
+            ..Settings::default()
+        };
+        assert!(with("M/x").validate().is_err());
+        assert!(with("mx").validate().is_ok());
+    }
+
+    #[test]
+    fn old_settings_json_without_owner_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE);
+        std::fs::write(&path, r#"{"mcp_port": 5000, "pr_poll_minutes": 30}"#).unwrap();
+        let s = Settings::load(&path);
+        assert_eq!(s.branch_owner, "");
+        assert_eq!(s.pr_poll_minutes, 30);
     }
 }

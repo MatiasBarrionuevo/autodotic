@@ -8,7 +8,7 @@ use dotic_core::notify::Notifier;
 use dotic_core::prs::ShellGh;
 use dotic_core::scheduler::{Scheduler, ShellRunner, TICK_INTERVAL};
 use dotic_core::service::Service;
-use dotic_core::workspace::{origin_url_blocking, ShellGit};
+use dotic_core::workspace::{check_ref_format_blocking, origin_url_blocking, ShellGit};
 use dotic_core::{Error, Store, SystemClock};
 use std::net::SocketAddr;
 use std::path::Path;
@@ -119,6 +119,20 @@ pub fn run_check_now(
     })
 }
 
+/// Reads the owner prefix live, so a Settings change applies without a
+/// restart; `None` while it is empty.
+fn branch_owner(settings: &Arc<Mutex<Settings>>) -> dotic_core::service::BranchOwner {
+    let settings = settings.clone();
+    Arc::new(move || {
+        let owner = settings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .branch_owner
+            .clone();
+        (!owner.is_empty()).then_some(owner)
+    })
+}
+
 /// Must run inside a tokio runtime (the scheduler and server are spawned on it).
 pub async fn start_core(
     data_dir: &Path,
@@ -130,7 +144,9 @@ pub async fn start_core(
     let mcp_dir = data_dir.join("launch-mcp");
     let service = Service::new(store.clone(), Arc::new(SystemClock))
         .with_launch_mcp_dir(mcp_dir.clone())
-        .with_origin_resolver(Arc::new(origin_url_blocking));
+        .with_origin_resolver(Arc::new(origin_url_blocking))
+        .with_branch_owner(branch_owner(settings))
+        .with_ref_check(Arc::new(check_ref_format_blocking));
     service.recover_interrupted_launches()?;
     // Config files of runs that never finished hold dead tokens.
     clear_dir(&mcp_dir);

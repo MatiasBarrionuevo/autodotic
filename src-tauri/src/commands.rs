@@ -13,7 +13,7 @@ use dotic_core::projects::{Project, TaskWorkspace};
 use dotic_core::prs::{can_merge_prs, parse_blocker_ref, BlockerRef};
 use dotic_core::service::ProjectInput;
 use dotic_core::service::{
-    ApproveAllResult, BlockerView, EditOutcome, LauncherInput, NewTask, ProposalView, Service,
+    ApproveAllResult, BlockerView, DuplicateCandidate, EditOutcome, LauncherInput, NewTask, ProposalView, Service,
     TaskDetail, TaskPatch,
 };
 use dotic_core::tokens::{self, AgentToken};
@@ -134,6 +134,12 @@ pub struct NewTaskDto {
     pub agent_policy: Option<AgentPolicy>,
     #[serde(default)]
     pub review_required: Option<bool>,
+    #[serde(default)]
+    pub ticket: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub out_of_scope: String,
 }
 
 impl From<NewTaskDto> for NewTask {
@@ -148,9 +154,9 @@ impl From<NewTaskDto> for NewTask {
             source: n.source,
             agent_policy: n.agent_policy,
             review_required: n.review_required,
-            ticket: None,
-            branch: None,
-            out_of_scope: String::new(),
+            ticket: n.ticket,
+            branch: n.branch,
+            out_of_scope: n.out_of_scope,
         }
     }
 }
@@ -180,6 +186,14 @@ pub struct TaskPatchDto {
     pub pr_url: Option<Option<String>>,
     #[serde(default)]
     pub review_required: Option<bool>,
+    /// `null` clears.
+    #[serde(default, deserialize_with = "double_option")]
+    pub ticket: Option<Option<String>>,
+    /// `null` clears.
+    #[serde(default, deserialize_with = "double_option")]
+    pub branch: Option<Option<String>>,
+    #[serde(default)]
+    pub out_of_scope: Option<String>,
 }
 
 impl From<TaskPatchDto> for TaskPatch {
@@ -196,9 +210,9 @@ impl From<TaskPatchDto> for TaskPatch {
             status: p.status,
             pr_url: p.pr_url,
             review_required: p.review_required,
-            ticket: None,
-            branch: None,
-            out_of_scope: None,
+            ticket: p.ticket,
+            branch: p.branch,
+            out_of_scope: p.out_of_scope,
         }
     }
 }
@@ -417,6 +431,15 @@ pub async fn create_task(
         .map_err(err)?;
     publish_change(&app);
     Ok(t)
+}
+
+/// Possible duplicates of task `task_id` (at most 5), for the task panel.
+#[tauri::command]
+pub async fn similar_tasks(
+    state: State<'_, AppState>,
+    task_id: i64,
+) -> CmdResult<Vec<DuplicateCandidate>> {
+    state.service.similar_tasks(&HUMAN, task_id).map_err(err)
 }
 
 #[tauri::command]
@@ -1042,7 +1065,15 @@ pub async fn set_settings(
     applied
         .save(&state.settings_path)
         .map_err(|e| format!("couldn't save settings: {e}"))?;
+    let owner_changed = applied.branch_owner != old.branch_owner;
     *lock(&state.settings) = applied;
+    if owner_changed {
+        // Generated branches follow the new prefix (written ones stay).
+        let n = state.service.on_owner_changed().map_err(err)?;
+        if n > 0 {
+            publish_change(&app);
+        }
+    }
     if let Some(msg) = port_error {
         notifier::notify_system(&app, &msg);
         return Err(msg);
@@ -1084,6 +1115,28 @@ mod tests {
         assert_eq!(p.project, None, "missing leaves unchanged");
         assert_eq!(p.notes, None);
         assert_eq!(p.status, Some(Status::Done));
+    }
+
+    #[test]
+    fn dtos_carry_ticket_branch_and_out_of_scope() {
+        let p: TaskPatchDto = serde_json::from_value(
+            json!({ "ticket": "AB-1", "branch": null, "out_of_scope": "no refactors" }),
+        )
+        .unwrap();
+        let p: TaskPatch = p.into();
+        assert_eq!(p.ticket, Some(Some("AB-1".into())));
+        assert_eq!(p.branch, Some(None), "null clears");
+        assert_eq!(p.out_of_scope.as_deref(), Some("no refactors"));
+        let p: TaskPatch = TaskPatchDto::default().into();
+        assert!(p.ticket.is_none() && p.branch.is_none() && p.out_of_scope.is_none());
+        let n: NewTaskDto = serde_json::from_value(
+            json!({ "title": "t", "ticket": "AB-1", "branch": "mx/x", "out_of_scope": "o" }),
+        )
+        .unwrap();
+        let n: NewTask = n.into();
+        assert_eq!(n.ticket.as_deref(), Some("AB-1"));
+        assert_eq!(n.branch.as_deref(), Some("mx/x"));
+        assert_eq!(n.out_of_scope, "o");
     }
 
     #[test]

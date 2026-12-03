@@ -84,6 +84,7 @@ fn main() {
             commands::get_task,
             commands::create_task,
             commands::update_task,
+            commands::similar_tasks,
             commands::add_comment,
             commands::delete_task,
             commands::set_check,

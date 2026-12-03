@@ -102,15 +102,39 @@ pub fn origin_url_blocking(repo: &Path) -> Option<String> {
 }
 
 fn origin_url_with(shell: &str, repo: &Path, timeout: Duration) -> Option<String> {
+    let (ok, out) = git_sync(
+        shell,
+        &["-C", repo.to_str()?, "remote", "get-url", "origin"],
+        timeout,
+    )?;
+    let url = out.trim().to_string();
+    (ok && !url.is_empty()).then_some(url)
+}
+
+/// `git check-ref-format --branch <name>`, run synchronously like
+/// `origin_url_blocking` (login shell, C locale, the name as an argument, 5 s
+/// timeout). `Some(true)` only when git accepts it and prints exactly `name`
+/// (a name such as `@{-1}` is accepted but expands to something else);
+/// `Some(false)` when git rejects it; `None` when git couldn't run.
+pub fn check_ref_format_blocking(name: &str) -> Option<bool> {
+    check_ref_format_with(&shell(), name, ORIGIN_TIMEOUT)
+}
+
+fn check_ref_format_with(shell: &str, name: &str, timeout: Duration) -> Option<bool> {
+    let (ok, out) = git_sync(shell, &["check-ref-format", "--branch", name], timeout)?;
+    Some(ok && out.trim_end_matches('\n') == name)
+}
+
+/// Runs git through the login shell and returns (exit 0?, stdout); `None` on
+/// spawn failure or timeout.
+fn git_sync(shell: &str, args: &[&str], timeout: Duration) -> Option<(bool, String)> {
     use std::io::Read;
     use std::process::{Command as StdCommand, Stdio};
     let mut child = StdCommand::new(shell)
         .arg("-lc")
         .arg(GIT_CMD)
         .arg("git")
-        .args(["-C"])
-        .arg(repo)
-        .args(["remote", "get-url", "origin"])
+        .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .stdin(Stdio::null())
@@ -140,13 +164,9 @@ fn origin_url_with(shell: &str, repo: &Path, timeout: Duration) -> Option<String
             }
         }
     };
-    if !status.success() {
-        return None;
-    }
     let left = deadline.saturating_duration_since(std::time::Instant::now());
     let out = rx.recv_timeout(left.max(Duration::from_millis(200))).ok()?;
-    let url = String::from_utf8_lossy(&out).trim().to_string();
-    (!url.is_empty()).then_some(url)
+    Some((status.success(), String::from_utf8_lossy(&out).into_owned()))
 }
 
 fn ok(o: &RunOutput) -> bool {
@@ -931,5 +951,17 @@ mod origin_tests {
             None
         );
         assert!(t.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn check_ref_format_accepts_rejects_and_gives_none_without_git() {
+        let t = Duration::from_secs(5);
+        assert_eq!(check_ref_format_with("/bin/sh", "mx/AB-1_fix-it", t), Some(true));
+        assert_eq!(check_ref_format_with("/bin/sh", "mx/a..b", t), Some(false));
+        assert_eq!(check_ref_format_with("/bin/sh", "mx/x.lock", t), Some(false));
+        // Accepted by git, but expands to something else.
+        assert_eq!(check_ref_format_with("/bin/sh", "@{-1}", t), Some(false));
+        assert_eq!(check_ref_format_with("/nonexistent/shell", "mx/a", t), None);
+        assert_eq!(check_ref_format_blocking("mx/ok"), Some(true));
     }
 }
