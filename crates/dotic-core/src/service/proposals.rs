@@ -1,11 +1,11 @@
 //! Edit proposals: on a human-only task an agent's edits and completion are
 //! queued for the human, who approves them (applied as the human) or rejects them.
 
-use super::{load, update_in_tx, Service, TaskPatch};
+use super::{lifecycle, load, update_in_tx, Service, TaskPatch};
 use crate::error::error_text;
 use crate::perms::{authorize, Action};
 use crate::proposals::{
-    merge, requested_changes, same_values, stale_fields, to_patch, ProposableFields, Proposal,
+    blockers_removed, merge, requested_changes, same_values, stale_fields, to_patch, ProposableFields, Proposal,
     ProposalField, ProposalState,
 };
 use crate::store::checks as cdb;
@@ -170,7 +170,7 @@ fn field_names(fields: &[ProposalField]) -> String {
 /// Opens `agent`'s proposal on `task` with `req`, or merges `req` into the open
 /// one. A merge that leaves nothing to change withdraws the proposal; a new
 /// request that changes nothing stores nothing and returns the task as is.
-fn propose(
+pub(super) fn propose(
     tx: &Transaction,
     agent: &str,
     task: &Task,
@@ -344,7 +344,23 @@ impl Service {
                     field_names(&stale)
                 )));
             }
-            let t = update_in_tx(tx, &Actor::Human, task.id, to_patch(&p)?, now)?;
+            let removals = blockers_removed(&p)?;
+            if !removals.is_empty() {
+                let refs = lifecycle::parse_refs(&removals)?;
+                if !lifecycle::all_are_blockers(tx, task.id, &refs)? {
+                    return Ok(Err(format!(
+                        "task changed since proposed: {}",
+                        ProposalField::BlockersRemoved.name()
+                    )));
+                }
+                lifecycle::remove_in_tx(tx, &Actor::Human, task.id, &refs, now)?;
+            }
+            let patch = to_patch(&p)?;
+            let t = if p.changes.keys().all(|f| *f == ProposalField::BlockersRemoved) {
+                load(tx, task.id)?
+            } else {
+                update_in_tx(tx, &Actor::Human, task.id, patch, now)?
+            };
             close(
                 tx,
                 &Actor::Human,

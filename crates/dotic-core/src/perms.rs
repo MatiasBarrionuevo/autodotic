@@ -33,6 +33,8 @@ pub enum Action {
     ManageLaunchers,
     ManageProjects,
     CancelHandoff,
+    AddBlocker,
+    RemoveBlocker,
     /// Queue an edit on a human-only task for human approval.
     ProposeEdit,
     ApproveProposal,
@@ -78,7 +80,17 @@ pub fn authorize(
         | Action::AddSource
         | Action::ProposeCheck
         | Action::CancelHandoff
+        | Action::AddBlocker
         | Action::WithdrawProposal => Ok(()),
+        // On a human-only task the service turns the removal into a proposal.
+        Action::RemoveBlocker => {
+            let t = task.expect("task presence checked above");
+            if t.agent_policy == AgentPolicy::AgentOk {
+                forbidden("ask the human in a comment")
+            } else {
+                Ok(())
+            }
+        }
         Action::SetPolicy(AgentPolicy::HumanOnly) => Ok(()),
         Action::SetPolicy(AgentPolicy::AgentOk) => {
             forbidden("agents cannot loosen a task's policy to agent-ok")

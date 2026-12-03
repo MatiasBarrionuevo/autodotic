@@ -28,9 +28,14 @@ pub enum ProposalField {
     Project,
     Tags,
     Status,
+    /// Blocker refs (`"#30"` or a canonical PR URL) to remove. Not part of
+    /// the task snapshot: it has no base, and goes stale only when a ref is
+    /// no longer a blocker (checked by the service, not by `stale_fields`).
+    BlockersRemoved,
 }
 
 impl ProposalField {
+    /// The fields snapshotted on the task; `BlockersRemoved` is not one.
     pub const ALL: [ProposalField; 7] = [
         ProposalField::Title,
         ProposalField::Notes,
@@ -51,6 +56,7 @@ impl ProposalField {
             ProposalField::Project => "project",
             ProposalField::Tags => "tags",
             ProposalField::Status => "status",
+            ProposalField::BlockersRemoved => "blockers_removed",
         }
     }
 }
@@ -94,6 +100,7 @@ impl ProposableFields {
             ProposalField::Project => self.project = from.project.clone(),
             ProposalField::Tags => self.tags = from.tags.clone(),
             ProposalField::Status => self.status = from.status,
+            ProposalField::BlockersRemoved => {}
         }
     }
 
@@ -106,6 +113,7 @@ impl ProposableFields {
             ProposalField::Project => json(&self.project),
             ProposalField::Tags => json(&self.tags),
             ProposalField::Status => json(&self.status),
+            ProposalField::BlockersRemoved => Value::Null,
         }
     }
 }
@@ -157,6 +165,11 @@ pub fn requested_changes(patch: &TaskPatch) -> BTreeMap<ProposalField, Value> {
         m.insert(ProposalField::Status, json(v));
     }
     m
+}
+
+/// A request that sets only `blockers_removed` to `refs`.
+pub fn requested_changes_blockers(refs: Vec<String>) -> BTreeMap<ProposalField, Value> {
+    BTreeMap::from([(ProposalField::BlockersRemoved, json(&refs))])
 }
 
 /// Fields whose current value differs from the proposal's base snapshot.
@@ -233,6 +246,22 @@ pub fn to_patch(p: &Proposal) -> Result<TaskPatch> {
         status: val(p, ProposalField::Status)?,
         ..Default::default()
     })
+}
+
+/// The refs the proposal removes from the task's blockers (empty if none).
+pub fn blockers_removed(p: &Proposal) -> Result<Vec<String>> {
+    p.changes
+        .get(&ProposalField::BlockersRemoved)
+        .map(|c| {
+            serde_json::from_value(c.value.clone()).map_err(|e| {
+                Error::Invalid(format!(
+                    "proposal #{} has an invalid value for blockers_removed: {e}",
+                    p.id
+                ))
+            })
+        })
+        .transpose()
+        .map(Option::unwrap_or_default)
 }
 
 /// True when both proposals propose the same values per field (bases ignored).

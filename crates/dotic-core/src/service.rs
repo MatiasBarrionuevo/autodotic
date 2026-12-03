@@ -40,6 +40,10 @@ mod projects;
 pub use projects::ProjectInput;
 #[allow(unused_imports)]
 pub(crate) use projects::{canonical, project_for_task};
+mod lifecycle;
+pub use lifecycle::BlockerView;
+#[allow(unused_imports)]
+pub(crate) use lifecycle::{is_blocked, on_status_change};
 mod proposals;
 pub use proposals::{ApproveAllResult, EditOutcome, ProposalView};
 mod workspaces;
@@ -80,6 +84,9 @@ pub struct TaskDetail {
     pub proposals: Vec<ProposalView>,
     /// Agents only: the caller's most recently approved or rejected proposal.
     pub last_decided_proposal: Option<Proposal>,
+    pub blockers: Vec<BlockerView>,
+    /// True while any blocker is uncleared.
+    pub blocked: bool,
 }
 
 #[derive(Clone)]
@@ -274,6 +281,9 @@ impl Service {
         self.store.tx(|tx| {
             let before = load(tx, id)?;
             authorize(actor, Some(&before), &Action::Claim, now)?;
+            if let Some(why) = lifecycle::blocked_reason(tx, id)? {
+                return Err(Error::Forbidden(why));
+            }
             let mut t = before.clone();
             let claimed_at = match &before.claim {
                 Some(c) if holds_claim(actor, &before, now) => c.claimed_at,
@@ -318,6 +328,7 @@ impl Service {
             t.updated_at = now;
             db::update_task(tx, &t)?;
             log(tx, actor, id, label, Some(&before), Some(&t), now)?;
+            lifecycle::on_status_change(tx, &before, &t, now)?;
             sync_check_pause(tx, actor, &t, now)?;
             handoff::disarm_time_on_finish(tx, actor, t, now)
         })
@@ -333,6 +344,7 @@ impl Service {
                     "#{id} has a workspace on disk; remove its workspace first"
                 )));
             }
+            lifecycle::before_delete(tx, id)?;
             db::delete_task(tx, id)?;
             log(tx, actor, id, "deleted", Some(&before), None, now)
         })
@@ -356,6 +368,8 @@ impl Service {
                     .map(|p| ProposalView::new(p, &task))
                     .collect(),
                 last_decided_proposal,
+                blockers: lifecycle::views(tx, id)?,
+                blocked: lifecycle::is_blocked(tx, id)?,
                 comments: db::list_comments(tx, id)?,
                 activity: db::list_activity(tx, id)?,
                 // Interim (Task 4 adds explicit roles): the ready check, else the done check.
@@ -912,6 +926,7 @@ fn update_in_tx(
     t.updated_at = now;
     db::update_task(tx, &t)?;
     log(tx, actor, id, "updated", Some(&before), Some(&t), now)?;
+    lifecycle::on_status_change(tx, &before, &t, now)?;
     // Proposals only live on human-only tasks that aren't cancelled.
     if t.status == Status::Cancelled && before.status != Status::Cancelled {
         proposals::close_open_proposals(tx, id, "task_cancelled", actor, now)?;
