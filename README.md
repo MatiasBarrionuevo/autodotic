@@ -174,6 +174,31 @@ Details:
 - If you edited or copied a starter, change 'comment the PR link on the task' to
   'set the task's pr_url with update_task' yourself.
 
+## Branches, scope and duplicates
+
+- **Branch prefix**: Settings → "Branch prefix" is empty by default. Until it is
+  set, a repo hand-off fails with "#N: set your branch prefix in Settings before
+  handing off repo tasks".
+- **Task branch**: each task has a branch, `{prefix}/{TICKET}_{slug}` or
+  `{prefix}/{slug}` when it has no ticket. It is generated when left blank; a
+  name you type is checked against the convention and git. It is locked while
+  the task's workspace exists.
+- **Hand-off worktrees** are created on the task's branch. An existing branch
+  the app didn't make for this task is refused ("branch X already exists and
+  wasn't made for this task; rename the task's branch"). The app's own git
+  commands run in the C locale.
+- **Out of scope**: a task's `out_of_scope` lists what the agent must not touch;
+  the starters tell it to comment on the task instead.
+- **Duplicates**: an agent's `create_task` is refused with "NOT created:" and up
+  to 5 similar tasks until it passes `checked_duplicates`. Quick add shows a
+  "Similar:" note (up to 3).
+- **Starter prompts**: migration 010 rewrites starters whose text is unchanged
+  from 009. If you edited or copied a starter, update it by hand: replace
+  "create a new branch here for your work" with "you are on the task's branch
+  (see branch in get_task); commit there and push that branch. Do not create or
+  switch branches." and add "The task's out_of_scope lists what not to touch:
+  comment on the task instead of doing it." before "When something is unclear".
+
 ## Notifications
 
 You get a notification when:
@@ -293,6 +318,19 @@ End-to-end check with a real agent (not automated):
 25. Projects > General: enable or edit a launcher whose command allows
     `gh pr merge` (e.g. add `Bash(gh:*)` to its --allowedTools). It shows "This launcher can merge PRs;
     a merge closes tasks that need your review."
+26. Settings: set "Branch prefix" (for example `me`). Create a task with ticket
+    PDS-1 and title "Fix the login bug": its generated branch is
+    `me/PDS-1_fix-the-login-bug`. With the prefix empty, a repo hand-off is
+    refused with "set your branch prefix in Settings".
+27. Have an agent create a task similar to an open one: it is refused with
+    "NOT created:" and the similar tasks. It succeeds when the agent repeats the
+    call with `checked_duplicates` listing those ids.
+28. Hand off a London task. Run `git -C <worktree> branch --show-current`: it is
+    the task's branch. Your London checkout's branch and status are unchanged.
+29. Create a branch by hand with a task's branch name in London, then hand that
+    task off: it is refused ("branch X already exists and wasn't made for this
+    task").
+30. Quick add a title similar to an open task: a "Similar:" note appears.
 
 ## Layout
 
