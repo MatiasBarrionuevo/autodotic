@@ -47,6 +47,9 @@ export interface Task {
   /** Canonical PR URL, when a PR is linked. */
   pr_url: string | null;
   review_required: boolean;
+  /** When and by whom `pr_url` was last set (null without a link). */
+  pr_linked_at: string | null;
+  pr_linked_by: Actor | null;
   created_at: string;
   updated_at: string;
 }

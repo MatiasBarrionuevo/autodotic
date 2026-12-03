@@ -26,6 +26,8 @@ export function mkTask(over: Partial<Task> & { id: number; title: string }): Tas
     handoff: { at: null, launcher_id: null, state: "none", handed_off_at: null, project: null },
     pr_url: null,
     review_required: false,
+    pr_linked_at: null,
+    pr_linked_by: null,
     created_at: NOW_ISO,
     updated_at: NOW_ISO,
     ...over,

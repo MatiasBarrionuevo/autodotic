@@ -478,7 +478,7 @@ function PrField({ url, pr, onCommit, onCheck }: {
             {pr?.last_checked_at ? `checked ${formatRelative(pr.last_checked_at)}` : "not checked yet"}
           </span>
           <button onClick={() => onCheck(url)}>Check now</button>
-          {pr?.last_error && <span className="error">{pr.last_error}</span>}
+          {pr?.last_error && <span className="error">Can't check: {pr.last_error.split("\n")[0]}</span>}
         </div>
       )}
     </div>

@@ -57,6 +57,8 @@ function task(over: Partial<TaskListItem> & { id: number; title: string }): Task
     handoff: { at: null, launcher_id: null, state: "none", handed_off_at: null, project: null },
     pr_url: null,
     review_required: false,
+    pr_linked_at: null,
+    pr_linked_by: null,
     created_at: iso(NOW),
     updated_at: iso(NOW),
     has_check: false,
@@ -963,6 +965,18 @@ describe("review lifecycle UI", () => {
     expect(screen.getByText("open", { selector: ".chip" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Check now" }));
     await waitFor(() => expect(mocked.checkPrNow).toHaveBeenCalledWith(PR_URL));
+  });
+
+  it("pr_field_shows_cant_check_first_line_and_time", async () => {
+    const t = task({ id: 1, title: "t", pr_url: PR_URL });
+    mocked.getTask.mockResolvedValue({
+      ...detail(t),
+      pr: prInfo({ last_error: "gh: not logged in\nrun gh auth login" }),
+    });
+    render(<TaskDetail taskId={1} version={0} />);
+    expect(await screen.findByText("Can't check: gh: not logged in")).toHaveClass("error");
+    expect(screen.getByText("checked 5 min ago")).toBeInTheDocument();
+    expect(screen.queryByText(/run gh auth login/)).not.toBeInTheDocument();
   });
 
   it("pr_field_saves_a_typed_reference", async () => {

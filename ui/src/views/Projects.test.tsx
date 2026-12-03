@@ -156,4 +156,40 @@ describe("Projects", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save project" }));
     expect(mocked.updateProject).toHaveBeenCalledWith(1, expect.objectContaining({ review_agent_work: true }));
   });
+
+  it("new_project_review_follows_repo_until_touched", async () => {
+    mocked.unconfiguredProjects.mockResolvedValue(["Paris"]);
+    mocked.createProject.mockResolvedValue(mkProject({ id: 2, name: "Paris" }));
+    render(<Projects version={0} onChanged={() => {}} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Set up Paris" }));
+    const card = screen.getByRole("region", { name: "New project" });
+    const box = within(card).getByRole("checkbox", { name: "Review agent work by default" });
+    expect(box).not.toBeChecked();
+    await userEvent.type(within(card).getByLabelText("Repo path"), "/r");
+    expect(box).toBeChecked();
+    await userEvent.clear(within(card).getByLabelText("Repo path"));
+    expect(box).not.toBeChecked();
+    await userEvent.type(within(card).getByLabelText("Repo path"), "/r");
+    // Untouched: nothing is sent, the backend defaults it from the repo.
+    await userEvent.click(within(card).getByRole("button", { name: "Create project" }));
+    expect(mocked.createProject).toHaveBeenCalledTimes(1);
+    expect(mocked.createProject.mock.calls[0][0]).not.toHaveProperty("review_agent_work");
+  });
+
+  it("new_project_review_touched_is_sent", async () => {
+    mocked.unconfiguredProjects.mockResolvedValue(["Paris"]);
+    mocked.createProject.mockResolvedValue(mkProject({ id: 2, name: "Paris" }));
+    render(<Projects version={0} onChanged={() => {}} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Set up Paris" }));
+    const card = screen.getByRole("region", { name: "New project" });
+    await userEvent.type(within(card).getByLabelText("Repo path"), "/r");
+    const box = within(card).getByRole("checkbox", { name: "Review agent work by default" });
+    await userEvent.click(box);
+    expect(box).not.toBeChecked();
+    // Once touched it no longer follows the repo path.
+    await userEvent.type(within(card).getByLabelText("Repo path"), "x");
+    expect(box).not.toBeChecked();
+    await userEvent.click(within(card).getByRole("button", { name: "Create project" }));
+    expect(mocked.createProject).toHaveBeenCalledWith(expect.objectContaining({ review_agent_work: false }));
+  });
 });

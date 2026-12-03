@@ -15,10 +15,10 @@ interface Props {
 }
 
 function toInput(f: {
-  name: string; repo: string; base: string; dirs: string; setup: string; timeout: string; def: string; review: boolean;
+  name: string; repo: string; base: string; dirs: string; setup: string; timeout: string; def: string; review: boolean | null;
 }): ProjectInput {
   const blank = (v: string) => (v.trim() === "" ? null : v.trim());
-  return {
+  const input: ProjectInput = {
     name: f.name.trim(),
     repo_path: blank(f.repo),
     base_branch: blank(f.base),
@@ -26,8 +26,10 @@ function toInput(f: {
     setup_command: blank(f.setup),
     setup_timeout_secs: f.timeout.trim() === "" ? null : Number(f.timeout),
     default_launcher_id: f.def === "" ? null : Number(f.def),
-    review_agent_work: f.review,
   };
+  // Untouched on a new project: the backend defaults it (on with a repo).
+  if (f.review !== null) input.review_agent_work = f.review;
+  return input;
 }
 
 export default function ProjectEditor({ project, initialName = "", launchers = [], onSaved, onDeleted, onCancel }: Props) {
@@ -38,7 +40,9 @@ export default function ProjectEditor({ project, initialName = "", launchers = [
   const [setup, setSetup] = useState(project?.setup_command ?? "");
   const [timeout, setTimeout_] = useState(project ? String(project.setup_timeout_secs) : "");
   const [def, setDef] = useState(project?.default_launcher_id != null ? String(project.default_launcher_id) : "");
-  const [review, setReview] = useState(project?.review_agent_work ?? false);
+  // null = a new project's untouched box, which follows "has a repo path".
+  const [review, setReview] = useState<boolean | null>(project?.review_agent_work ?? null);
+  const reviewShown = review ?? repo.trim() !== "";
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   // Unsaved edits: a reload of the project must never overwrite them.
@@ -139,7 +143,7 @@ export default function ProjectEditor({ project, initialName = "", launchers = [
         </label>
       )}
       <label className="check-row">
-        <input type="checkbox" checked={review} onChange={(e) => {
+        <input type="checkbox" checked={reviewShown} onChange={(e) => {
           dirty.current = true;
           setSaved(false);
           setReview(e.target.checked);
