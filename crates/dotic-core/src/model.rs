@@ -28,6 +28,8 @@ impl fmt::Display for Actor {
 pub enum Status {
     Open,
     InProgress,
+    /// Work finished, waiting for a human to review it. Non-terminal.
+    AwaitingReview,
     Done,
     Cancelled,
 }
@@ -91,6 +93,11 @@ pub struct Task {
     pub claim: Option<Claim>,
     #[serde(default)]
     pub handoff: HandoffInfo,
+    /// Canonical `https://github.com/<owner>/<repo>/pull/<n>`, if any.
+    #[serde(default)]
+    pub pr_url: Option<String>,
+    #[serde(default)]
+    pub review_required: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

@@ -22,6 +22,7 @@ fn status_str(s: Status) -> &'static str {
     match s {
         Status::Open => "open",
         Status::InProgress => "in_progress",
+        Status::AwaitingReview => "awaiting_review",
         Status::Done => "done",
         Status::Cancelled => "cancelled",
     }
@@ -31,6 +32,7 @@ fn parse_status(s: &str) -> Result<Status> {
     Ok(match s {
         "open" => Status::Open,
         "in_progress" => Status::InProgress,
+        "awaiting_review" => Status::AwaitingReview,
         "done" => Status::Done,
         "cancelled" => Status::Cancelled,
         _ => return Err(Error::Invalid(format!("bad status {s:?}"))),
@@ -100,7 +102,8 @@ pub(super) fn json_err(e: serde_json::Error) -> Error {
 const TASK_COLS: &str =
     "id, title, notes, status, agent_policy, due_at, remind_at, project, tags, \
      created_by, source, claim_agent, claimed_at, lease_expires_at, created_at, updated_at, \
-     handoff_at, handoff_launcher_id, handoff_state, handed_off_at, handoff_project";
+     handoff_at, handoff_launcher_id, handoff_state, handed_off_at, handoff_project, \
+     pr_url, review_required";
 
 fn row_to_task(r: &Row) -> Result<Task> {
     let source: Option<String> = r.get(10)?;
@@ -138,6 +141,8 @@ fn row_to_task(r: &Row) -> Result<Task> {
             handed_off_at: opt_ts(r.get(19)?)?,
             project: r.get(20)?,
         },
+        pr_url: r.get(21)?,
+        review_required: r.get(22)?,
         created_at: parse_ts(&r.get::<_, String>(14)?)?,
         updated_at: parse_ts(&r.get::<_, String>(15)?)?,
     })
@@ -148,8 +153,9 @@ pub fn insert_task(tx: &Transaction, t: &Task) -> Result<i64> {
     tx.execute(
         "INSERT INTO tasks (title, notes, status, agent_policy, due_at, remind_at, project, tags, \
          created_by, source, claim_agent, claimed_at, lease_expires_at, created_at, updated_at, \
-         handoff_at, handoff_launcher_id, handoff_state, handed_off_at, handoff_project) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+         handoff_at, handoff_launcher_id, handoff_state, handed_off_at, handoff_project, \
+         pr_url, review_required) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
         params![
             t.title,
             t.notes,
@@ -175,6 +181,8 @@ pub fn insert_task(tx: &Transaction, t: &Task) -> Result<i64> {
             handoff_state_str(t.handoff.state),
             t.handoff.handed_off_at.as_ref().map(ts),
             t.handoff.project,
+            t.pr_url,
+            t.review_required,
         ],
     )?;
     Ok(tx.last_insert_rowid())
@@ -193,7 +201,8 @@ pub fn update_task(tx: &Transaction, t: &Task) -> Result<()> {
         "UPDATE tasks SET title=?2, notes=?3, status=?4, agent_policy=?5, due_at=?6, remind_at=?7, \
          project=?8, tags=?9, source=?10, claim_agent=?11, claimed_at=?12, \
          lease_expires_at=?13, updated_at=?14, handoff_at=?15, handoff_launcher_id=?16, \
-         handoff_state=?17, handed_off_at=?18, handoff_project=?19 WHERE id=?1",
+         handoff_state=?17, handed_off_at=?18, handoff_project=?19, pr_url=?20, \
+         review_required=?21 WHERE id=?1",
         params![
             t.id,
             t.title,
@@ -214,6 +223,8 @@ pub fn update_task(tx: &Transaction, t: &Task) -> Result<()> {
             handoff_state_str(t.handoff.state),
             t.handoff.handed_off_at.as_ref().map(ts),
             t.handoff.project,
+            t.pr_url,
+            t.review_required,
         ],
     )?;
     if n == 0 {

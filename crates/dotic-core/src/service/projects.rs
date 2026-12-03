@@ -162,6 +162,7 @@ fn clean(tx: &Transaction, input: &ProjectInput, own_id: Option<i64>) -> Result<
         setup_command: non_empty(&input.setup_command),
         setup_timeout_secs: timeout,
         default_launcher_id: input.default_launcher_id,
+        review_agent_work: false,
         created_at: now,
         updated_at: now,
     })
@@ -198,6 +199,7 @@ impl Service {
             let before = pdb::get_project(tx, id)?.ok_or(Error::NotFound)?;
             let mut p = clean(tx, &input, Some(id))?;
             p.created_at = before.created_at;
+            p.review_agent_work = before.review_agent_work;
             p.updated_at = now;
             // A new repo would put new worktrees on the paths of the old
             // repo's live ones (the path depends on the project, not the repo).

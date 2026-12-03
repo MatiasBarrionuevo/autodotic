@@ -3,6 +3,7 @@ pub mod clock;
 pub mod error;
 pub mod launch_mcp;
 pub mod launchers;
+pub mod lifecycle;
 pub mod mcp;
 pub mod model;
 pub mod notify;

@@ -21,6 +21,8 @@ fn task() -> Task {
         source: None,
         claim: None,
         handoff: HandoffInfo::default(),
+        pr_url: None,
+        review_required: false,
         created_at: t0,
         updated_at: t0,
     }

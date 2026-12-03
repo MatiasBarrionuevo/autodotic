@@ -55,7 +55,7 @@ fn def(mode: NotifyMode, conds: Vec<Condition>) -> CheckDef {
     CheckDef {
         command: Some("echo hi".into()),
         working_dir: None,
-        schedule: Schedule::Interval { every_secs: 300 },
+        schedule: Some(Schedule::Interval { every_secs: 300 }),
         conditions: conds,
         combinator: Combinator::All,
         notify_mode: mode,
@@ -205,9 +205,9 @@ async fn once_check_has_no_next_run_after_firing() {
     let env = setup(&[0]);
     let t = env.svc.create_task(&Actor::Human, nt("t")).unwrap();
     let mut d = def(NotifyMode::Always, vec![]);
-    d.schedule = Schedule::Once {
+    d.schedule = Some(Schedule::Once {
         at: env.clock.now() + Duration::minutes(1),
-    };
+    });
     let c = env.svc.set_check(&Actor::Human, t.id, d).unwrap();
     env.clock.advance(Duration::minutes(2));
     assert_eq!(tick(&env).await.runs, 1);
@@ -661,7 +661,7 @@ async fn human_checks_and_reminder_proposals_are_described() {
     let t = env.svc.create_task(&Actor::Human, nt("Stretch")).unwrap();
     let mut d = def(NotifyMode::Always, vec![]);
     d.command = None;
-    d.schedule = Schedule::Interval { every_secs: 3600 };
+    d.schedule = Some(Schedule::Interval { every_secs: 3600 });
     env.svc
         .set_check(&Actor::Agent("cursor".into()), t.id, d)
         .unwrap();
@@ -732,7 +732,7 @@ async fn due_notice_plain_for_reminder_check() {
     let t = env.svc.create_task(&Actor::Human, n).unwrap();
     let mut d = def(NotifyMode::Always, vec![]);
     d.command = None;
-    d.schedule = Schedule::Interval { every_secs: 3600 };
+    d.schedule = Some(Schedule::Interval { every_secs: 3600 });
     env.svc.set_check(&Actor::Human, t.id, d).unwrap();
     env.clock.advance(Duration::minutes(31));
     tick(&env).await;

@@ -73,6 +73,8 @@ pub enum NotifyMode {
     OnMatch,
     /// Like `OnMatch`, and the first match also hands the task to an agent.
     OnMatchHandoff,
+    /// Like `OnMatch`; reserved for checks that complete the task on match.
+    OnMatchComplete,
 }
 
 /// Cron expressions are evaluated in the system local timezone.
@@ -97,8 +99,9 @@ pub struct CheckDef {
     /// Absolute directory to run the command in (`~` is not expanded); null
     /// runs it in the app's working directory.
     pub working_dir: Option<String>,
-    /// When the check runs.
-    pub schedule: Schedule,
+    /// When the check runs; null means it only runs on request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<Schedule>,
     /// Tests on the run's stdout followed by stderr; an empty list always
     /// matches.
     pub conditions: Vec<Condition>,
@@ -123,6 +126,16 @@ pub struct RunOutput {
     pub truncated: bool,
 }
 
+/// Which gate of the task lifecycle a check guards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckRole {
+    /// The task is ready to be worked on.
+    Ready,
+    /// The task is done.
+    Done,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalState {
@@ -142,6 +155,7 @@ pub enum StopReason {
 pub struct Check {
     pub id: i64,
     pub task_id: i64,
+    pub role: CheckRole,
     pub def: CheckDef,
     pub approval: ApprovalState,
     pub approved_hash: Option<String>,

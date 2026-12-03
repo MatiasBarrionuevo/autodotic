@@ -14,15 +14,15 @@ fn parse_cron(expr: &str) -> Result<Cron, Error> {
 
 pub fn validate(def: &CheckDef) -> Result<(), Error> {
     match &def.schedule {
-        Schedule::Once { .. } => {}
-        Schedule::Interval { every_secs } => {
+        None | Some(Schedule::Once { .. }) => {}
+        Some(Schedule::Interval { every_secs }) => {
             if *every_secs < 60 {
                 return Err(Error::Invalid(
                     "interval must be at least 60 seconds".into(),
                 ));
             }
         }
-        Schedule::Cron { expr } => {
+        Some(Schedule::Cron { expr }) => {
             parse_cron(expr)?;
         }
     }

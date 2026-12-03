@@ -90,7 +90,7 @@ fn handoff_def(l: i64) -> CheckDef {
     CheckDef {
         command: Some("echo hi".into()),
         working_dir: None,
-        schedule: Schedule::Interval { every_secs: 300 },
+        schedule: Some(Schedule::Interval { every_secs: 300 }),
         conditions: exit_zero(),
         combinator: Combinator::All,
         notify_mode: NotifyMode::OnMatchHandoff,

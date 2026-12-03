@@ -6,7 +6,7 @@ fn def(schedule: Schedule) -> CheckDef {
     CheckDef {
         command: None,
         working_dir: None,
-        schedule,
+        schedule: Some(schedule),
         conditions: vec![],
         combinator: Combinator::All,
         notify_mode: NotifyMode::Always,

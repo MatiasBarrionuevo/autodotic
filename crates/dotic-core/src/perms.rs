@@ -106,7 +106,10 @@ pub fn authorize(
         Action::Claim => {
             let t = task.expect("task presence checked above");
             require_agent_ok(t)?;
-            if !matches!(t.status, Status::Open | Status::InProgress) {
+            if !matches!(
+                t.status,
+                Status::Open | Status::InProgress | Status::AwaitingReview
+            ) {
                 return forbidden("task is already finished; only open tasks can be claimed");
             }
             match &t.claim {

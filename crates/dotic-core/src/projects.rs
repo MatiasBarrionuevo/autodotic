@@ -15,6 +15,8 @@ pub struct Project {
     pub setup_command: Option<String>,
     pub setup_timeout_secs: u64,
     pub default_launcher_id: Option<i64>,
+    #[serde(default)]
+    pub review_agent_work: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

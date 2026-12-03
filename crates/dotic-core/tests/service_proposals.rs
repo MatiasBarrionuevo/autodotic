@@ -111,7 +111,7 @@ fn plain_check() -> CheckDef {
     CheckDef {
         command: Some("true".into()),
         working_dir: None,
-        schedule: Schedule::Interval { every_secs: 300 },
+        schedule: Some(Schedule::Interval { every_secs: 300 }),
         conditions: vec![],
         combinator: Combinator::All,
         notify_mode: NotifyMode::Always,

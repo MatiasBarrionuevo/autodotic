@@ -2,7 +2,8 @@
 //! and writes the activity log, all inside one transaction per call.
 
 use crate::checks::{
-    def_hash, next_run, validate, ApprovalState, Check, CheckDef, CheckRun, RunOutput,
+    def_hash, next_run, validate, ApprovalState, Check, CheckDef, CheckRole, CheckRun, NotifyMode,
+    RunOutput,
 };
 use crate::perms::{authorize, authorize_due_change, Action, EditField};
 use crate::proposals::Proposal;
@@ -155,22 +156,22 @@ fn sync_check_pause(
     task: &Task,
     now: DateTime<Utc>,
 ) -> Result<()> {
-    let Some(before) = cdb::get_check_for_task(tx, task.id)? else {
-        return Ok(());
-    };
     let paused = matches!(task.status, Status::Done | Status::Cancelled);
-    if before.paused == paused {
-        return Ok(());
+    for before in cdb::get_checks_for_task(tx, task.id)? {
+        if before.paused == paused {
+            continue;
+        }
+        let mut c = before.clone();
+        c.paused = paused;
+        cdb::update_check(tx, &c)?;
+        let action = if paused {
+            "check_paused"
+        } else {
+            "check_resumed"
+        };
+        log_check(tx, actor, task.id, action, Some(&before), Some(&c), now)?;
     }
-    let mut c = before.clone();
-    c.paused = paused;
-    cdb::update_check(tx, &c)?;
-    let action = if paused {
-        "check_paused"
-    } else {
-        "check_resumed"
-    };
-    log_check(tx, actor, task.id, action, Some(&before), Some(&c), now)
+    Ok(())
 }
 
 fn load(tx: &Transaction, id: i64) -> Result<Task> {
@@ -357,7 +358,11 @@ impl Service {
                 last_decided_proposal,
                 comments: db::list_comments(tx, id)?,
                 activity: db::list_activity(tx, id)?,
-                check: cdb::get_check_for_task(tx, id)?,
+                // Interim (Task 4 adds explicit roles): the ready check, else the done check.
+                check: match cdb::get_check_for_task(tx, id, CheckRole::Ready)? {
+                    Some(c) => Some(c),
+                    None => cdb::get_check_for_task(tx, id, CheckRole::Done)?,
+                },
                 task,
             })
         })
@@ -422,7 +427,7 @@ impl Service {
             c.approved_hash = Some(def_hash(&c.def));
             c.approved_at = Some(now);
             if c.next_run_at.is_none() {
-                c.next_run_at = next_run(&c.def.schedule, now);
+                c.next_run_at = c.def.schedule.as_ref().and_then(|s| next_run(s, now));
             }
             cdb::update_check(tx, &c)?;
             log_check(
@@ -609,7 +614,7 @@ impl Service {
             // Claim the run: reschedule from now before executing, so a later
             // bookkeeping failure can never cause a re-run on every tick.
             let mut claimed = c.clone();
-            claimed.next_run_at = next_run(&c.def.schedule, now);
+            claimed.next_run_at = c.def.schedule.as_ref().and_then(|s| next_run(s, now));
             claimed.run_requested = false;
             cdb::update_check(tx, &claimed)?;
             Ok(Some((c, task)))
@@ -660,7 +665,11 @@ impl Service {
         let now = self.clock.now();
         self.store.tx(|tx| {
             let filter = TaskFilter {
-                status: Some(vec![Status::Open, Status::InProgress]),
+                status: Some(vec![
+                    Status::Open,
+                    Status::InProgress,
+                    Status::AwaitingReview,
+                ]),
                 ..Default::default()
             };
             Ok(db::list_tasks(tx, &filter)?
@@ -683,7 +692,7 @@ impl Service {
             for t in tasks {
                 log(tx, &Actor::System, t.id, "due_notified", None, None, now)?;
                 let mut never_matched = false;
-                if let Some(c) = cdb::get_check_for_task(tx, t.id)? {
+                if let Some(c) = cdb::get_checks_for_task(tx, t.id)?.into_iter().next() {
                     if c.approval == ApprovalState::Approved && c.stopped_reason.is_none() {
                         log_check(
                             tx,
@@ -724,7 +733,10 @@ impl Service {
             let Some(before) = db::get_task(tx, task_id)? else {
                 return Ok(None);
             };
-            let live = matches!(before.status, Status::Open | Status::InProgress);
+            let live = matches!(
+                before.status,
+                Status::Open | Status::InProgress | Status::AwaitingReview
+            );
             if !live || !before.remind_at.is_some_and(|r| r <= now) {
                 return Ok(None);
             }
@@ -850,7 +862,7 @@ fn update_in_tx(
         authorize(actor, Some(&before), a, now)?;
     }
     if let Some(after) = patch.due_at {
-        let has_check = cdb::get_check_for_task(tx, id)?.is_some();
+        let has_check = !cdb::get_checks_for_task(tx, id)?.is_empty();
         authorize_due_change(actor, has_check, before.due_at, after)?;
     }
     let holds = holds_claim(actor, &before, now);
@@ -944,6 +956,8 @@ fn insert_new_task(
         source: input.source,
         claim: None,
         handoff: crate::model::HandoffInfo::default(),
+        pr_url: None,
+        review_required: false,
         created_at: now,
         updated_at: now,
     };
@@ -969,7 +983,14 @@ fn put_check(
     } else {
         handoff::check_handoff_def(tx, &task, &def)?;
     }
-    let existing = cdb::get_check_for_task(tx, task_id)?;
+    // Interim (Task 4 adds explicit roles): the task has at most one check
+    // today; the new definition replaces it and its role follows the mode.
+    let role = if def.notify_mode == NotifyMode::OnMatchHandoff {
+        CheckRole::Ready
+    } else {
+        CheckRole::Done
+    };
+    let existing = cdb::get_checks_for_task(tx, task_id)?.into_iter().next();
     let (approval, approved_hash, approved_at) = if trusted {
         (ApprovalState::Approved, Some(def_hash(&def)), Some(now))
     } else {
@@ -978,7 +999,8 @@ fn put_check(
     let mut c = Check {
         id: existing.as_ref().map_or(0, |e| e.id),
         task_id,
-        next_run_at: next_run(&def.schedule, now),
+        role,
+        next_run_at: def.schedule.as_ref().and_then(|s| next_run(s, now)),
         def,
         approval,
         approved_hash,

@@ -20,6 +20,7 @@ fn project(name: &str) -> Project {
         setup_command: Some("npm ci".into()),
         setup_timeout_secs: 900,
         default_launcher_id: None,
+        review_agent_work: true,
         created_at: t0(),
         updated_at: t0(),
     }
@@ -40,6 +41,8 @@ fn task(project: Option<&str>, status: Status) -> Task {
         source: None,
         claim: None,
         handoff: Default::default(),
+        pr_url: None,
+        review_required: false,
         created_at: t0(),
         updated_at: t0(),
     }

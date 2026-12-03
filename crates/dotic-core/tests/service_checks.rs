@@ -47,7 +47,7 @@ fn def(command: Option<&str>) -> CheckDef {
     CheckDef {
         command: command.map(String::from),
         working_dir: None,
-        schedule: Schedule::Interval { every_secs: 300 },
+        schedule: Some(Schedule::Interval { every_secs: 300 }),
         conditions: vec![],
         combinator: Combinator::All,
         notify_mode: NotifyMode::Always,
@@ -194,7 +194,7 @@ fn agent_edit_of_approved_check_resets_to_pending() {
         .approve_check(&Actor::Human, c.id, &hash_of(&env, c.id))
         .unwrap();
     let mut sch = first.clone();
-    sch.schedule = Schedule::Interval { every_secs: 600 };
+    sch.schedule = Some(Schedule::Interval { every_secs: 600 });
     let e = env.svc.set_check(&agent("b"), id, sch).unwrap();
     assert_eq!(e.approval, ApprovalState::Pending);
     assert!(!e.is_runnable());
@@ -445,7 +445,7 @@ fn unapproved_commandless_check_is_not_runnable() {
     unapproved.approved_hash = None;
     assert!(!unapproved.is_runnable());
     let mut stale = c.clone();
-    stale.def.schedule = Schedule::Interval { every_secs: 600 };
+    stale.def.schedule = Some(Schedule::Interval { every_secs: 600 });
     assert!(!stale.is_runnable(), "hash must match for reminders too");
 }
 
@@ -504,7 +504,7 @@ fn set_check_validates_definition() {
     let env = setup();
     let id = task(&env, AgentPolicy::HumanOnly);
     let mut d = def(Some("echo"));
-    d.schedule = Schedule::Interval { every_secs: 5 };
+    d.schedule = Some(Schedule::Interval { every_secs: 5 });
     assert!(matches!(
         env.svc.set_check(&Actor::Human, id, d),
         Err(Error::Invalid(_))
@@ -754,7 +754,7 @@ fn create_with_reminder_check_without_command() {
 fn create_with_invalid_check_creates_nothing() {
     let env = setup();
     let mut bad = def(Some("x"));
-    bad.schedule = Schedule::Interval { every_secs: 10 };
+    bad.schedule = Some(Schedule::Interval { every_secs: 10 });
     let err = env
         .svc
         .create_task_with_check(&agent("a"), nt("t", AgentPolicy::HumanOnly), Some(bad))

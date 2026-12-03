@@ -253,8 +253,12 @@ impl Service {
                 .flatten()
                 .filter(|w| w.removed_at.is_none())
                 .ok_or_else(|| Error::Invalid(format!("launch #{run_id}'s workspace is gone")))?;
-            let open = db::get_task(tx, run.task_id)?
-                .is_some_and(|t| matches!(t.status, Status::Open | Status::InProgress));
+            let open = db::get_task(tx, run.task_id)?.is_some_and(|t| {
+                matches!(
+                    t.status,
+                    Status::Open | Status::InProgress | Status::AwaitingReview
+                )
+            });
             if !open {
                 return Err(Error::Invalid(
                     "the task is closed; reopen it to continue".into(),

@@ -144,7 +144,7 @@ fn base() -> CheckDef {
     CheckDef {
         command: Some("df -h".into()),
         working_dir: Some("/tmp".into()),
-        schedule: Schedule::Interval { every_secs: 300 },
+        schedule: Some(Schedule::Interval { every_secs: 300 }),
         conditions: vec![Condition::ExitCode {
             op: CmpOp::Ne,
             value: 0,
@@ -169,7 +169,7 @@ fn hash_changes_when_any_field_changes() {
     d.working_dir = None;
     variants.push(d);
     let mut d = base();
-    d.schedule = Schedule::Interval { every_secs: 301 };
+    d.schedule = Some(Schedule::Interval { every_secs: 301 });
     variants.push(d);
     let mut d = base();
     d.conditions = vec![Condition::ExitCode {

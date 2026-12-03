@@ -1011,12 +1011,13 @@ mod tests {
 
     fn sample_check() -> Check {
         Check {
+            role: dotic_core::checks::CheckRole::Done,
             id: 7,
             task_id: 3,
             def: CheckDef {
                 command: Some("df -h".into()),
                 working_dir: None,
-                schedule: Schedule::Interval { every_secs: 900 },
+                schedule: Some(Schedule::Interval { every_secs: 900 }),
                 conditions: vec![],
                 combinator: Combinator::All,
                 notify_mode: NotifyMode::OnMatch,
@@ -1063,6 +1064,8 @@ mod tests {
             claim: None,
             created_at: now,
             handoff: Default::default(),
+            pr_url: None,
+            review_required: false,
             updated_at: now,
         };
         let v = serde_json::to_value(TaskListItemDto::from((t, true))).unwrap();

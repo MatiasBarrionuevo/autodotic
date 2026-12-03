@@ -6,7 +6,7 @@ use crate::projects::Project;
 use rusqlite::{params, OptionalExtension, Row, Transaction};
 
 const COLS: &str = "id, name, repo_path, base_branch, extra_dirs, setup_command, \
-     setup_timeout_secs, default_launcher_id, created_at, updated_at";
+     setup_timeout_secs, default_launcher_id, created_at, updated_at, review_agent_work";
 
 fn row_to_project(r: &Row) -> Result<Project> {
     let timeout: i64 = r.get(6)?;
@@ -22,6 +22,7 @@ fn row_to_project(r: &Row) -> Result<Project> {
         default_launcher_id: r.get(7)?,
         created_at: parse_ts(&r.get::<_, String>(8)?)?,
         updated_at: parse_ts(&r.get::<_, String>(9)?)?,
+        review_agent_work: r.get(10)?,
     })
 }
 
@@ -33,8 +34,8 @@ fn timeout_i64(secs: u64) -> Result<i64> {
 pub fn insert_project(tx: &Transaction, p: &Project) -> Result<i64> {
     tx.execute(
         "INSERT INTO projects (name, repo_path, base_branch, extra_dirs, setup_command, \
-         setup_timeout_secs, default_launcher_id, created_at, updated_at) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+         setup_timeout_secs, default_launcher_id, created_at, updated_at, review_agent_work) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
         params![
             p.name,
             p.repo_path,
@@ -45,6 +46,7 @@ pub fn insert_project(tx: &Transaction, p: &Project) -> Result<i64> {
             p.default_launcher_id,
             ts(&p.created_at),
             ts(&p.updated_at),
+            p.review_agent_work,
         ],
     )?;
     Ok(tx.last_insert_rowid())
@@ -54,8 +56,8 @@ pub fn insert_project(tx: &Transaction, p: &Project) -> Result<i64> {
 pub fn update_project(tx: &Transaction, p: &Project) -> Result<()> {
     let n = tx.execute(
         "UPDATE projects SET name=?2, repo_path=?3, base_branch=?4, extra_dirs=?5, \
-         setup_command=?6, setup_timeout_secs=?7, default_launcher_id=?8, updated_at=?9 \
-         WHERE id=?1",
+         setup_command=?6, setup_timeout_secs=?7, default_launcher_id=?8, updated_at=?9, \
+         review_agent_work=?10 WHERE id=?1",
         params![
             p.id,
             p.name,
@@ -66,6 +68,7 @@ pub fn update_project(tx: &Transaction, p: &Project) -> Result<()> {
             timeout_i64(p.setup_timeout_secs)?,
             p.default_launcher_id,
             ts(&p.updated_at),
+            p.review_agent_work,
         ],
     )?;
     if n == 0 {

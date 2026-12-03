@@ -2,7 +2,7 @@
 
 use super::proposals::close_open_proposals;
 use super::{json, load, log, project_for_task, Service};
-use crate::checks::{ApprovalState, Check, CheckDef, RunOutput, StopReason};
+use crate::checks::{ApprovalState, Check, CheckDef, CheckRole, RunOutput, StopReason};
 use crate::launchers::{
     expand_command, validate_command, LaunchRun, LaunchTrigger, Launcher,
     DEFAULT_LAUNCH_TIMEOUT_SECS, TEST_MARKER,
@@ -162,7 +162,10 @@ fn ensure_default_replaceable(tx: &Transaction, l: &Launcher) -> Result<()> {
 }
 
 fn is_live(t: &Task) -> bool {
-    matches!(t.status, Status::Open | Status::InProgress)
+    matches!(
+        t.status,
+        Status::Open | Status::InProgress | Status::AwaitingReview
+    )
 }
 
 /// The task's check if it is an armed check hand-off: the task is live and
@@ -171,11 +174,13 @@ fn armed_check(tx: &Transaction, t: &Task) -> Result<Option<Check>> {
     if !is_live(t) {
         return Ok(None);
     }
-    Ok(cdb::get_check_for_task(tx, t.id)?.filter(|c| {
-        c.def.handoff_launcher_id.is_some()
-            && c.stopped_reason.is_none()
-            && c.approval != ApprovalState::Rejected
-    }))
+    Ok(
+        cdb::get_check_for_task(tx, t.id, CheckRole::Ready)?.filter(|c| {
+            c.def.handoff_launcher_id.is_some()
+                && c.stopped_reason.is_none()
+                && c.approval != ApprovalState::Rejected
+        }),
+    )
 }
 
 /// The task's project launchers plus the General ones, enabled or not.
@@ -475,7 +480,7 @@ fn fire(
             "a launch is already running for #{task_id}"
         )));
     }
-    let check = cdb::get_check_for_task(tx, task_id)?;
+    let check = cdb::get_check_for_task(tx, task_id, CheckRole::Ready)?;
     // The trigger must still hold (it may have been disarmed since it
     // was selected) and fires only with the launcher it was armed with.
     if trigger != LaunchTrigger::Manual && before.handoff.project != before.project {
@@ -666,7 +671,7 @@ fn mark_failed(
             if before.due_at.is_some_and(|d| now >= d) {
                 return Ok(None);
             }
-            let Some(mut c) = cdb::get_check_for_task(tx, task_id)?.filter(|c| {
+            let Some(mut c) = cdb::get_check_for_task(tx, task_id, CheckRole::Ready)?.filter(|c| {
                 c.def.handoff_launcher_id.is_some() && c.stopped_reason.is_none() && c.is_runnable()
             }) else {
                 return Ok(None);
@@ -1094,7 +1099,11 @@ impl Service {
         let now = self.clock.now();
         self.store.tx(|tx| {
             let filter = TaskFilter {
-                status: Some(vec![Status::Open, Status::InProgress]),
+                status: Some(vec![
+                    Status::Open,
+                    Status::InProgress,
+                    Status::AwaitingReview,
+                ]),
                 ..Default::default()
             };
             Ok(db::list_tasks(tx, &filter)?

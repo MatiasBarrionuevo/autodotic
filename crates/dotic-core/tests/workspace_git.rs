@@ -257,6 +257,7 @@ fn worktree_dir_slugs_project_name() {
         setup_command: None,
         setup_timeout_secs: 600,
         default_launcher_id: None,
+        review_agent_work: false,
         created_at: now,
         updated_at: now,
     };

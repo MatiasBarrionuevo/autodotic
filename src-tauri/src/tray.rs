@@ -36,7 +36,11 @@ fn to_approve(service: &Service) -> dotic_core::Result<usize> {
 
 pub fn counts(service: &Service, end_of_today: DateTime<Utc>) -> dotic_core::Result<TrayCounts> {
     let filter = TaskFilter {
-        status: Some(vec![Status::Open, Status::InProgress]),
+        status: Some(vec![
+            Status::Open,
+            Status::InProgress,
+            Status::AwaitingReview,
+        ]),
         due_before: Some(end_of_today),
         ..Default::default()
     };
@@ -181,7 +185,7 @@ mod tests {
         let def = CheckDef {
             command: Some("true".into()),
             working_dir: None,
-            schedule: Schedule::Interval { every_secs: 600 },
+            schedule: Some(Schedule::Interval { every_secs: 600 }),
             conditions: vec![],
             combinator: Combinator::All,
             notify_mode: NotifyMode::Always,
@@ -211,7 +215,7 @@ mod tests {
         let def = CheckDef {
             command: Some("true".into()),
             working_dir: None,
-            schedule: Schedule::Interval { every_secs: 600 },
+            schedule: Some(Schedule::Interval { every_secs: 600 }),
             conditions: vec![],
             combinator: Combinator::All,
             notify_mode: NotifyMode::Always,

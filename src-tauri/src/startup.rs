@@ -292,7 +292,7 @@ mod tests {
         let def = CheckDef {
             command: Some("echo hi".into()),
             working_dir: None,
-            schedule: Schedule::Interval { every_secs: 3600 },
+            schedule: Some(Schedule::Interval { every_secs: 3600 }),
             conditions: vec![],
             combinator: Combinator::All,
             notify_mode: NotifyMode::Always,
@@ -340,7 +340,7 @@ mod tests {
         let def = CheckDef {
             command: Some("echo hi".into()),
             working_dir: None,
-            schedule: Schedule::Interval { every_secs: 3600 },
+            schedule: Some(Schedule::Interval { every_secs: 3600 }),
             conditions: vec![],
             combinator: Combinator::All,
             notify_mode: NotifyMode::Always,

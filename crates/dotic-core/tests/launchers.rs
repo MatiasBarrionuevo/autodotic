@@ -35,6 +35,8 @@ fn base_task() -> Task {
         source: None,
         claim: None,
         handoff: HandoffInfo::default(),
+        pr_url: None,
+        review_required: false,
         created_at: t0(),
         updated_at: t0(),
     }
@@ -103,7 +105,7 @@ fn handoff_def(mode: NotifyMode, command: Option<&str>, launcher: Option<i64>) -
     CheckDef {
         command: command.map(Into::into),
         working_dir: None,
-        schedule: checks::Schedule::Interval { every_secs: 300 },
+        schedule: Some(checks::Schedule::Interval { every_secs: 300 }),
         conditions: vec![],
         combinator: checks::Combinator::All,
         notify_mode: mode,
@@ -139,6 +141,7 @@ fn task_and_check_new_fields_roundtrip() {
             let check = Check {
                 id: 0,
                 task_id: tid,
+                role: checks::CheckRole::Ready,
                 def: handoff_def(NotifyMode::OnMatchHandoff, Some("true"), Some(1)),
                 approval: ApprovalState::Pending,
                 approved_hash: None,
@@ -412,6 +415,7 @@ fn armed_by_check(
                 &Check {
                     id: 0,
                     task_id: tid,
+                    role: checks::CheckRole::Ready,
                     def: handoff_def(NotifyMode::OnMatchHandoff, Some("true"), Some(launcher)),
                     approval,
                     approved_hash: None,

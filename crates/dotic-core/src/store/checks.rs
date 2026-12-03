@@ -2,7 +2,7 @@
 //! changes approval state on its own; that is the service's job.
 
 use super::tasks::{actor_str, json_err, opt_ts, parse_actor, parse_ts, ts};
-use crate::checks::{ApprovalState, Check, CheckRun, StopReason};
+use crate::checks::{ApprovalState, Check, CheckRole, CheckRun, StopReason};
 use crate::error::{Error, Result};
 use rusqlite::{params, OptionalExtension, Row, Transaction};
 
@@ -29,6 +29,21 @@ fn parse_stop(s: &str) -> Result<StopReason> {
     })
 }
 
+fn role_str(r: CheckRole) -> &'static str {
+    match r {
+        CheckRole::Ready => "ready",
+        CheckRole::Done => "done",
+    }
+}
+
+fn parse_role(s: &str) -> Result<CheckRole> {
+    Ok(match s {
+        "ready" => CheckRole::Ready,
+        "done" => CheckRole::Done,
+        _ => return Err(Error::Invalid(format!("bad check role {s:?}"))),
+    })
+}
+
 fn parse_approval(s: &str) -> Result<ApprovalState> {
     Ok(match s {
         "pending" => ApprovalState::Pending,
@@ -39,12 +54,13 @@ fn parse_approval(s: &str) -> Result<ApprovalState> {
 }
 
 const CHECK_COLS: &str =
-    "id, task_id, def, approval, approved_hash, approved_at, proposed_by, paused, last_match, next_run_at, stopped_reason, run_requested";
+    "id, task_id, def, approval, approved_hash, approved_at, proposed_by, paused, last_match, next_run_at, stopped_reason, run_requested, role";
 
 fn row_to_check(r: &Row) -> Result<Check> {
     Ok(Check {
         id: r.get(0)?,
         task_id: r.get(1)?,
+        role: parse_role(&r.get::<_, String>(12)?)?,
         def: serde_json::from_str(&r.get::<_, String>(2)?).map_err(json_err)?,
         approval: parse_approval(&r.get::<_, String>(3)?)?,
         approved_hash: r.get(4)?,
@@ -66,8 +82,8 @@ fn row_to_check(r: &Row) -> Result<Check> {
 pub fn insert_check(tx: &Transaction, c: &Check) -> Result<i64> {
     tx.execute(
         "INSERT INTO checks (task_id, def, approval, approved_hash, approved_at, proposed_by, \
-         paused, last_match, next_run_at, stopped_reason, run_requested) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+         paused, last_match, next_run_at, stopped_reason, run_requested, role) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
         params![
             c.task_id,
             serde_json::to_string(&c.def).map_err(json_err)?,
@@ -80,6 +96,7 @@ pub fn insert_check(tx: &Transaction, c: &Check) -> Result<i64> {
             c.next_run_at.as_ref().map(ts),
             c.stopped_reason.map(stop_str),
             c.run_requested,
+            role_str(c.role),
         ],
     )?;
     Ok(tx.last_insert_rowid())
@@ -89,7 +106,7 @@ pub fn insert_check(tx: &Transaction, c: &Check) -> Result<i64> {
 pub fn update_check(tx: &Transaction, c: &Check) -> Result<()> {
     let n = tx.execute(
         "UPDATE checks SET def=?2, approval=?3, approved_hash=?4, approved_at=?5, proposed_by=?6, \
-         paused=?7, last_match=?8, next_run_at=?9, stopped_reason=?10, run_requested=?11 WHERE id=?1",
+         paused=?7, last_match=?8, next_run_at=?9, stopped_reason=?10, run_requested=?11, role=?12 WHERE id=?1",
         params![
             c.id,
             serde_json::to_string(&c.def).map_err(json_err)?,
@@ -102,6 +119,7 @@ pub fn update_check(tx: &Transaction, c: &Check) -> Result<()> {
             c.next_run_at.as_ref().map(ts),
             c.stopped_reason.map(stop_str),
             c.run_requested,
+            role_str(c.role),
         ],
     )?;
     if n == 0 {
@@ -117,11 +135,26 @@ pub fn get_check(tx: &Transaction, id: i64) -> Result<Option<Check>> {
         .transpose()
 }
 
-pub fn get_check_for_task(tx: &Transaction, task_id: i64) -> Result<Option<Check>> {
-    let sql = format!("SELECT {CHECK_COLS} FROM checks WHERE task_id = ?1");
-    tx.query_row(&sql, [task_id], |r| Ok(row_to_check(r)))
-        .optional()?
-        .transpose()
+pub fn get_check_for_task(
+    tx: &Transaction,
+    task_id: i64,
+    role: CheckRole,
+) -> Result<Option<Check>> {
+    let sql = format!("SELECT {CHECK_COLS} FROM checks WHERE task_id = ?1 AND role = ?2");
+    tx.query_row(&sql, params![task_id, role_str(role)], |r| {
+        Ok(row_to_check(r))
+    })
+    .optional()?
+    .transpose()
+}
+
+/// Every check of the task, ready before done.
+pub fn get_checks_for_task(tx: &Transaction, task_id: i64) -> Result<Vec<Check>> {
+    let sql =
+        format!("SELECT {CHECK_COLS} FROM checks WHERE task_id = ?1 ORDER BY role = 'done', id");
+    let mut stmt = tx.prepare(&sql)?;
+    let rows = stmt.query_map([task_id], |r| Ok(row_to_check(r)))?;
+    rows.map(|r| r?).collect()
 }
 
 /// Deletes the check; its runs go with it (`ON DELETE CASCADE`).

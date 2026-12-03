@@ -25,6 +25,8 @@ fn task(policy: AgentPolicy, status: Status, claim: Option<Claim>) -> Task {
         source: None,
         claim,
         handoff: Default::default(),
+        pr_url: None,
+        review_required: false,
         created_at: now(),
         updated_at: now(),
     }

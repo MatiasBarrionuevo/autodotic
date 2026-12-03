@@ -1,5 +1,6 @@
 pub mod checks;
 pub mod launchers;
+pub mod lifecycle;
 pub mod projects;
 pub mod proposals;
 pub mod tasks;
@@ -22,6 +23,7 @@ fn migrations() -> Migrations<'static> {
         M::up(include_str!("../../migrations/005_handoff.sql")),
         M::up(include_str!("../../migrations/006_edit_proposals.sql")),
         M::up(include_str!("../../migrations/007_launch_workspace.sql")),
+        M::up(include_str!("../../migrations/008_task_lifecycle.sql")),
     ])
 }
 
