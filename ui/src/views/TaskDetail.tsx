@@ -296,6 +296,7 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
             const t = v.trim();
             return t === (task.ticket ?? "") ? null : saveField({ ticket: t || null });
           }} />
+        {/* The key includes the lock so the field remounts (read-only, with its note) when a workspace appears or goes. */}
         <ErrorField key={`branch-${task.updated_at}-${workspaces.length > 0}`} label="Branch" value={task.branch ?? ""}
           readOnly={workspaces.length > 0}
           note={workspaces.length > 0 ? "In use by the workspace" : undefined}

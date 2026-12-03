@@ -5,7 +5,7 @@ import * as api from "./api";
 import App from "./App";
 import TaskDetail from "./views/TaskDetail";
 import { mkCheck, mkProposal } from "./fixtures";
-import type { CheckDto, PrInfo, Task, TaskDetailDto, TaskListItem } from "./types";
+import type { CheckDto, PrInfo, SimilarTask, Task, TaskDetailDto, TaskListItem } from "./types";
 
 vi.mock("./api", () => ({
   listTasks: vi.fn(),
@@ -130,6 +130,52 @@ describe("tasks UI", () => {
     );
     await waitFor(() => expect(input).toHaveValue(""));
     expect(await screen.findByRole("status")).toHaveTextContent("Added “Buy milk”");
+  });
+
+  it("quick_add_shows_up_to_three_similar_tasks_and_opens_one", async () => {
+    const user = userEvent.setup();
+    mocked.createTask.mockResolvedValue(task({ id: 40, title: "Fix login" }));
+    mocked.similarTasks.mockResolvedValue([27, 28, 29, 30].map((id) => (
+      { id, title: `Similar ${id}`, status: "open" as const, project: null, ticket: null })));
+    render(<App />);
+    await user.type(screen.getByLabelText("Quick add"), "Fix login{Enter}");
+    const status = await screen.findByRole("status");
+    await waitFor(() => expect(status).toHaveTextContent("Similar: #27 Similar 27"));
+    expect(screen.queryByRole("button", { name: "#30 Similar 30" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "#28 Similar 28" }));
+    await waitFor(() => expect(mocked.getTask).toHaveBeenCalledWith(28));
+  });
+
+  it("quick_add_shows_no_similar_line_when_empty_or_failed", async () => {
+    const user = userEvent.setup();
+    mocked.createTask.mockResolvedValue(task({ id: 40, title: "Fix login" }));
+    mocked.similarTasks.mockRejectedValue("boom");
+    render(<App />);
+    await user.type(screen.getByLabelText("Quick add"), "Fix login{Enter}");
+    const status = await screen.findByRole("status");
+    await waitFor(() => expect(mocked.similarTasks).toHaveBeenCalled());
+    expect(status).not.toHaveTextContent("Similar:");
+  });
+
+  it("a_stale_similar_lookup_does_not_overwrite_a_newer_add", async () => {
+    const user = userEvent.setup();
+    let resolveFirst!: (v: SimilarTask[]) => void;
+    mocked.createTask
+      .mockResolvedValueOnce(task({ id: 40, title: "First" }))
+      .mockResolvedValueOnce(task({ id: 41, title: "Second" }));
+    mocked.similarTasks
+      .mockImplementationOnce(() => new Promise((r) => { resolveFirst = r; }))
+      .mockResolvedValueOnce([]);
+    render(<App />);
+    const input = screen.getByLabelText("Quick add");
+    await user.type(input, "First{Enter}");
+    await waitFor(() => expect(mocked.similarTasks).toHaveBeenCalledTimes(1));
+    await user.type(input, "Second{Enter}");
+    await waitFor(() => expect(mocked.similarTasks).toHaveBeenCalledTimes(2));
+    resolveFirst([{ id: 27, title: "Old", status: "open", project: null, ticket: null }]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByRole("status")).toHaveTextContent("Added “Second”");
+    expect(screen.queryByText(/Similar:/)).not.toBeInTheDocument();
   });
 
   it("row_note_shows_the_ticket_before_the_project", async () => {

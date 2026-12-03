@@ -442,7 +442,7 @@ pub async fn create_task(
     Ok(t)
 }
 
-/// Possible duplicates of task `task_id` (at most 5), for the task panel.
+/// Possible duplicates of task `task_id` (at most 3), for the hint after quick add.
 #[tauri::command]
 pub async fn similar_tasks(
     state: State<'_, AppState>,

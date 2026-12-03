@@ -56,7 +56,7 @@ describe("TaskDetail agent fields", () => {
     expect(input).toHaveAttribute("placeholder", "Set your branch prefix in Settings");
   });
 
-  it("saves_a_ticket_and_clears_it_with_null", async () => {
+  it("saves_a_typed_ticket", async () => {
     const user = userEvent.setup();
     setup(mkTask({ id: 3, title: "Fix" }));
     const input = await screen.findByLabelText("Ticket");
@@ -73,6 +73,16 @@ describe("TaskDetail agent fields", () => {
     await waitFor(() => expect(mocked.updateTask).toHaveBeenCalledWith(3, { ticket: null }));
   });
 
+  it("a_generated_branch_shows_as_the_value_and_clearing_sends_null", async () => {
+    const user = userEvent.setup();
+    setup(mkTask({ id: 3, title: "Fix", branch: "mbarrionuevo/fix", branch_generated: true }));
+    const input = await screen.findByLabelText("Branch");
+    expect(input).toHaveValue("mbarrionuevo/fix");
+    await user.clear(input);
+    await user.tab();
+    await waitFor(() => expect(mocked.updateTask).toHaveBeenCalledWith(3, { branch: null }));
+  });
+
   it("saves_a_written_branch", async () => {
     const user = userEvent.setup();
     setup(mkTask({ id: 3, title: "Fix" }));
@@ -82,8 +92,8 @@ describe("TaskDetail agent fields", () => {
   });
 
   it("locked_branch_is_read_only_with_a_note", async () => {
-    setup(mkTask({ id: 3, title: "Fix", branch: "me/fix" }));
     mocked.taskWorkspaces.mockResolvedValue([mkWorkspace({ task_id: 3, branch: "me/fix" })]);
+    setup(mkTask({ id: 3, title: "Fix", branch: "me/fix" }));
     expect(await screen.findByText("In use by the workspace")).toBeInTheDocument();
     expect(screen.getByLabelText("Branch")).toHaveAttribute("readonly");
   });

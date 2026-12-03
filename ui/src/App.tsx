@@ -7,7 +7,7 @@ import QuickAdd from "./components/QuickAdd";
 import QuickJump from "./components/QuickJump";
 import SearchBox from "./components/SearchBox";
 import { isSearchQuery, searchTasks } from "./search";
-import type { PendingCheckDto, PendingProposalDto, Task, TaskListItem } from "./types";
+import type { PendingCheckDto, PendingProposalDto, SimilarTask, Task, TaskListItem } from "./types";
 import TaskDetail from "./views/TaskDetail";
 import TaskList, { filterTasks, TAB_HINT, TABS, type PendingInfo, type Tab } from "./views/TaskList";
 import "./styles.css";
@@ -37,6 +37,20 @@ export default function App() {
   const [version, setVersion] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [added, setAdded] = useState<Task | null>(null);
+  const [similar, setSimilar] = useState<SimilarTask[]>([]);
+  // Only the latest quick add's lookup may set `similar`.
+  const similarSeq = useRef(0);
+  async function lookupSimilar(t: Task | undefined) {
+    const seq = ++similarSeq.current;
+    setSimilar([]);
+    if (!t) return;
+    try {
+      const list = (await api.similarTasks(t.id)) ?? [];
+      if (seq === similarSeq.current) setSimilar(list);
+    } catch {
+      // A failed lookup shows nothing.
+    }
+  }
   const [query, setQuery] = useState("");
   const [jumpOpen, setJumpOpen] = useState(false);
   const quickAddRef = useRef<HTMLInputElement>(null);
@@ -187,15 +201,26 @@ export default function App() {
                 {!searching && <p className="view-hint">{TAB_HINT[tab]}</p>}
               </header>
               <SearchBox value={query} onChange={setQuery} />
-              <QuickAdd ref={quickAddRef} onOpenTask={openTask} onCreated={(t) => {
+              <QuickAdd ref={quickAddRef} onCreated={(t) => {
                 setAdded(t ?? null);
+                void lookupSimilar(t);
                 void refresh();
               }} />
               {added && (
                 <p className="added" role="status">
                   Added “{added.title}”{addedVisible ? "." : " to Open."}{" "}
                   <button className="link" onClick={() => openTask(added.id)}>Open it</button>{" "}
-                  <button className="link quiet" aria-label="Dismiss" onClick={() => setAdded(null)}>Dismiss</button>
+                  <button className="link quiet" aria-label="Dismiss" onClick={() => { similarSeq.current++; setSimilar([]); setAdded(null); }}>Dismiss</button>
+                  {similar.length > 0 && (
+                    <span className="similar">
+                      {" "}Similar:{" "}
+                      {similar.slice(0, 3).map((s) => (
+                        <button type="button" key={s.id} className="link" onClick={() => openTask(s.id)}>
+                          #{s.id} {s.title}
+                        </button>
+                      ))}
+                    </span>
+                  )}
                 </p>
               )}
               <TaskList
