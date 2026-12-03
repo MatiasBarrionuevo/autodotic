@@ -3,6 +3,7 @@
 //! branch; older ones detached). The
 //! user's own checkout is never modified.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -104,7 +105,13 @@ pub fn origin_url_blocking(repo: &Path) -> Option<String> {
 fn origin_url_with(shell: &str, repo: &Path, timeout: Duration) -> Option<String> {
     let (ok, out) = git_sync(
         shell,
-        &["-C", repo.to_str()?, "remote", "get-url", "origin"],
+        &[
+            OsStr::new("-C"),
+            repo.as_os_str(),
+            OsStr::new("remote"),
+            OsStr::new("get-url"),
+            OsStr::new("origin"),
+        ],
         timeout,
     )?;
     let url = out.trim().to_string();
@@ -121,13 +128,21 @@ pub fn check_ref_format_blocking(name: &str) -> Option<bool> {
 }
 
 fn check_ref_format_with(shell: &str, name: &str, timeout: Duration) -> Option<bool> {
-    let (ok, out) = git_sync(shell, &["check-ref-format", "--branch", name], timeout)?;
+    let (ok, out) = git_sync(
+        shell,
+        &[
+            OsStr::new("check-ref-format"),
+            OsStr::new("--branch"),
+            OsStr::new(name),
+        ],
+        timeout,
+    )?;
     Some(ok && out.trim_end_matches('\n') == name)
 }
 
 /// Runs git through the login shell and returns (exit 0?, stdout); `None` on
 /// spawn failure or timeout.
-fn git_sync(shell: &str, args: &[&str], timeout: Duration) -> Option<(bool, String)> {
+fn git_sync(shell: &str, args: &[&OsStr], timeout: Duration) -> Option<(bool, String)> {
     use std::io::Read;
     use std::process::{Command as StdCommand, Stdio};
     let mut child = StdCommand::new(shell)
@@ -963,5 +978,19 @@ mod origin_tests {
         assert_eq!(check_ref_format_with("/bin/sh", "@{-1}", t), Some(false));
         assert_eq!(check_ref_format_with("/nonexistent/shell", "mx/a", t), None);
         assert_eq!(check_ref_format_blocking("mx/ok"), Some(true));
+    }
+
+    #[test]
+    fn origin_url_works_for_a_non_utf8_repo_path() {
+        use std::os::unix::ffi::OsStrExt;
+        let d = tempfile::tempdir().unwrap();
+        let repo = d.path().join(std::ffi::OsStr::from_bytes(b"r\xff"));
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["remote", "add", "origin", "https://example.com/o/r.git"]);
+        assert_eq!(
+            origin_url_with("/bin/sh", &repo, Duration::from_secs(5)).as_deref(),
+            Some("https://example.com/o/r.git")
+        );
     }
 }

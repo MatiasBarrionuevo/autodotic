@@ -80,6 +80,16 @@ fn err(e: dotic_core::Error) -> String {
     e.to_string()
 }
 
+/// Runs blocking core work (database, possibly git) off the async threads.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> dotic_core::Result<T> + Send + 'static,
+) -> CmdResult<T> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err)
+}
+
 const HUMAN: Actor = Actor::Human;
 
 // ---- DTOs --------------------------------------------------------------
@@ -425,10 +435,9 @@ pub async fn create_task(
     state: State<'_, AppState>,
     input: NewTaskDto,
 ) -> CmdResult<Task> {
-    let t = state
-        .service
-        .create_task(&HUMAN, input.into())
-        .map_err(err)?;
+    // May run git (written-branch check): keep it off the async threads.
+    let service = state.service.clone();
+    let t = blocking(move || service.create_task(&HUMAN, input.into())).await?;
     publish_change(&app);
     Ok(t)
 }
@@ -449,10 +458,8 @@ pub async fn update_task(
     id: i64,
     patch: TaskPatchDto,
 ) -> CmdResult<Task> {
-    let t = state
-        .service
-        .update_task(&HUMAN, id, patch.into())
-        .map_err(err)?;
+    let service = state.service.clone();
+    let t = blocking(move || service.update_task(&HUMAN, id, patch.into())).await?;
     publish_change(&app);
     Ok(t)
 }
@@ -1065,13 +1072,24 @@ pub async fn set_settings(
     applied
         .save(&state.settings_path)
         .map_err(|e| format!("couldn't save settings: {e}"))?;
-    let owner_changed = applied.branch_owner != old.branch_owner;
+    let owner_changed = applied.owner_changed_from(&old);
     *lock(&state.settings) = applied;
     if owner_changed {
         // Generated branches follow the new prefix (written ones stay).
-        let n = state.service.on_owner_changed().map_err(err)?;
-        if n > 0 {
-            publish_change(&app);
+        // Clearing the owner leaves them as they are. The settings are
+        // already saved, so a failure here is logged and notified, never
+        // returned: that would read as a failed save and skip the port error.
+        let service = state.service.clone();
+        match blocking(move || service.on_owner_changed()).await {
+            Ok(0) => {}
+            Ok(_) => publish_change(&app),
+            Err(e) => {
+                eprintln!("settings: regenerating branches failed: {e}");
+                notifier::notify_system(
+                    &app,
+                    &format!("Settings saved, but updating branch names failed: {e}"),
+                );
+            }
         }
     }
     if let Some(msg) = port_error {

@@ -121,7 +121,7 @@ pub fn run_check_now(
 
 /// Reads the owner prefix live, so a Settings change applies without a
 /// restart; `None` while it is empty.
-fn branch_owner(settings: &Arc<Mutex<Settings>>) -> dotic_core::service::BranchOwner {
+pub(crate) fn branch_owner(settings: &Arc<Mutex<Settings>>) -> dotic_core::service::BranchOwner {
     let settings = settings.clone();
     Arc::new(move || {
         let owner = settings
@@ -197,6 +197,21 @@ mod tests {
             launch_at_login: false,
             ..Settings::default()
         }))
+    }
+
+    #[test]
+    fn branch_owner_closure_reads_settings_live() {
+        let s = settings(0);
+        let owner = branch_owner(&s);
+        assert_eq!(owner(), None, "empty owner is none");
+        s.lock().unwrap().branch_owner = "mx".into();
+        assert_eq!(
+            owner(),
+            Some("mx".into()),
+            "a change is seen without a restart"
+        );
+        s.lock().unwrap().branch_owner = String::new();
+        assert_eq!(owner(), None);
     }
 
     #[tokio::test]

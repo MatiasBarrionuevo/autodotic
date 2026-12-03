@@ -50,6 +50,11 @@ impl Settings {
         Ok(())
     }
 
+    /// Whether saving `self` over `old` must regenerate generated branches.
+    pub fn owner_changed_from(&self, old: &Settings) -> bool {
+        self.branch_owner != old.branch_owner
+    }
+
     /// The poll interval to use, never below the minimum even if the
     /// settings are corrupt, so a 0 cannot poll on every tick.
     pub fn effective_poll_minutes(&self) -> u64 {
@@ -184,5 +189,20 @@ mod tests {
         let s = Settings::load(&path);
         assert_eq!(s.branch_owner, "");
         assert_eq!(s.pr_poll_minutes, 30);
+    }
+
+    #[test]
+    fn owner_change_detected_only_on_actual_change() {
+        let a = Settings::default();
+        let b = Settings {
+            mcp_port: 1234,
+            ..Settings::default()
+        };
+        assert!(!b.owner_changed_from(&a));
+        let c = Settings {
+            branch_owner: "mx".into(),
+            ..Settings::default()
+        };
+        assert!(c.owner_changed_from(&a) && a.owner_changed_from(&c));
     }
 }
