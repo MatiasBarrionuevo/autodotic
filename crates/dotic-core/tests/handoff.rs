@@ -71,6 +71,9 @@ fn task(env: &Env, policy: AgentPolicy) -> i64 {
                 source: None,
                 agent_policy: Some(policy),
                 review_required: None,
+                ticket: None,
+                branch: None,
+                out_of_scope: String::new(),
             },
         )
         .unwrap()
@@ -279,6 +282,9 @@ fn set_handoff_without_default_is_invalid() {
                 source: None,
                 agent_policy: None,
                 review_required: None,
+                ticket: None,
+                branch: None,
+                out_of_scope: String::new(),
             },
         )
         .unwrap()
@@ -637,6 +643,9 @@ fn human_create_with_inline_check_on_disabled_launcher_creates_nothing() {
             source: None,
             agent_policy: Some(AgentPolicy::AgentOk),
             review_required: None,
+            ticket: None,
+            branch: None,
+            out_of_scope: String::new(),
         },
         Some((CheckRole::Ready, handoff_def(disabled.id))),
     );
@@ -661,6 +670,9 @@ fn inline_handoff_check_follows_set_check_approval_rules() {
         source: None,
         agent_policy: Some(AgentPolicy::AgentOk),
         review_required: None,
+        ticket: None,
+        branch: None,
+        out_of_scope: String::new(),
     };
     let (_, c) = env
         .svc
@@ -1212,6 +1224,9 @@ fn project_default_preferred_for_manual_handoff() {
                     source: None,
                     agent_policy: None,
                     review_required: None,
+                    ticket: None,
+                    branch: None,
+                    out_of_scope: String::new(),
                 },
             )
             .unwrap()
@@ -1273,6 +1288,9 @@ fn project_task(env: &Env, project: Option<&str>, policy: AgentPolicy) -> i64 {
                 source: None,
                 agent_policy: Some(policy),
                 review_required: None,
+                ticket: None,
+                branch: None,
+                out_of_scope: String::new(),
             },
         )
         .unwrap()

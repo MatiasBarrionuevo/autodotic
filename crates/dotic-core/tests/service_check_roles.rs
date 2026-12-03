@@ -66,6 +66,9 @@ fn task(env: &Env) -> i64 {
                 source: None,
                 agent_policy: None,
                 review_required: None,
+                ticket: None,
+                branch: None,
+                out_of_scope: String::new(),
             },
         )
         .unwrap()
@@ -198,6 +201,9 @@ fn commandless_ready_needs_blocker() {
                 source: None,
                 agent_policy: None,
                 review_required: None,
+                ticket: None,
+                branch: None,
+                out_of_scope: String::new(),
             },
             Some((CheckRole::Ready, handoff(None, env.l))),
         )

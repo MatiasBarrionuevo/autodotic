@@ -148,6 +148,9 @@ impl From<NewTaskDto> for NewTask {
             source: n.source,
             agent_policy: n.agent_policy,
             review_required: n.review_required,
+            ticket: None,
+            branch: None,
+            out_of_scope: String::new(),
         }
     }
 }
@@ -193,6 +196,9 @@ impl From<TaskPatchDto> for TaskPatch {
             status: p.status,
             pr_url: p.pr_url,
             review_required: p.review_required,
+            ticket: None,
+            branch: None,
+            out_of_scope: None,
         }
     }
 }

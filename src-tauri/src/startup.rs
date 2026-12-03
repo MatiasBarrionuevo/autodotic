@@ -242,6 +242,9 @@ mod tests {
                         source: None,
                         agent_policy: None,
                         review_required: None,
+                        ticket: None,
+                        branch: None,
+                        out_of_scope: String::new(),
                     },
                 )
                 .unwrap();
@@ -301,6 +304,9 @@ mod tests {
                     source: None,
                     agent_policy: None,
                     review_required: None,
+                    ticket: None,
+                    branch: None,
+                    out_of_scope: String::new(),
                 },
             )
             .unwrap();
@@ -354,6 +360,9 @@ mod tests {
             source: None,
             agent_policy: None,
             review_required: None,
+            ticket: None,
+            branch: None,
+            out_of_scope: String::new(),
         };
         let task = core.service.create_task(&Actor::Human, new).unwrap();
         let def = CheckDef {
@@ -432,6 +441,9 @@ mod tests {
                     source: None,
                     agent_policy: None,
                     review_required: None,
+                    ticket: None,
+                    branch: None,
+                    out_of_scope: String::new(),
                 },
             )
             .unwrap();

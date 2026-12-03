@@ -74,6 +74,9 @@ fn task(env: &Env, due_at: Option<DateTime<Utc>>) -> i64 {
                 source: None,
                 agent_policy: None,
                 review_required: None,
+                ticket: None,
+                branch: None,
+                out_of_scope: String::new(),
             },
         )
         .unwrap()
@@ -822,6 +825,9 @@ async fn project_change_after_arming_fails_the_launch() {
                 source: None,
                 agent_policy: Some(AgentPolicy::AgentOk),
                 review_required: None,
+                ticket: None,
+                branch: None,
+                out_of_scope: String::new(),
             },
         )
         .unwrap()

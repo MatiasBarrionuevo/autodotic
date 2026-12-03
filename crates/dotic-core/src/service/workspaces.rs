@@ -45,6 +45,11 @@ fn load_ws(tx: &Transaction, id: i64) -> Result<TaskWorkspace> {
     wdb::get_workspace(tx, id)?.ok_or(Error::NotFound)
 }
 
+/// While the task has a live workspace its branch can't change.
+pub(super) fn branch_locked(tx: &Transaction, task_id: i64) -> Result<bool> {
+    Ok(wdb::live_workspace_for_task(tx, task_id)?.is_some())
+}
+
 impl Service {
     /// The task's live workspace for `repo_path`, if any.
     pub fn live_workspace(&self, task_id: i64, repo_path: &str) -> Result<Option<TaskWorkspace>> {

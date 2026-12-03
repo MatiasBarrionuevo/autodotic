@@ -111,6 +111,9 @@ fn task(svc: &Service) -> i64 {
             source: None,
             agent_policy: None,
             review_required: None,
+            ticket: None,
+            branch: None,
+            out_of_scope: String::new(),
         },
     )
     .unwrap()

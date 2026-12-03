@@ -46,7 +46,10 @@ pub(crate) use lifecycle::{is_blocked, on_status_change, settle_review};
 pub use lifecycle::{BlockerView, CompleteOutcome, OriginResolver, TaskListEntry};
 mod proposals;
 pub use proposals::{ApproveAllResult, EditOutcome, ProposalView};
+mod fields;
 mod workspaces;
+pub(crate) use fields::ensure_branch;
+pub use fields::{BranchOwner, RefCheck};
 
 #[derive(Debug, Clone)]
 pub struct NewTask {
@@ -61,6 +64,11 @@ pub struct NewTask {
     /// `None` means the project's `review_agent_work` (off with no project).
     /// Agents can only turn it on.
     pub review_required: Option<bool>,
+    /// Trimmed and upper-cased (`pds-1` becomes `PDS-1`); empty means none.
+    pub ticket: Option<String>,
+    /// A written branch; `None` generates one when an owner is configured.
+    pub branch: Option<String>,
+    pub out_of_scope: String,
 }
 
 /// `Some` means "change this field"; the nested `Option` clears it with `Some(None)`.
@@ -78,6 +86,11 @@ pub struct TaskPatch {
     /// Any PR reference form; stored canonical. `Some(None)` unlinks it.
     pub pr_url: Option<Option<String>>,
     pub review_required: Option<bool>,
+    pub ticket: Option<Option<String>>,
+    /// A written branch; `Some(None)` clears it (a generated one replaces it
+    /// when an owner is configured).
+    pub branch: Option<Option<String>>,
+    pub out_of_scope: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -112,6 +125,10 @@ pub struct Service {
     launch_mcp_dir: Option<std::path::PathBuf>,
     /// Reads a repo's `origin` URL, for bare `#n` PR references.
     origin_resolver: Option<OriginResolver>,
+    /// Reads the branch owner from the settings; `None` until configured.
+    branch_owner: Option<BranchOwner>,
+    /// Runs `git check-ref-format --branch`; `None`: the pattern alone decides.
+    ref_check: Option<RefCheck>,
 }
 
 fn json(t: &Task) -> Result<serde_json::Value> {
@@ -223,6 +240,8 @@ impl Service {
             clock,
             launch_mcp_dir: None,
             origin_resolver: None,
+            branch_owner: None,
+            ref_check: None,
         }
     }
 
@@ -238,9 +257,11 @@ impl Service {
         self
     }
 
-    pub fn create_task(&self, actor: &Actor, input: NewTask) -> Result<Task> {
+    pub fn create_task(&self, actor: &Actor, mut input: NewTask) -> Result<Task> {
+        let owner = self.prepare_new(&mut input)?;
         let now = self.clock.now();
-        self.store.tx(|tx| insert_new_task(tx, actor, input, now))
+        self.store
+            .tx(|tx| insert_new_task(tx, actor, input, now, owner.as_deref()))
     }
 
     /// Creates a task and, when given, proposes its check in the same
@@ -248,15 +269,16 @@ impl Service {
     pub fn create_task_with_check(
         &self,
         actor: &Actor,
-        input: NewTask,
+        mut input: NewTask,
         check: Option<(CheckRole, CheckDef)>,
     ) -> Result<(Task, Option<Check>)> {
         if let Some((role, def)) = &check {
             validate(def, *role)?;
         }
+        let owner = self.prepare_new(&mut input)?;
         let now = self.clock.now();
         self.store.tx(|tx| {
-            let t = insert_new_task(tx, actor, input, now)?;
+            let t = insert_new_task(tx, actor, input, now, owner.as_deref())?;
             let c = match check {
                 Some((role, def)) => Some(put_check(tx, actor, t.id, role, def, now)?),
                 None => None,
@@ -266,9 +288,11 @@ impl Service {
     }
 
     pub fn update_task(&self, actor: &Actor, id: i64, patch: TaskPatch) -> Result<Task> {
-        let patch = self.canonical_patch(id, patch)?;
+        let mut patch = self.canonical_patch(id, patch)?;
+        let owner = self.prepare_patch(id, &mut patch)?;
         let now = self.clock.now();
-        self.store.tx(|tx| update_in_tx(tx, actor, id, patch, now))
+        self.store
+            .tx(|tx| update_in_tx(tx, actor, id, patch, now, owner.as_deref()))
     }
 
     pub fn add_comment(&self, actor: &Actor, id: i64, text: String) -> Result<Comment> {
@@ -947,6 +971,7 @@ fn update_in_tx(
     id: i64,
     patch: TaskPatch,
     now: DateTime<Utc>,
+    owner: Option<&str>,
 ) -> Result<Task> {
     if matches!(&patch.title, Some(t) if t.trim().is_empty()) {
         return Err(Error::Invalid("title must not be empty".into()));
@@ -963,6 +988,9 @@ fn update_in_tx(
         status,
         pr_url,
         review_required,
+        ticket,
+        branch,
+        out_of_scope,
     } = &patch;
     if title.is_none()
         && notes.is_none()
@@ -975,6 +1003,9 @@ fn update_in_tx(
         && status.is_none()
         && pr_url.is_none()
         && review_required.is_none()
+        && ticket.is_none()
+        && branch.is_none()
+        && out_of_scope.is_none()
     {
         return Err(Error::Invalid("empty patch".into()));
     }
@@ -1013,6 +1044,15 @@ fn update_in_tx(
     if patch.review_required.is_some() {
         actions.push(Action::Edit(EditField::ReviewRequired));
     }
+    if patch.ticket.is_some() {
+        actions.push(Action::Edit(EditField::Ticket));
+    }
+    if patch.branch.is_some() {
+        actions.push(Action::Edit(EditField::Branch));
+    }
+    if patch.out_of_scope.is_some() {
+        actions.push(Action::Edit(EditField::OutOfScope));
+    }
     // Authorize everything before writing anything.
     for a in &actions {
         authorize(actor, Some(&before), a, now)?;
@@ -1027,6 +1067,7 @@ fn update_in_tx(
     let holds = holds_claim(actor, &before, now);
     let patch_status_set = patch.status.is_some();
     let mut t = before.clone();
+    let follow = fields::apply_patch(tx, &before, &mut t, &patch, owner)?;
     if let Some(v) = patch.title {
         t.title = v.trim().to_string();
     }
@@ -1081,8 +1122,11 @@ fn update_in_tx(
         renew(&mut t, now);
     }
     t.updated_at = now;
-    db::update_task(tx, &t)?;
     log(tx, actor, id, "updated", Some(&before), Some(&t), now)?;
+    if follow {
+        fields::follow_rules(tx, &mut t, owner, now)?;
+    }
+    db::update_task(tx, &t)?;
     lifecycle::on_status_change(tx, &before, &t, now)?;
     if t.status == Status::AwaitingReview && before.status != Status::AwaitingReview {
         lifecycle::enter_review(tx, actor, &before, &mut t, now)?;
@@ -1113,10 +1157,18 @@ fn insert_new_task(
     actor: &Actor,
     input: NewTask,
     now: DateTime<Utc>,
+    owner: Option<&str>,
 ) -> Result<Task> {
     let title = input.title.trim().to_string();
     if title.is_empty() {
         return Err(Error::Invalid("title must not be empty".into()));
+    }
+    // Checked again here: the holder can have changed since `prepare_new`.
+    let ticket = fields::ticket_input(input.ticket.as_deref())?;
+    let branch = fields::branch_input(input.branch.as_deref());
+    if let Some(b) = &branch {
+        fields::check_written(b, owner, ticket.as_deref())?;
+        fields::check_holder(tx, b, 0)?;
     }
     let policy = match actor {
         Actor::Human => input.agent_policy.unwrap_or(AgentPolicy::HumanOnly),
@@ -1140,10 +1192,10 @@ fn insert_new_task(
         review_required: false,
         pr_linked_at: None,
         pr_linked_by: None,
-        ticket: None,
-        branch: None,
+        ticket,
+        branch,
         branch_generated: false,
-        out_of_scope: String::new(),
+        out_of_scope: input.out_of_scope,
         created_at: now,
         updated_at: now,
     };
@@ -1156,6 +1208,11 @@ fn insert_new_task(
         (_, None) => project_default,
     };
     t.id = db::insert_task(tx, &t)?;
+    // The id-dependent fallbacks (`task-<id>`, `-<id>`) need the id.
+    if let (None, Some(owner)) = (&t.branch, owner) {
+        ensure_branch(tx, &mut t, owner)?;
+        db::update_task(tx, &t)?;
+    }
     log(tx, actor, t.id, "created", None, Some(&t), now)?;
     Ok(t)
 }

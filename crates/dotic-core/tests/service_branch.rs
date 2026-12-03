@@ -1,0 +1,564 @@
+//! Ticket, branch and out_of_scope on create and update: generation,
+//! validation, one task per branch, regeneration and the workspace lock.
+
+use chrono::{TimeZone, Utc};
+use dotic_core::service::*;
+use dotic_core::*;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+const OWNER: &str = "mbarrionuevo";
+const LOCKED: &str = "the branch is in use by the task's workspace; remove the workspace first";
+
+struct Env {
+    svc: Service,
+    owner: Arc<Mutex<Option<String>>>,
+    refs: Arc<Mutex<Option<bool>>>,
+}
+
+fn env_with(owner: Option<&str>) -> Env {
+    let t0 = Utc.with_ymd_and_hms(2026, 12, 3, 9, 0, 0).unwrap();
+    let clock = Arc::new(FakeClock::new(t0));
+    let owner = Arc::new(Mutex::new(owner.map(str::to_string)));
+    let refs = Arc::new(Mutex::new(Some(true)));
+    let (o, r) = (owner.clone(), refs.clone());
+    let svc = Service::new(Arc::new(Store::open_in_memory().unwrap()), clock)
+        .with_branch_owner(Arc::new(move || o.lock().unwrap().clone()))
+        .with_ref_check(Arc::new(move |_: &str| *r.lock().unwrap()));
+    Env { svc, owner, refs }
+}
+
+fn env() -> Env {
+    env_with(Some(OWNER))
+}
+
+fn h() -> Actor {
+    Actor::Human
+}
+
+fn agent() -> Actor {
+    Actor::Agent("cc".into())
+}
+
+fn nt(title: &str) -> NewTask {
+    NewTask {
+        title: title.into(),
+        notes: String::new(),
+        due_at: None,
+        remind_at: None,
+        project: None,
+        tags: vec![],
+        source: None,
+        agent_policy: None,
+        review_required: None,
+        ticket: None,
+        branch: None,
+        out_of_scope: String::new(),
+    }
+}
+
+fn ticketed(title: &str, ticket: &str) -> NewTask {
+    NewTask {
+        ticket: Some(ticket.into()),
+        ..nt(title)
+    }
+}
+
+fn written(title: &str, ticket: Option<&str>, branch: &str) -> NewTask {
+    NewTask {
+        ticket: ticket.map(str::to_string),
+        branch: Some(branch.into()),
+        ..nt(title)
+    }
+}
+
+fn invalid<T: std::fmt::Debug>(r: Result<T>) -> String {
+    match r {
+        Err(Error::Invalid(m)) => m,
+        other => panic!("expected Invalid, got {other:?}"),
+    }
+}
+
+fn count(e: &Env) -> usize {
+    e.svc.list_tasks(&h(), TaskFilter::default()).unwrap().len()
+}
+
+fn get(e: &Env, id: i64) -> Task {
+    e.svc.get_task(&h(), id).unwrap().task
+}
+
+fn branch_sets(e: &Env, id: i64) -> Vec<ActivityEntry> {
+    e.svc
+        .get_task(&h(), id)
+        .unwrap()
+        .activity
+        .into_iter()
+        .filter(|a| a.action == "branch_set")
+        .collect()
+}
+
+fn set_ticket(e: &Env, id: i64, ticket: Option<&str>) -> Result<Task> {
+    e.svc.update_task(
+        &h(),
+        id,
+        TaskPatch {
+            ticket: Some(ticket.map(str::to_string)),
+            ..Default::default()
+        },
+    )
+}
+
+fn set_branch(e: &Env, id: i64, branch: &str) -> Result<Task> {
+    e.svc.update_task(
+        &h(),
+        id,
+        TaskPatch {
+            branch: Some(Some(branch.into())),
+            ..Default::default()
+        },
+    )
+}
+
+/// Records a live workspace for the task (no git involved).
+fn lock(e: &Env, task_id: i64, label: &str) -> i64 {
+    let p = e
+        .svc
+        .create_project(
+            &h(),
+            ProjectInput {
+                name: format!("P-{label}"),
+                repo_path: None,
+                base_branch: None,
+                extra_dirs: vec![],
+                setup_command: None,
+                setup_timeout_secs: None,
+                default_launcher_id: None,
+                review_agent_work: None,
+            },
+        )
+        .unwrap();
+    let plan = WorkspacePlan {
+        project_id: p.id,
+        repo_path: format!("/tmp/repo-{label}"),
+        base_branch: None,
+        setup_command: None,
+        setup_timeout_secs: 600,
+    };
+    e.svc
+        .begin_workspace(
+            task_id,
+            &plan,
+            Path::new(&format!("/tmp/wt-{label}")),
+            "main",
+        )
+        .unwrap()
+        .id
+}
+
+#[test]
+fn create_generates_branch() {
+    let e = env();
+    let t = e
+        .svc
+        .create_task(&h(), ticketed("Fix login error", "pds-1"))
+        .unwrap();
+    assert_eq!(t.ticket.as_deref(), Some("PDS-1"));
+    assert_eq!(
+        t.branch.as_deref(),
+        Some("mbarrionuevo/PDS-1_fix-login-error")
+    );
+    assert!(t.branch_generated);
+    let stored = get(&e, t.id);
+    assert_eq!(stored.branch, t.branch);
+    assert!(stored.branch_generated);
+    // The created snapshot carries the branch.
+    let detail = e.svc.get_task(&h(), t.id).unwrap();
+    let created = detail
+        .activity
+        .iter()
+        .find(|a| a.action == "created")
+        .unwrap();
+    assert_eq!(
+        created.after.as_ref().unwrap()["branch"],
+        "mbarrionuevo/PDS-1_fix-login-error"
+    );
+}
+
+#[test]
+fn ticket_is_validated_and_out_of_scope_stored() {
+    let e = env();
+    let m = invalid(e.svc.create_task(&h(), ticketed("x", "nope")));
+    assert!(m.contains("PDS-123"), "{m}");
+    assert_eq!(count(&e), 0);
+    let t = e
+        .svc
+        .create_task(
+            &agent(),
+            NewTask {
+                out_of_scope: "don't touch the API".into(),
+                ..ticketed("y", " abc-12 ")
+            },
+        )
+        .unwrap();
+    assert_eq!(t.ticket.as_deref(), Some("ABC-12"));
+    assert_eq!(get(&e, t.id).out_of_scope, "don't touch the API");
+    let t = e
+        .svc
+        .update_task(
+            &h(),
+            t.id,
+            TaskPatch {
+                out_of_scope: Some("only the UI".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(t.out_of_scope, "only the UI");
+    let m = invalid(set_ticket(&e, t.id, Some("12-ABC")));
+    assert!(m.contains("PDS-123"), "{m}");
+}
+
+#[test]
+fn generated_branch_for_symbol_only_title() {
+    let e = env();
+    let t = e.svc.create_task(&h(), nt("🔥🔥")).unwrap();
+    assert_eq!(t.branch, Some(format!("{OWNER}/task-{}", t.id)));
+    assert!(t.branch_generated);
+}
+
+#[test]
+fn no_owner_leaves_branch_empty() {
+    let e = env_with(None);
+    let t = e
+        .svc
+        .create_task(&h(), ticketed("Fix login error", "pds-1"))
+        .unwrap();
+    assert_eq!(t.branch, None);
+    assert!(!t.branch_generated);
+    assert_eq!(t.ticket.as_deref(), Some("PDS-1"));
+    // An invalid configured owner counts as none.
+    *e.owner.lock().unwrap() = Some("M/x".into());
+    assert_eq!(e.svc.branch_owner(), None);
+    let t = e.svc.create_task(&h(), nt("Other")).unwrap();
+    assert_eq!(t.branch, None);
+}
+
+#[test]
+fn written_branch_without_owner_refused() {
+    let e = env_with(None);
+    let m = invalid(
+        e.svc
+            .create_task(&h(), written("x", None, "mbarrionuevo/x")),
+    );
+    assert!(
+        m.contains("Set your branch prefix in Settings first."),
+        "{m}"
+    );
+    assert_eq!(count(&e), 0);
+    let t = e.svc.create_task(&h(), nt("x")).unwrap();
+    let m = invalid(set_branch(&e, t.id, "mbarrionuevo/x"));
+    assert!(
+        m.contains("Set your branch prefix in Settings first."),
+        "{m}"
+    );
+}
+
+#[test]
+fn written_branch_validated() {
+    let e = env();
+    // Ticket mismatch.
+    invalid(
+        e.svc
+            .create_task(&h(), written("x", Some("PDS-1"), "mbarrionuevo/PDS-2_x")),
+    );
+    // Wrong owner, bad characters.
+    invalid(e.svc.create_task(&h(), written("x", None, "someone/x")));
+    invalid(
+        e.svc
+            .create_task(&h(), written("x", None, "mbarrionuevo/Bad_Name")),
+    );
+    assert_eq!(count(&e), 0);
+    // A valid written branch is kept as written.
+    let t = e
+        .svc
+        .create_task(&h(), written("x", Some("PDS-1"), " mbarrionuevo/PDS-1_x "))
+        .unwrap();
+    assert_eq!(t.branch.as_deref(), Some("mbarrionuevo/PDS-1_x"));
+    assert!(!t.branch_generated);
+    // No ticket part is fine even when the task has a ticket.
+    e.svc
+        .create_task(&h(), written("x", Some("PDS-1"), "mbarrionuevo/plain"))
+        .unwrap();
+    // git rejects it.
+    *e.refs.lock().unwrap() = Some(false);
+    invalid(
+        e.svc
+            .create_task(&h(), written("x", None, "mbarrionuevo/y")),
+    );
+    assert_eq!(count(&e), 2);
+    invalid(set_branch(&e, t.id, "mbarrionuevo/y"));
+    // git can't run: the pattern alone decides.
+    *e.refs.lock().unwrap() = None;
+    e.svc
+        .create_task(&h(), written("x", None, "mbarrionuevo/z"))
+        .unwrap();
+    invalid(
+        e.svc
+            .create_task(&h(), written("x", None, "mbarrionuevo/Z")),
+    );
+    assert_eq!(count(&e), 3);
+    let t = set_branch(&e, t.id, "mbarrionuevo/PDS-1_y").unwrap();
+    assert_eq!(t.branch.as_deref(), Some("mbarrionuevo/PDS-1_y"));
+}
+
+#[test]
+fn written_branch_taken_refused() {
+    let e = env();
+    let a = e
+        .svc
+        .create_task(&h(), written("a", None, "mbarrionuevo/shared"))
+        .unwrap();
+    let m = invalid(
+        e.svc
+            .create_task(&h(), written("b", None, "mbarrionuevo/shared")),
+    );
+    assert!(
+        m.contains(&format!("#{} already uses this branch", a.id)),
+        "{m}"
+    );
+    assert_eq!(count(&e), 1);
+    let b = e.svc.create_task(&h(), nt("b")).unwrap();
+    let m = invalid(set_branch(&e, b.id, "mbarrionuevo/shared"));
+    assert!(
+        m.contains(&format!("#{} already uses this branch", a.id)),
+        "{m}"
+    );
+    // A cancelled task doesn't hold its branch.
+    e.svc
+        .update_task(
+            &h(),
+            a.id,
+            TaskPatch {
+                status: Some(Status::Cancelled),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let b = set_branch(&e, b.id, "mbarrionuevo/shared").unwrap();
+    assert_eq!(b.branch.as_deref(), Some("mbarrionuevo/shared"));
+}
+
+#[test]
+fn generated_collision_gets_id_suffix() {
+    let e = env();
+    let a = e.svc.create_task(&h(), nt("Fix login error")).unwrap();
+    assert_eq!(a.branch.as_deref(), Some("mbarrionuevo/fix-login-error"));
+    let b = e.svc.create_task(&h(), nt("Fix login error")).unwrap();
+    assert_eq!(b.branch, Some(format!("{OWNER}/fix-login-error-{}", b.id)));
+    assert!(b.branch_generated);
+}
+
+#[test]
+fn ticket_change_regenerates_generated_branch() {
+    let e = env();
+    let t = e
+        .svc
+        .create_task(&h(), ticketed("Fix login error", "PDS-1"))
+        .unwrap();
+    let t = set_ticket(&e, t.id, Some("pds-2")).unwrap();
+    assert_eq!(t.ticket.as_deref(), Some("PDS-2"));
+    assert_eq!(
+        t.branch.as_deref(),
+        Some("mbarrionuevo/PDS-2_fix-login-error")
+    );
+    assert!(t.branch_generated);
+    assert_eq!(get(&e, t.id).branch, t.branch);
+    let sets = branch_sets(&e, t.id);
+    assert_eq!(sets.len(), 1);
+    assert_eq!(sets[0].actor, Actor::System);
+    assert_eq!(
+        sets[0].before.as_ref().unwrap()["branch"],
+        "mbarrionuevo/PDS-1_fix-login-error"
+    );
+    assert_eq!(
+        sets[0].after.as_ref().unwrap()["branch"],
+        "mbarrionuevo/PDS-2_fix-login-error"
+    );
+    // Clearing the ticket drops it from the branch.
+    let t = set_ticket(&e, t.id, None).unwrap();
+    assert_eq!(t.ticket, None);
+    assert_eq!(t.branch.as_deref(), Some("mbarrionuevo/fix-login-error"));
+    // Setting the same ticket again changes nothing.
+    let t = set_ticket(&e, t.id, Some("PDS-3")).unwrap();
+    let again = set_ticket(&e, t.id, Some("pds-3")).unwrap();
+    assert_eq!(again.branch, t.branch);
+    assert_eq!(branch_sets(&e, t.id).len(), 3);
+}
+
+#[test]
+fn ticket_change_keeps_written_branch() {
+    let e = env();
+    let t = e
+        .svc
+        .create_task(
+            &h(),
+            written("x", Some("PDS-1"), "mbarrionuevo/PDS-1_custom"),
+        )
+        .unwrap();
+    // Never refused because of the branch.
+    let t = set_ticket(&e, t.id, Some("PDS-2")).unwrap();
+    assert_eq!(t.ticket.as_deref(), Some("PDS-2"));
+    assert_eq!(t.branch.as_deref(), Some("mbarrionuevo/PDS-1_custom"));
+    assert!(!t.branch_generated);
+    assert!(branch_sets(&e, t.id).is_empty());
+}
+
+#[test]
+fn on_owner_changed_regenerates_unlocked_generated() {
+    let e = env();
+    let a = e
+        .svc
+        .create_task(&h(), ticketed("Fix login error", "PDS-1"))
+        .unwrap();
+    let b = e
+        .svc
+        .create_task(&h(), written("b", None, "mbarrionuevo/written-one"))
+        .unwrap();
+    let c = e.svc.create_task(&h(), nt("Locked one")).unwrap();
+    lock(&e, c.id, "c");
+    let d = e.svc.create_task(&h(), nt("Done one")).unwrap();
+    e.svc.complete_task(&h(), d.id).unwrap();
+    *e.owner.lock().unwrap() = Some("newowner".into());
+    assert_eq!(e.svc.on_owner_changed().unwrap(), 1);
+    let a2 = get(&e, a.id);
+    assert_eq!(a2.branch.as_deref(), Some("newowner/PDS-1_fix-login-error"));
+    assert!(a2.branch_generated);
+    let sets = branch_sets(&e, a.id);
+    assert_eq!(sets.len(), 1);
+    assert_eq!(sets[0].actor, Actor::System);
+    assert_eq!(get(&e, b.id).branch, b.branch);
+    assert_eq!(get(&e, c.id).branch, c.branch);
+    assert_eq!(get(&e, d.id).branch, d.branch);
+    // Nothing left to do: idempotent.
+    assert_eq!(e.svc.on_owner_changed().unwrap(), 0);
+    // No owner: nothing changes.
+    *e.owner.lock().unwrap() = None;
+    assert_eq!(e.svc.on_owner_changed().unwrap(), 0);
+    assert_eq!(get(&e, a.id).branch, a2.branch);
+}
+
+#[test]
+fn title_edit_keeps_branch() {
+    let e = env();
+    let t = e.svc.create_task(&h(), nt("Fix login error")).unwrap();
+    let t2 = e
+        .svc
+        .update_task(
+            &h(),
+            t.id,
+            TaskPatch {
+                title: Some("Something else entirely".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(t2.branch, t.branch);
+    assert!(t2.branch_generated);
+    assert!(branch_sets(&e, t.id).is_empty());
+}
+
+#[test]
+fn branch_locked_while_workspace_live() {
+    let e = env();
+    let t = e
+        .svc
+        .create_task(&h(), ticketed("Fix login error", "PDS-1"))
+        .unwrap();
+    let ws = lock(&e, t.id, "lock");
+    let m = invalid(set_branch(&e, t.id, "mbarrionuevo/other"));
+    assert!(m.contains(LOCKED), "{m}");
+    // Writing the branch it already has is no change, so no refusal.
+    set_branch(&e, t.id, "mbarrionuevo/PDS-1_fix-login-error").unwrap();
+    let t2 = set_ticket(&e, t.id, Some("PDS-9")).unwrap();
+    assert_eq!(t2.ticket.as_deref(), Some("PDS-9"));
+    assert_eq!(t2.branch, t.branch);
+    assert!(branch_sets(&e, t.id).is_empty());
+    e.svc.remove_workspace_manually(&h(), ws).unwrap();
+    let t3 = set_branch(&e, t.id, "mbarrionuevo/other").unwrap();
+    assert_eq!(t3.branch.as_deref(), Some("mbarrionuevo/other"));
+    assert!(!t3.branch_generated);
+}
+
+#[test]
+fn agent_edits_follow_notes_rules() {
+    let e = env();
+    let id = e
+        .svc
+        .create_task(
+            &h(),
+            NewTask {
+                agent_policy: Some(AgentPolicy::AgentOk),
+                ..nt("Agent work")
+            },
+        )
+        .unwrap()
+        .id;
+    let a = agent();
+    // Like notes: an agent needs the claim on an agent-ok task.
+    assert!(matches!(
+        e.svc.update_task(
+            &a,
+            id,
+            TaskPatch {
+                ticket: Some(Some("PDS-4".into())),
+                ..Default::default()
+            }
+        ),
+        Err(Error::Forbidden(_))
+    ));
+    e.svc.claim_task(&a, id).unwrap();
+    let out = e
+        .svc
+        .edit_task(
+            &a,
+            id,
+            TaskPatch {
+                ticket: Some(Some("pds-4".into())),
+                branch: Some(Some("mbarrionuevo/PDS-4_agent-branch".into())),
+                out_of_scope: Some("no refactors".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let EditOutcome::Applied(t) = out else {
+        panic!("expected a direct edit")
+    };
+    assert_eq!(t.ticket.as_deref(), Some("PDS-4"));
+    assert_eq!(t.branch.as_deref(), Some("mbarrionuevo/PDS-4_agent-branch"));
+    assert!(!t.branch_generated);
+    assert_eq!(t.out_of_scope, "no refactors");
+
+    // Human-only (proposals asserted in Task 4): never applied directly.
+    let ho = e.svc.create_task(&a, nt("Human only")).unwrap();
+    for patch in [
+        TaskPatch {
+            ticket: Some(Some("PDS-5".into())),
+            ..Default::default()
+        },
+        TaskPatch {
+            out_of_scope: Some("x".into()),
+            notes: Some("n".into()),
+            ..Default::default()
+        },
+        TaskPatch {
+            branch: Some(Some("mbarrionuevo/other".into())),
+            ..Default::default()
+        },
+    ] {
+        let _ = e.svc.edit_task(&a, ho.id, patch);
+        let now = get(&e, ho.id);
+        assert_eq!(now.ticket, None);
+        assert_eq!(now.branch, ho.branch);
+        assert_eq!(now.out_of_scope, "");
+    }
+}

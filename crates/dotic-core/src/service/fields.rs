@@ -1,0 +1,274 @@
+//! Ticket, branch and out_of_scope: the checks and generation that need the
+//! store or the settings. The pure naming rules live in [`crate::branch`].
+//!
+//! A written branch is checked twice: before the transaction (pattern, holder,
+//! then `git check-ref-format`, which shells out) and again inside it (pattern
+//! and holder, which is what counts if another call raced this one).
+
+use super::{load, log, workspaces::branch_locked, NewTask, Service, TaskPatch};
+use crate::branch;
+use crate::store::tasks as db;
+use crate::{Actor, Error, Result, Status, Task, TaskFilter};
+use chrono::{DateTime, Utc};
+use rusqlite::Transaction;
+use std::sync::Arc;
+
+/// Reads the configured branch owner (the prefix before `/`); `None` or an
+/// invalid value means none is set.
+pub type BranchOwner = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
+/// `git check-ref-format --branch <name>`: `Some(ok)`, or `None` when git
+/// couldn't run (the pattern alone decides then).
+pub type RefCheck = Arc<dyn Fn(&str) -> Option<bool> + Send + Sync>;
+
+pub(super) const LOCKED: &str =
+    "the branch is in use by the task's workspace; remove the workspace first";
+const NO_OWNER: &str = "Set your branch prefix in Settings first.";
+
+/// A ticket as given: trimmed and upper-cased; empty means none.
+pub(super) fn ticket_input(v: Option<&str>) -> Result<Option<String>> {
+    match v.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(None),
+        Some(s) => branch::normalize_ticket(s)
+            .map(Some)
+            .map_err(Error::Invalid),
+    }
+}
+
+/// A written branch as given: trimmed; empty means none.
+pub(super) fn branch_input(v: Option<&str>) -> Option<String> {
+    v.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// The owner and pattern checks of a written branch.
+pub(super) fn check_written(name: &str, owner: Option<&str>, ticket: Option<&str>) -> Result<()> {
+    let Some(owner) = owner else {
+        return Err(Error::Invalid(NO_OWNER.into()));
+    };
+    branch::check_pattern(name, owner, ticket).map_err(Error::Invalid)
+}
+
+/// One task per branch (cancelled tasks don't count).
+pub(super) fn check_holder(tx: &Transaction, name: &str, task_id: i64) -> Result<()> {
+    match db::branch_holder(tx, name, task_id)? {
+        Some(other) => Err(Error::Invalid(format!("#{other} already uses this branch"))),
+        None => Ok(()),
+    }
+}
+
+/// The ticket part of a branch (`owner/PDS-1_slug` gives `PDS-1`).
+fn ticket_part(name: &str) -> Option<&str> {
+    let (t, _) = name.split_once('/')?.1.split_once('_')?;
+    branch::normalize_ticket(t)
+        .ok()
+        .filter(|n| n == t)
+        .map(|_| t)
+}
+
+/// A generated branch no longer reflects the owner or the task's ticket.
+/// The slug isn't compared: title edits never move a branch.
+fn stale_generated(name: &str, owner: &str, ticket: Option<&str>) -> bool {
+    !name.starts_with(&format!("{owner}/")) || ticket_part(name) != ticket
+}
+
+/// Generates the branch when the task has none, and regenerates a generated
+/// one whose owner or ticket part is stale. A written branch, and any branch
+/// while the task has a live workspace, is left alone. A generated name
+/// another task holds gets `-<id>`. Doesn't write the task.
+pub(crate) fn ensure_branch(tx: &Transaction, t: &mut Task, owner: &str) -> Result<()> {
+    match &t.branch {
+        None => {}
+        Some(b) if t.branch_generated && stale_generated(b, owner, t.ticket.as_deref()) => {}
+        Some(_) => return Ok(()),
+    }
+    if branch_locked(tx, t.id)? {
+        return Ok(());
+    }
+    let mut name = branch::generate(owner, t.ticket.as_deref(), &t.title, t.id);
+    if db::branch_holder(tx, &name, t.id)?.is_some() {
+        name = branch::with_suffix(&name, t.id);
+    }
+    t.branch = Some(name);
+    t.branch_generated = true;
+    Ok(())
+}
+
+/// Applies a patch's ticket, branch and out_of_scope to `t` (which starts as
+/// `before` plus the patch's other fields). Returns whether the branch must
+/// follow the rules afterwards (a generated branch whose ticket changed, or
+/// a cleared branch).
+pub(super) fn apply_patch(
+    tx: &Transaction,
+    before: &Task,
+    t: &mut Task,
+    patch: &TaskPatch,
+    owner: Option<&str>,
+) -> Result<bool> {
+    if let Some(v) = &patch.ticket {
+        t.ticket = ticket_input(v.as_deref())?;
+    }
+    if let Some(v) = &patch.out_of_scope {
+        t.out_of_scope = v.clone();
+    }
+    let mut cleared = false;
+    if let Some(v) = &patch.branch {
+        let b = branch_input(v.as_deref());
+        if b != before.branch {
+            if branch_locked(tx, t.id)? {
+                return Err(Error::Invalid(LOCKED.into()));
+            }
+            if let Some(name) = &b {
+                check_written(name, owner, t.ticket.as_deref())?;
+                check_holder(tx, name, t.id)?;
+            }
+            cleared = b.is_none();
+            t.branch = b;
+            t.branch_generated = false;
+        }
+    }
+    Ok(cleared || (t.branch_generated && t.ticket != before.ticket))
+}
+
+/// Runs [`ensure_branch`] when an owner is set and logs `branch_set` by the
+/// app when the branch changed. Doesn't write the task.
+pub(super) fn follow_rules(
+    tx: &Transaction,
+    t: &mut Task,
+    owner: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let Some(owner) = owner else { return Ok(()) };
+    let before = t.clone();
+    ensure_branch(tx, t, owner)?;
+    if t.branch != before.branch {
+        log(
+            tx,
+            &Actor::System,
+            t.id,
+            "branch_set",
+            Some(&before),
+            Some(t),
+            now,
+        )?;
+    }
+    Ok(())
+}
+
+impl Service {
+    /// Where the branch owner comes from (the app's settings).
+    pub fn with_branch_owner(mut self, owner: BranchOwner) -> Service {
+        self.branch_owner = Some(owner);
+        self
+    }
+
+    /// How to ask git whether a written branch name is valid.
+    pub fn with_ref_check(mut self, check: RefCheck) -> Service {
+        self.ref_check = Some(check);
+        self
+    }
+
+    /// The configured branch owner, when it is set and valid.
+    pub fn branch_owner(&self) -> Option<String> {
+        self.branch_owner
+            .as_ref()
+            .and_then(|f| f())
+            .filter(|o| branch::valid_owner(o))
+    }
+
+    /// git's verdict on a written branch; runs outside any transaction.
+    fn ref_ok(&self, name: &str) -> Result<()> {
+        match self.ref_check.as_ref().and_then(|f| f(name)) {
+            Some(false) => Err(Error::Invalid(format!(
+                "{name} is not a valid git branch name"
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// Before the create transaction: normalizes the ticket and branch and
+    /// checks a written branch (pattern, holder, then git). Returns the owner
+    /// to create with.
+    pub(super) fn prepare_new(&self, input: &mut NewTask) -> Result<Option<String>> {
+        let owner = self.branch_owner();
+        input.ticket = ticket_input(input.ticket.as_deref())?;
+        input.branch = branch_input(input.branch.as_deref());
+        if let Some(b) = &input.branch {
+            check_written(b, owner.as_deref(), input.ticket.as_deref())?;
+            self.store.tx(|tx| check_holder(tx, b, 0))?;
+            self.ref_ok(b)?;
+        }
+        Ok(owner)
+    }
+
+    /// Before the update transaction: normalizes the ticket and branch and
+    /// checks a newly written branch (pattern, holder, then git). Returns the
+    /// owner to update with.
+    pub(super) fn prepare_patch(&self, id: i64, patch: &mut TaskPatch) -> Result<Option<String>> {
+        let owner = self.branch_owner();
+        if let Some(v) = &patch.ticket {
+            patch.ticket = Some(ticket_input(v.as_deref())?);
+        }
+        if let Some(v) = &patch.branch {
+            patch.branch = Some(branch_input(v.as_deref()));
+        }
+        if let Some(Some(b)) = &patch.branch {
+            let current = self.store.tx(|tx| load(tx, id))?;
+            if current.branch.as_deref() != Some(b.as_str()) {
+                let ticket = match &patch.ticket {
+                    Some(t) => t.clone(),
+                    None => current.ticket,
+                };
+                check_written(b, owner.as_deref(), ticket.as_deref())?;
+                self.store.tx(|tx| check_holder(tx, b, id))?;
+                self.ref_ok(b)?;
+            }
+        }
+        Ok(owner)
+    }
+
+    /// The owner setting changed: regenerates the generated branch of every
+    /// open, in-progress or in-review task without a live workspace, logging
+    /// `branch_set` by the app. Written branches stay. Returns how many changed.
+    pub fn on_owner_changed(&self) -> Result<usize> {
+        let Some(owner) = self.branch_owner() else {
+            return Ok(0);
+        };
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let filter = TaskFilter {
+                status: Some(vec![
+                    Status::Open,
+                    Status::InProgress,
+                    Status::AwaitingReview,
+                ]),
+                ..Default::default()
+            };
+            let mut n = 0;
+            for before in db::list_tasks(tx, &filter)? {
+                if !before.branch_generated || before.branch.is_none() {
+                    continue;
+                }
+                let mut t = before.clone();
+                ensure_branch(tx, &mut t, &owner)?;
+                if t.branch == before.branch {
+                    continue;
+                }
+                t.updated_at = now;
+                db::update_task(tx, &t)?;
+                log(
+                    tx,
+                    &Actor::System,
+                    t.id,
+                    "branch_set",
+                    Some(&before),
+                    Some(&t),
+                    now,
+                )?;
+                n += 1;
+            }
+            Ok(n)
+        })
+    }
+}

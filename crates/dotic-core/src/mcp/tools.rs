@@ -669,6 +669,9 @@ impl DoticTools {
             source: a.source,
             agent_policy: None,
             review_required: a.review_required,
+            ticket: None,
+            branch: None,
+            out_of_scope: String::new(),
         };
         let check = a.check;
         let role = a.role;
@@ -744,6 +747,9 @@ impl DoticTools {
             }),
             pr_url: a.pr_url,
             review_required: a.review_required,
+            ticket: None,
+            branch: None,
+            out_of_scope: None,
         };
         run_texts(&parts, move |actor| {
             let (add, remove) = (add?, remove?);

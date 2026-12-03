@@ -49,6 +49,9 @@ fn task(env: &Env, title: &str) -> i64 {
                 source: None,
                 agent_policy: Some(AgentPolicy::AgentOk),
                 review_required: None,
+                ticket: None,
+                branch: None,
+                out_of_scope: String::new(),
             },
         )
         .unwrap()

@@ -30,6 +30,9 @@ fn nt(title: &str, policy: AgentPolicy) -> NewTask {
         source: None,
         agent_policy: Some(policy),
         review_required: None,
+        ticket: None,
+        branch: None,
+        out_of_scope: String::new(),
     }
 }
 

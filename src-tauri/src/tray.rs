@@ -161,6 +161,9 @@ mod tests {
             source: None,
             agent_policy: None,
             review_required: None,
+            ticket: None,
+            branch: None,
+            out_of_scope: String::new(),
         };
         svc.create_task(&Actor::Human, n).unwrap().id
     }

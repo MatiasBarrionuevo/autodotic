@@ -16,6 +16,9 @@ pub enum EditField {
     /// Turning review on. Turning it off is a loosening: the service makes
     /// it a proposal (human-only) or refuses it (agent-ok).
     ReviewRequired,
+    Ticket,
+    Branch,
+    OutOfScope,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

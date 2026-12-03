@@ -64,6 +64,9 @@ fn new_task(project: Option<&str>, source: Option<SourceContext>) -> NewTask {
         source,
         agent_policy: None,
         review_required: None,
+        ticket: None,
+        branch: None,
+        out_of_scope: String::new(),
     }
 }
 

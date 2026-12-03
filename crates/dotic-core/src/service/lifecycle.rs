@@ -691,7 +691,7 @@ impl Service {
     pub fn create_task_full(
         &self,
         actor: &Actor,
-        input: super::NewTask,
+        mut input: super::NewTask,
         check: Option<(CheckRole, crate::checks::CheckDef)>,
         blockers: Vec<BlockerRef>,
         pr_url: Option<String>,
@@ -706,9 +706,10 @@ impl Service {
             Some(u) => Some(canonical_pr(&u, None)?),
             None => None,
         };
+        let owner = self.prepare_new(&mut input)?;
         let now = self.clock.now();
         self.store.tx(|tx| {
-            let mut t = super::insert_new_task(tx, actor, input, now)?;
+            let mut t = super::insert_new_task(tx, actor, input, now, owner.as_deref())?;
             if let Some(url) = pr_url {
                 t.pr_url = Some(url);
                 on_link_change(tx, actor, &mut t, now)?;

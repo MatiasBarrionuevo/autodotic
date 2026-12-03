@@ -238,10 +238,24 @@ impl Service {
     /// Turning review on applies directly too; turning it off, and any
     /// `pr_url` change, is proposed.
     pub fn edit_task(&self, actor: &Actor, id: i64, patch: TaskPatch) -> Result<EditOutcome> {
-        let patch = self.canonical_patch(id, patch)?;
+        let mut patch = self.canonical_patch(id, patch)?;
+        let owner = self.prepare_patch(id, &mut patch)?;
+        let owner = owner.as_deref();
         let now = self.clock.now();
         self.store.tx(|tx| {
             let task = load(tx, id)?;
+            // Not proposable yet: refused rather than dropped or applied.
+            let new_fields = patch.ticket.is_some()
+                || patch.branch.is_some()
+                || patch.out_of_scope.is_some();
+            if new_fields
+                && matches!(actor, Actor::Agent(_))
+                && task.agent_policy == AgentPolicy::HumanOnly
+            {
+                return Err(Error::Forbidden(
+                    "ticket, branch and out_of_scope can't be proposed on a human-only task yet; ask the human in a comment".into(),
+                ));
+            }
             let req = requested_changes(&patch);
             let name = match actor {
                 Actor::Agent(name)
@@ -249,7 +263,10 @@ impl Service {
                 {
                     name
                 }
-                _ => return update_in_tx(tx, actor, id, patch, now).map(EditOutcome::Applied),
+                _ => {
+                    return update_in_tx(tx, actor, id, patch, now, owner)
+                        .map(EditOutcome::Applied)
+                }
             };
             authorize(actor, Some(&task), &Action::ProposeEdit, now)?;
             if let Some(s) = patch.status {
@@ -280,7 +297,7 @@ impl Service {
                     review_required: review_on,
                     ..Default::default()
                 };
-                update_in_tx(tx, actor, id, direct, now)?
+                update_in_tx(tx, actor, id, direct, now, owner)?
             } else {
                 task
             };
@@ -352,6 +369,7 @@ impl Service {
         version: i64,
     ) -> Result<std::result::Result<Task, String>> {
         let now = self.clock.now();
+        let owner = self.branch_owner();
         self.store.tx(|tx| {
             let p = load_proposal(tx, id)?;
             let task = load(tx, p.task_id)?;
@@ -393,7 +411,7 @@ impl Service {
             {
                 load(tx, task.id)?
             } else {
-                update_in_tx(tx, &Actor::Human, task.id, patch, now)?
+                update_in_tx(tx, &Actor::Human, task.id, patch, now, owner.as_deref())?
             };
             close(
                 tx,

@@ -334,6 +334,9 @@ async fn propose_check_lands_pending() {
                 source: None,
                 agent_policy: Some(AgentPolicy::AgentOk),
                 review_required: None,
+                ticket: None,
+                branch: None,
+                out_of_scope: String::new(),
             },
         )
         .unwrap()
@@ -408,6 +411,9 @@ async fn agent_ok_claim_update_complete_flow() {
                 source: None,
                 agent_policy: Some(AgentPolicy::AgentOk),
                 review_required: None,
+                ticket: None,
+                branch: None,
+                out_of_scope: String::new(),
             },
         )
         .unwrap()
@@ -682,6 +688,9 @@ fn agent_ok_task(env: &Env) -> i64 {
                 source: None,
                 agent_policy: Some(AgentPolicy::AgentOk),
                 review_required: None,
+                ticket: None,
+                branch: None,
+                out_of_scope: String::new(),
             },
         )
         .unwrap()
@@ -1067,6 +1076,9 @@ fn human_only_task(env: &Env, title: &str) -> i64 {
                 source: None,
                 agent_policy: Some(AgentPolicy::HumanOnly),
                 review_required: None,
+                ticket: None,
+                branch: None,
+                out_of_scope: String::new(),
             },
         )
         .unwrap()
@@ -1119,6 +1131,9 @@ async fn pending_text_lists_proposed_values() {
                 source: None,
                 agent_policy: Some(AgentPolicy::HumanOnly),
                 review_required: None,
+                ticket: None,
+                branch: None,
+                out_of_scope: String::new(),
             },
         )
         .unwrap()
@@ -1291,6 +1306,9 @@ fn task_in(env: &Env, project: Option<&str>) -> i64 {
                 source: None,
                 agent_policy: Some(AgentPolicy::AgentOk),
                 review_required: None,
+                ticket: None,
+                branch: None,
+                out_of_scope: String::new(),
             },
         )
         .unwrap()

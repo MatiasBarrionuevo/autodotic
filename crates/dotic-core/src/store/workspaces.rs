@@ -70,6 +70,17 @@ pub fn live_workspace(
     .transpose()
 }
 
+/// The task's first live (not removed) workspace in any repo, if any.
+pub fn live_workspace_for_task(tx: &Transaction, task_id: i64) -> Result<Option<TaskWorkspace>> {
+    let sql = format!(
+        "SELECT {COLS} FROM task_workspaces WHERE task_id = ?1 AND removed_at IS NULL \
+         ORDER BY id LIMIT 1"
+    );
+    tx.query_row(&sql, [task_id], |r| Ok(row_to_workspace(r)))
+        .optional()?
+        .transpose()
+}
+
 pub fn live_workspaces_for_task(tx: &Transaction, task_id: i64) -> Result<Vec<TaskWorkspace>> {
     let sql = format!(
         "SELECT {COLS} FROM task_workspaces WHERE task_id = ?1 AND removed_at IS NULL ORDER BY id"

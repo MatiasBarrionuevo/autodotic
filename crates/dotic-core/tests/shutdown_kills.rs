@@ -57,6 +57,9 @@ async fn shutdown_kills_the_launch_process_group_before_returning() {
                 source: None,
                 agent_policy: None,
                 review_required: None,
+                ticket: None,
+                branch: None,
+                out_of_scope: String::new(),
             },
         )
         .unwrap();
