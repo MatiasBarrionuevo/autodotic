@@ -70,6 +70,19 @@ fn can_merge_prs_cases() {
         r#"claude --allowedTools "Bash(gh pr merge:*)""#
     ));
     assert!(can_merge_prs(r#"claude --allowedTools "Read,Bash""#));
+    // --allowedTools is variadic: space-separated values and the = form.
+    assert!(can_merge_prs(
+        r#"claude --allowedTools Read "Bash(gh pr merge:*)""#
+    ));
+    assert!(can_merge_prs(r#"claude --allowedTools "Read" "Bash""#));
+    assert!(can_merge_prs(
+        r#"claude --allowed-tools=Read "Bash(gh:*)" --model x"#
+    ));
+    assert!(can_merge_prs(r#"claude --allowedTools "Bash(gh*)""#));
+    assert!(can_merge_prs(r#"claude --allowedTools "Bash(gh pr:*)""#));
+    assert!(!can_merge_prs(
+        r#"claude --allowedTools Read "Bash(gh pr view:*)" "Bash(gh pr create --draft)" --model Bash"#
+    ));
     assert!(can_merge_prs("claude -p x --dangerously-skip-permissions"));
     assert!(!can_merge_prs(
         r#"claude --allowedTools "Bash(gh pr view:*),Bash(gh pr list:*),Bash(git:*)""#

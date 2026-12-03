@@ -226,19 +226,58 @@ pub fn can_merge_prs(command: &str) -> bool {
     if command.contains("--dangerously-skip-permissions") {
         return true;
     }
-    static FLAG: OnceLock<Regex> = OnceLock::new();
-    let flag = re(
-        &FLAG,
-        r#"--(?:allowedTools|allowed-tools)[ =]+(?:"([^"]*)"|'([^']*)'|(\S+))"#,
-    );
-    flag.captures_iter(command).any(|c| {
-        let list = c
-            .get(1)
-            .or(c.get(2))
-            .or(c.get(3))
-            .map_or("", |m| m.as_str());
-        grants(list).into_iter().any(|g| grant_can_merge(&g))
-    })
+    let tokens = shell_tokens(command);
+    let mut i = 0;
+    while i < tokens.len() {
+        let t = &tokens[i];
+        let inline = ["--allowedTools=", "--allowed-tools="]
+            .iter()
+            .find_map(|f| t.strip_prefix(f));
+        let is_flag = t == "--allowedTools" || t == "--allowed-tools";
+        if is_flag || inline.is_some() {
+            // The flag is variadic: it takes every following non-flag token.
+            let mut values: Vec<&str> = inline.into_iter().collect();
+            while tokens.get(i + 1).is_some_and(|n| !n.starts_with('-')) {
+                i += 1;
+                values.push(&tokens[i]);
+            }
+            if values
+                .iter()
+                .flat_map(|v| grants(v))
+                .any(|g| grant_can_merge(&g))
+            {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Splits on whitespace outside quotes and strips the quotes.
+fn shell_tokens(s: &str) -> Vec<String> {
+    let (mut out, mut cur, mut quote, mut any) = (Vec::new(), String::new(), None, false);
+    for ch in s.chars() {
+        match (quote, ch) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => cur.push(c),
+            (None, '"' | '\'') => {
+                quote = Some(ch);
+                any = true;
+            }
+            (None, c) if c.is_whitespace() => {
+                if any || !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+                any = false;
+            }
+            (None, c) => cur.push(c),
+        }
+    }
+    if any || !cur.is_empty() {
+        out.push(cur);
+    }
+    out
 }
 
 /// Splits a tool list on commas and whitespace outside parentheses.
@@ -278,11 +317,19 @@ fn grant_can_merge(grant: &str) -> bool {
     if inner == "*" || inner == ":*" {
         return true;
     }
-    if inner != "gh" && !inner.starts_with("gh ") && !inner.starts_with("gh:") {
+    let is_gh = inner
+        .strip_prefix("gh")
+        .is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric() || "-_.".contains(c)));
+    if !is_gh {
         return false;
     }
-    let prefix = inner.trim_end_matches('*').trim_end_matches(':').trim();
+    // Only exact read-only/create prefixes are safe; `gh*`, `gh pr:*` etc. are not.
     !["gh pr create", "gh pr view", "gh pr list", "gh pr diff"]
         .iter()
-        .any(|safe| prefix == *safe || prefix.starts_with(&format!("{safe} ")))
+        .any(|safe| {
+            inner == *safe
+                || inner
+                    .strip_prefix(safe)
+                    .is_some_and(|r| r.starts_with([':', ' ']))
+        })
 }
