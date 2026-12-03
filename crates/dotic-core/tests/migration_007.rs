@@ -118,11 +118,13 @@ fn upgrades_v1_db() {
             let v: serde_json::Value = serde_json::from_str(&old).unwrap();
             assert_eq!(v["command"], "edited {id}");
             let n: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM activity WHERE action='launcher_updated' AND actor='system'",
+                "SELECT COUNT(*) FROM activity WHERE action='launcher_updated' AND actor='system' \
+                 AND after NOT LIKE '%pr_url with update_task%'",
                 [],
                 |r| r.get(0),
             )?;
             // Only the edited `git + gh` seed is logged; `read-only` is untouched.
+            // (Migration 009's own starter-prompt entries are excluded.)
             assert_eq!(n, 1);
             Ok(())
         })

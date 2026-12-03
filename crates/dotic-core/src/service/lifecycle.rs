@@ -581,6 +581,65 @@ impl Service {
         })
     }
 
+    /// `create_task_with_check`, plus blockers and a PR link set in the same
+    /// transaction: a bad ref or check leaves no task behind. A new task has
+    /// no PR yet, so linking one here only tightens, whoever creates it.
+    pub fn create_task_full(
+        &self,
+        actor: &Actor,
+        input: super::NewTask,
+        check: Option<(CheckRole, crate::checks::CheckDef)>,
+        blockers: Vec<BlockerRef>,
+        pr_url: Option<String>,
+    ) -> Result<(Task, Option<crate::checks::Check>)> {
+        if let Some((role, def)) = &check {
+            crate::checks::validate(def, *role)?;
+        }
+        let pr_url = match pr_url
+            .map(|u| u.trim().to_string())
+            .filter(|u| !u.is_empty())
+        {
+            Some(u) => Some(canonical_pr(&u, None)?),
+            None => None,
+        };
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let mut t = super::insert_new_task(tx, actor, input, now)?;
+            if let Some(url) = pr_url {
+                ldb::ensure_pr(tx, &url)?;
+                t.pr_url = Some(url);
+                db::update_task(tx, &t)?;
+            }
+            add_in_tx(tx, actor, t.id, &blockers, now)?;
+            let c = match check {
+                Some((role, def)) => Some(super::put_check(tx, actor, t.id, role, def, now)?),
+                None => None,
+            };
+            Ok((t, c))
+        })
+    }
+
+    /// The task's linked PR as last polled; `None` with no link.
+    pub fn pr_status(&self, actor: &Actor, task_id: i64) -> Result<Option<PullRequest>> {
+        let now = self.clock.now();
+        self.store.tx(|tx| {
+            let task = load(tx, task_id)?;
+            authorize(actor, Some(&task), &Action::Read, now)?;
+            match task.pr_url {
+                Some(url) => Ok(Some(ldb::get_pr(tx, &url)?.unwrap_or(PullRequest {
+                    pr_url: url,
+                    state: PrState::Unknown,
+                    is_draft: None,
+                    merged_at: None,
+                    last_checked_at: None,
+                    last_error: None,
+                    error_notified: false,
+                }))),
+                None => Ok(None),
+            }
+        })
+    }
+
     /// Adds blockers; one already on the task is skipped. Agents may add on
     /// any task they can see.
     pub fn add_blockers(&self, actor: &Actor, task_id: i64, refs: Vec<BlockerRef>) -> Result<Task> {

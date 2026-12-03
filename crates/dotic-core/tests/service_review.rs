@@ -657,3 +657,44 @@ fn launch_completed_when_awaiting_review() {
         .unwrap();
     assert_eq!(outcome, LaunchOutcome::Completed);
 }
+
+#[test]
+fn complete_or_propose_routes_to_review() {
+    let env = setup();
+    // review_required: an agent's completion through the older entry point
+    // still goes to review.
+    let id = claimed(&env);
+    set_review(&env, id, true);
+    let out = env.svc.complete_or_propose(&bot(), id).unwrap();
+    assert!(
+        matches!(&out, EditOutcome::Applied(t) if t.status == Status::AwaitingReview),
+        "{out:?}"
+    );
+    assert_eq!(get(&env, id).status, Status::AwaitingReview);
+    // A linked PR does the same, with the toggle off.
+    let id = claimed(&env);
+    env.svc.update_task(&bot(), id, patch_pr(Some(PR))).unwrap();
+    let out = env.svc.complete_or_propose(&bot(), id).unwrap();
+    assert!(
+        matches!(&out, EditOutcome::Applied(t) if t.status == Status::AwaitingReview),
+        "{out:?}"
+    );
+    // Human completion is unaffected, and a plain agent task still completes.
+    let h = claimed(&env);
+    set_review(&env, h, true);
+    let out = env.svc.complete_or_propose(&Actor::Human, h).unwrap();
+    assert!(
+        matches!(&out, EditOutcome::Applied(t) if t.status == Status::Done),
+        "{out:?}"
+    );
+    let p = claimed(&env);
+    let out = env.svc.complete_or_propose(&bot(), p).unwrap();
+    assert!(
+        matches!(&out, EditOutcome::Applied(t) if t.status == Status::Done),
+        "{out:?}"
+    );
+    // A human-only task is still proposed.
+    let ho = task(&env, AgentPolicy::HumanOnly);
+    let out = env.svc.complete_or_propose(&bot(), ho).unwrap();
+    assert!(matches!(out, EditOutcome::Proposed(_)), "{out:?}");
+}

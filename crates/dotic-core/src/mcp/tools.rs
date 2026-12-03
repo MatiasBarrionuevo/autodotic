@@ -5,9 +5,12 @@
 
 use crate::checks::{ApprovalState, Check, CheckDef, CheckRole, StopReason};
 pub use crate::error::error_text;
+use crate::lifecycle::{BlockerKind, PrState, PullRequest};
 use crate::proposals::{Proposal, ProposalField, ProposalState};
+use crate::prs::{parse_blocker_ref, BlockerRef};
 use crate::service::{
-    EditOutcome, LauncherScope, NewTask, ProposalView, Service, TaskDetail, TaskPatch,
+    BlockerView, CompleteOutcome, EditOutcome, LauncherScope, NewTask, ProposalView, Service,
+    TaskDetail, TaskPatch,
 };
 use crate::{
     ActivityEntry, Actor, AgentPolicy, Comment, Error, HandoffState, SourceContext, Status, Task,
@@ -27,6 +30,15 @@ use std::collections::HashMap;
 type ToolResult = std::result::Result<CallToolResult, ErrorData>;
 
 /// Second content block of a `create_task` result that attached no check.
+/// `complete_task` reply when the task went to review with a PR linked.
+pub const REVIEW_PR_COPY: &str =
+    "Moved to Awaiting review (PR linked); the human or the PR merge will close it.";
+/// `complete_task` reply when the task went to review without a PR.
+pub const REVIEW_COPY: &str = "Moved to Awaiting review; the human will close it.";
+/// `complete_task` reply when the linked PR was already known closed.
+pub const REVIEW_CLOSED_COPY: &str =
+    "Went back to Open, not Awaiting review: the linked PR was closed without merging.";
+
 pub const CHECK_HINT: &str = "Tip: if finishing this task can be verified by a command (CI status, PR merged, deploy reachable, file exists), attach a check with propose_check(task_id, check) so the human is notified when it holds. Skip this if nothing can verify it.";
 
 /// Distinguishes an absent field (`None`) from an explicit `null` (`Some(None)`).
@@ -54,6 +66,9 @@ pub struct ListTasksArgs {
     /// Only tasks due before this RFC 3339 time.
     #[serde(default)]
     pub due_before: Option<DateTime<Utc>>,
+    /// `true`: only tasks with an uncleared blocker; `false`: only tasks without one.
+    #[serde(default)]
+    pub blocked: Option<bool>,
 }
 
 /// For tools without arguments; any argument is an error.
@@ -109,6 +124,23 @@ pub struct CreateTaskArgs {
     /// when the inline check's condition starts matching. Requires `check`.
     #[serde(default)]
     pub handoff_launcher: Option<String>,
+    /// Role of the inline `check`: `ready` (when the task can be worked on) or
+    /// `done` (when it is finished). Default: `ready` if its `notify_mode` is
+    /// `on_match_handoff`, else `done`. Requires `check`.
+    #[serde(default)]
+    pub role: Option<CheckRole>,
+    /// Tasks (`"#30"` or `"30"`) or PRs (`"owner/repo#12"` or a GitHub PR URL)
+    /// this task waits for. Unknown tasks and bad refs create nothing.
+    #[serde(default)]
+    pub blocked_by_add: Option<Vec<String>>,
+    /// A PR to link (`"owner/repo#12"` or its URL); once linked, completing the
+    /// task sends it to Awaiting review.
+    #[serde(default)]
+    pub pr_url: Option<String>,
+    /// Ask for the human's review before the task counts as done. Agents can
+    /// only turn this on.
+    #[serde(default)]
+    pub review_required: Option<bool>,
 }
 
 /// Omitted fields are left unchanged; `null` clears a clearable field.
@@ -137,16 +169,31 @@ pub struct UpdateTaskArgs {
     pub agent_policy: Option<AgentPolicy>,
     #[serde(default)]
     pub source: Option<SourceContext>,
-    /// Only `"open"`: propose reopening a done human-only task.
+    /// `"open"` proposes reopening a done human-only task; `"awaiting_review"`
+    /// hands finished work to the human (an open or in-progress task).
     #[serde(default)]
-    pub status: Option<ReopenStatus>,
+    pub status: Option<AgentStatus>,
+    /// Blockers to add: tasks (`"#30"`, `"30"`) or PRs (`"owner/repo#12"`, a PR URL).
+    #[serde(default)]
+    pub blocked_by_add: Option<Vec<String>>,
+    /// Blockers to remove (same forms). On a human-only task this is proposed.
+    #[serde(default)]
+    pub blocked_by_remove: Option<Vec<String>>,
+    /// Link a PR (`"owner/repo#12"` or its URL), or `null` to unlink it.
+    #[serde(default, deserialize_with = "double_option")]
+    #[schemars(with = "Option<String>")]
+    pub pr_url: Option<Option<String>>,
+    /// Agents can only turn this on.
+    #[serde(default)]
+    pub review_required: Option<bool>,
 }
 
-/// The only status an agent can set through `update_task`.
+/// The statuses an agent can set through `update_task`.
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum ReopenStatus {
+pub enum AgentStatus {
     Open,
+    AwaitingReview,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -162,6 +209,10 @@ pub struct AddCommentArgs {
 #[serde(deny_unknown_fields)]
 pub struct ProposeCheckArgs {
     pub task_id: i64,
+    /// Which of the task's two checks this is: `ready` or `done`. Default:
+    /// `ready` if `check.notify_mode` is `on_match_handoff`, else `done`.
+    #[serde(default)]
+    pub role: Option<CheckRole>,
     /// Leave `handoff_launcher_id` unset; name the launcher in `handoff_launcher`.
     pub check: CheckDef,
     /// Name of an enabled launcher (see list_launchers) to hand the task to
@@ -322,13 +373,68 @@ impl AgentActivityEntry {
     }
 }
 
+/// A blocker as agents see it.
+#[derive(Debug, Serialize)]
+struct AgentBlocker {
+    kind: BlockerKind,
+    /// `#30`, or `owner/repo#12` for a PR.
+    #[serde(rename = "ref")]
+    ref_: String,
+    /// The blocker task's status, or the PR's state.
+    state: String,
+    cleared: bool,
+}
+
+impl From<BlockerView> for AgentBlocker {
+    fn from(v: BlockerView) -> Self {
+        AgentBlocker {
+            kind: v.blocker.kind,
+            ref_: v.label,
+            state: v.state,
+            cleared: v.cleared,
+        }
+    }
+}
+
+/// A task's linked PR as last polled.
+#[derive(Debug, Serialize)]
+struct AgentPr {
+    url: String,
+    state: PrState,
+    is_draft: Option<bool>,
+    last_checked_at: Option<DateTime<Utc>>,
+    last_error: Option<String>,
+}
+
+impl From<PullRequest> for AgentPr {
+    fn from(p: PullRequest) -> Self {
+        AgentPr {
+            url: p.pr_url,
+            state: p.state,
+            is_draft: p.is_draft,
+            last_checked_at: p.last_checked_at,
+            last_error: p.last_error,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct AgentChecks {
+    ready: Option<AgentCheckView>,
+    done: Option<AgentCheckView>,
+}
+
 #[derive(Debug, Serialize)]
 struct AgentTaskView {
     task: Task,
+    blocked: bool,
+    blockers: Vec<AgentBlocker>,
+    pr: Option<AgentPr>,
+    review_required: bool,
     comments: Vec<Comment>,
     activity: Vec<AgentActivityEntry>,
     handoff: AgentHandoffView,
-    check: Option<AgentCheckView>,
+    checks: AgentChecks,
     #[serde(skip_serializing_if = "Option::is_none")]
     pending_proposal: Option<ProposalView>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -336,7 +442,7 @@ struct AgentTaskView {
 }
 
 impl AgentTaskView {
-    fn new(d: TaskDetail, names: &HashMap<i64, String>) -> Self {
+    fn new(d: TaskDetail, pr: Option<PullRequest>, names: &HashMap<i64, String>) -> Self {
         let human_only = d.task.agent_policy == AgentPolicy::HumanOnly;
         AgentTaskView {
             handoff: AgentHandoffView {
@@ -348,6 +454,10 @@ impl AgentTaskView {
                     .launcher_id
                     .and_then(|id| names.get(&id).cloned()),
             },
+            blocked: d.blocked,
+            blockers: d.blockers.into_iter().map(AgentBlocker::from).collect(),
+            pr: pr.map(AgentPr::from),
+            review_required: d.task.review_required,
             task: d.task,
             comments: d.comments,
             activity: d
@@ -355,12 +465,10 @@ impl AgentTaskView {
                 .into_iter()
                 .map(|e| AgentActivityEntry::new(e, human_only))
                 .collect(),
-            // Interim (Task 8 shows both roles): the ready check, else the done check.
-            check: d
-                .checks
-                .ready
-                .or(d.checks.done)
-                .map(|c| AgentCheckView::new(c, names)),
+            checks: AgentChecks {
+                ready: d.checks.ready.map(|c| AgentCheckView::new(c, names)),
+                done: d.checks.done.map(|c| AgentCheckView::new(c, names)),
+            },
             pending_proposal: d.proposals.into_iter().next(),
             last_decided_proposal: d.last_decided_proposal,
         }
@@ -410,6 +518,32 @@ fn outcome_texts(outcome: EditOutcome) -> crate::Result<Vec<String>> {
             };
             Ok(vec![first, to_json(&view)?])
         }
+    }
+}
+
+/// Parses blocker refs up front, so a bad one fails before anything is written.
+fn parse_refs(refs: Option<Vec<String>>) -> crate::Result<Vec<BlockerRef>> {
+    refs.unwrap_or_default()
+        .iter()
+        .map(|r| parse_blocker_ref(r))
+        .collect()
+}
+
+/// Result texts for a completion, by where the task ended up.
+fn complete_texts(outcome: CompleteOutcome) -> crate::Result<Vec<String>> {
+    match outcome {
+        CompleteOutcome::Done(t) => Ok(vec![to_json(&t)?]),
+        CompleteOutcome::AwaitingReview(t) => {
+            let copy = match t.status {
+                // The linked PR was already merged: the app closed it.
+                Status::Done => return Ok(vec![to_json(&t)?]),
+                Status::Open => REVIEW_CLOSED_COPY,
+                _ if t.pr_url.is_some() => REVIEW_PR_COPY,
+                _ => REVIEW_COPY,
+            };
+            Ok(vec![copy.to_string(), to_json(&t)?])
+        }
+        CompleteOutcome::Proposed(v) => outcome_texts(EditOutcome::Proposed(v)),
     }
 }
 
@@ -470,7 +604,7 @@ impl DoticTools {
     }
 
     #[tool(
-        description = "List tasks, optionally filtered by status, agent policy, project, claimant or due date; every task is readable."
+        description = "List tasks, optionally filtered by status (open, in_progress, awaiting_review, done, cancelled), agent policy, project, claimant, due date or whether they are blocked; every task is readable."
     )]
     async fn list_tasks(
         &self,
@@ -485,11 +619,26 @@ impl DoticTools {
             claimed_by: a.claimed_by,
             due_before: a.due_before,
         };
-        run(&parts, move |actor| svc.list_tasks(actor, filter)).await
+        let blocked = a.blocked;
+        run(&parts, move |actor| {
+            let mut tasks = svc.list_tasks(actor, filter)?;
+            if let Some(want) = blocked {
+                let mut kept = Vec::with_capacity(tasks.len());
+                for t in tasks {
+                    let is = svc.blocker_views(actor, t.id)?.iter().any(|v| !v.cleared);
+                    if is == want {
+                        kept.push(t);
+                    }
+                }
+                tasks = kept;
+            }
+            Ok(tasks)
+        })
+        .await
     }
 
     #[tool(
-        description = "Get a task with its comments, activity history and check (with its approval state); every task is readable."
+        description = "Get a task with its comments, activity history, blockers (and whether it is blocked), linked PR with its last polled state, review flag and its ready/done checks (each with its approval state); every task is readable."
     )]
     async fn get_task(
         &self,
@@ -499,13 +648,14 @@ impl DoticTools {
         let svc = self.service.clone();
         run(&parts, move |actor| {
             let d = svc.get_task(actor, a.task_id)?;
-            Ok(AgentTaskView::new(d, &launcher_names(&svc, actor)?))
+            let pr = svc.pr_status(actor, a.task_id)?;
+            Ok(AgentTaskView::new(d, pr, &launcher_names(&svc, actor)?))
         })
         .await
     }
 
     #[tool(
-        description = "Create a task, e.g. a follow-up you could not finish; tasks you create are always human-only until a human marks them agent-ok. If finishing it can be verified by a command (CI green, PR merged, deploy reachable, file exists), pass `check` too (same shape as propose_check's): it lands pending human approval and the human is notified when it holds. To hand the task to an agent once the check holds, also pass handoff_launcher (a name from list_launchers); a hand-off check lands pending too and nothing launches until a human approves it."
+        description = "Create a task, e.g. a follow-up you could not finish; tasks you create are always human-only until a human marks them agent-ok. If finishing it can be verified by a command (CI green, PR merged, deploy reachable, file exists), pass `check` too (same shape as propose_check's; `role` picks its ready or done slot): it lands pending human approval and the human is notified when it holds. `blocked_by_add` lists tasks (\"#30\") or PRs (\"owner/repo#12\") it waits for; `pr_url` links a PR; `review_required` asks for the human's review before it counts as done. To hand the task to an agent once the check holds, also pass handoff_launcher (a name from list_launchers); a hand-off check lands pending too and nothing launches until a human approves it."
     )]
     async fn create_task(
         &self,
@@ -522,18 +672,27 @@ impl DoticTools {
             tags: a.tags,
             source: a.source,
             agent_policy: None,
-            review_required: None,
+            review_required: a.review_required,
         };
         let check = a.check;
+        let role = a.role;
+        let pr_url = a.pr_url;
+        let blocked_by = parse_refs(a.blocked_by_add);
         let handoff_launcher = a.handoff_launcher;
         // The task doesn't exist yet: its project is the one named here.
         let scope = LauncherScope::Project(input.project.clone());
         run_texts(&parts, move |actor| {
+            let blocked_by = blocked_by?;
             let check = match (check, handoff_launcher) {
                 (Some(mut def), name) => {
                     resolve_handoff_launcher(&svc, actor, &mut def, name, &scope)?;
-                    // Interim (Task 8 adds `role`): the role follows the mode.
-                    Some((CheckRole::default_for(def.notify_mode), def))
+                    let role = role.unwrap_or_else(|| CheckRole::default_for(def.notify_mode));
+                    Some((role, def))
+                }
+                (None, _) if role.is_some() => {
+                    return Err(Error::Invalid(
+                        "role needs a check: pass `check` too".into(),
+                    ))
                 }
                 (None, Some(_)) => {
                     return Err(Error::Invalid(
@@ -542,7 +701,7 @@ impl DoticTools {
                 }
                 (None, None) => None,
             };
-            let (task, check) = svc.create_task_with_check(actor, input, check)?;
+            let (task, check) = svc.create_task_full(actor, input, check, blocked_by, pr_url)?;
             let second = match check {
                 Some(c) => to_json(&AgentCheckView::new(c, &launcher_names(&svc, actor)?))?,
                 None => CHECK_HINT.to_string(),
@@ -553,7 +712,7 @@ impl DoticTools {
     }
 
     #[tool(
-        description = "Edit a task. On a human-only task this creates or updates a proposal the human must approve; nothing changes until then. On an agent-ok task you need an active claim. agent_policy can only be tightened to human_only; status accepts only \"open\" (propose reopening a done human-only task)."
+        description = "Edit a task. On a human-only task this creates or updates a proposal the human must approve; nothing changes until then. On an agent-ok task you need an active claim. agent_policy can only be tightened to human_only; status accepts \"open\" (propose reopening a done human-only task) and \"awaiting_review\" (hand finished work to the human). pr_url links a PR (\"owner/repo#12\" or its URL; a bare number uses the project's repo), null unlinks; replacing or clearing a linked PR, or turning review_required off, needs the human (proposed on a human-only task). blocked_by_add / blocked_by_remove take tasks (\"#30\") or PRs (\"owner/repo#12\"); adding applies directly, removing is proposed on a human-only task. Fields are applied first, then removals, then additions; if a step fails the earlier ones stay applied."
     )]
     async fn update_task(
         &self,
@@ -561,6 +720,19 @@ impl DoticTools {
         Parameters(a): Parameters<UpdateTaskArgs>,
     ) -> ToolResult {
         let svc = self.service.clone();
+        let has_patch = a.title.is_some()
+            || a.notes.is_some()
+            || a.due_at.is_some()
+            || a.remind_at.is_some()
+            || a.project.is_some()
+            || a.tags.is_some()
+            || a.agent_policy.is_some()
+            || a.source.is_some()
+            || a.status.is_some()
+            || a.pr_url.is_some()
+            || a.review_required.is_some();
+        let add = parse_refs(a.blocked_by_add);
+        let remove = parse_refs(a.blocked_by_remove);
         let patch = TaskPatch {
             title: a.title,
             notes: a.notes,
@@ -570,11 +742,43 @@ impl DoticTools {
             tags: a.tags,
             agent_policy: a.agent_policy,
             source: a.source,
-            status: a.status.map(|ReopenStatus::Open| Status::Open),
-            ..Default::default()
+            status: a.status.map(|s| match s {
+                AgentStatus::Open => Status::Open,
+                AgentStatus::AwaitingReview => Status::AwaitingReview,
+            }),
+            pr_url: a.pr_url,
+            review_required: a.review_required,
         };
         run_texts(&parts, move |actor| {
-            outcome_texts(svc.edit_task(actor, a.task_id, patch)?)
+            let (add, remove) = (add?, remove?);
+            if !has_patch && add.is_empty() && remove.is_empty() {
+                return Err(Error::Invalid("nothing to update".into()));
+            }
+            // Fields, then removals, then additions; an error leaves the earlier
+            // steps applied. A proposal made along the way holds every change
+            // proposed so far, so the last one is reported.
+            let mut proposed = None;
+            let mut task = None;
+            let mut note = |o: EditOutcome| match o {
+                EditOutcome::Applied(t) => task = Some(t),
+                EditOutcome::Proposed(v) => proposed = Some(v),
+            };
+            if has_patch {
+                note(svc.edit_task(actor, a.task_id, patch)?);
+            }
+            if !remove.is_empty() {
+                note(svc.remove_blockers(actor, a.task_id, remove)?);
+            }
+            if !add.is_empty() {
+                note(EditOutcome::Applied(
+                    svc.add_blockers(actor, a.task_id, add)?,
+                ));
+            }
+            match (proposed, task) {
+                (Some(v), _) => outcome_texts(EditOutcome::Proposed(v)),
+                (None, Some(t)) => outcome_texts(EditOutcome::Applied(t)),
+                (None, None) => Err(Error::Invalid("nothing to update".into())),
+            }
         })
         .await
     }
@@ -619,7 +823,7 @@ impl DoticTools {
     }
 
     #[tool(
-        description = "Mark a task done. On an agent-ok task you must hold an active claim; on a human-only task this proposes completion for the human to approve."
+        description = "Mark a task done. On an agent-ok task you must hold an active claim; on a human-only task this proposes completion for the human to approve. If the task has review_required set or a linked PR, it moves to Awaiting review instead and the human (or the PR merge) closes it; the reply says which happened."
     )]
     async fn complete_task(
         &self,
@@ -628,7 +832,7 @@ impl DoticTools {
     ) -> ToolResult {
         let svc = self.service.clone();
         run_texts(&parts, move |actor| {
-            outcome_texts(svc.complete_or_propose(actor, a.task_id)?)
+            complete_texts(svc.complete_or_review(actor, a.task_id)?)
         })
         .await
     }
@@ -646,7 +850,7 @@ impl DoticTools {
     }
 
     #[tool(
-        description = "Propose (or replace) the task's scheduled check. Use it when a task waits on something a command can test (CI status, PR merged, deploy reachable, file exists), so the human is notified instead of polling. Every proposal, with or without a command (a command-less check is a plain recurring reminder), waits for human approval in the app; nothing runs and commands never run until approved, and every proposal you make resets approval to pending. Set handoff_launcher (a name from list_launchers) to make it a hand-off check: once a human approves it, when the condition starts matching the task flips to agent-ok and the named launcher runs. Example, notify once PR 123's required CI checks pass: {\"task_id\": 42, \"check\": {\"command\": \"gh pr checks 123 --required\", \"working_dir\": \"/abs/path/to/repo\", \"schedule\": {\"type\": \"interval\", \"every_secs\": 600}, \"conditions\": [{\"type\": \"exit_code\", \"op\": \"eq\", \"value\": 0}], \"combinator\": \"all\", \"notify_mode\": \"on_match\", \"timeout_secs\": 60}}"
+        description = "Propose (or replace) one of the task's scheduled checks: a task has at most one `ready` check (when it can be worked on) and one `done` check (when it is finished), and a proposal replaces only the check of its role, never the other one. `role` defaults to ready for notify_mode on_match_handoff and done otherwise; on_match_complete is for done checks. Use it when a task waits on something a command can test (CI status, PR merged, deploy reachable, file exists), so the human is notified instead of polling. Every proposal, with or without a command (a command-less check is a plain recurring reminder), waits for human approval in the app; nothing runs and commands never run until approved, and every proposal you make resets approval to pending. Set handoff_launcher (a name from list_launchers) to make it a hand-off check: once a human approves it, when the condition starts matching the task flips to agent-ok and the named launcher runs. Example, notify once PR 123's required CI checks pass: {\"task_id\": 42, \"check\": {\"command\": \"gh pr checks 123 --required\", \"working_dir\": \"/abs/path/to/repo\", \"schedule\": {\"type\": \"interval\", \"every_secs\": 600}, \"conditions\": [{\"type\": \"exit_code\", \"op\": \"eq\", \"value\": 0}], \"combinator\": \"all\", \"notify_mode\": \"on_match\", \"timeout_secs\": 60}}"
     )]
     async fn propose_check(
         &self,
@@ -658,8 +862,9 @@ impl DoticTools {
             let mut check = a.check;
             let scope = LauncherScope::Task(a.task_id);
             resolve_handoff_launcher(&svc, actor, &mut check, a.handoff_launcher, &scope)?;
-            // Interim (Task 8 adds `role`): the role follows the mode.
-            let role = CheckRole::default_for(check.notify_mode);
+            let role = a
+                .role
+                .unwrap_or_else(|| CheckRole::default_for(check.notify_mode));
             let c = svc.set_check(actor, a.task_id, role, check)?;
             Ok(AgentCheckView::new(c, &launcher_names(&svc, actor)?))
         })
@@ -688,7 +893,8 @@ impl DoticTools {
                         .collect();
                     serde_json::json!({
                         "name": p.name, "repo_path": p.repo_path,
-                        "base_branch": p.base_branch, "launchers": names
+                        "base_branch": p.base_branch, "launchers": names,
+                        "review_agent_work": p.review_agent_work
                     })
                 })
                 .collect::<Vec<_>>())
@@ -769,6 +975,6 @@ impl DoticTools {
 #[tool_handler(
     router = self.tool_router,
     name = "auto-dotic",
-    instructions = "AuTo-DoTic is the human's to-do list. Record follow-ups you cannot finish with create_task; work on a task only after claim_task succeeds (agent-ok tasks only); never expect a proposed check command to run before a human approves it. When a follow-up can be verified by a command (CI, PR merged, deploy reachable, file exists), attach a check: create_task's check field, or propose_check later. It waits for human approval before it ever runs. On human-only tasks, update_task and complete_task create a proposal the human approves; tell the human it is pending, never that it is done."
+    instructions = "AuTo-DoTic is the human's to-do list. Record follow-ups you cannot finish with create_task; work on a task only after claim_task succeeds (agent-ok tasks only); never expect a proposed check command to run before a human approves it. When a follow-up can be verified by a command (CI, PR merged, deploy reachable, file exists), attach a check: create_task's check field, or propose_check later. It waits for human approval before it ever runs. On human-only tasks, update_task and complete_task create a proposal the human approves; tell the human it is pending, never that it is done. When you open a pull request for a task, link it with update_task's pr_url; completing a task with a linked PR (or review_required) moves it to Awaiting review for the human instead of done."
 )]
 impl ServerHandler for DoticTools {}

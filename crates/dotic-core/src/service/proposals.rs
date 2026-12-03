@@ -297,13 +297,18 @@ impl Service {
         })
     }
 
-    /// `complete_task`, except that an agent completing a human-only task
-    /// proposes `status: done` instead.
+    /// Completes the task for `actor` through the same routing as
+    /// [`Service::complete_or_review`]: an agent completing a human-only task
+    /// proposes `status: done`, and an agent completing an agent-ok task that
+    /// wants review (toggle on or a PR linked) sends it to Awaiting review.
+    /// The task comes back as stored, so its status says where it went.
     pub fn complete_or_propose(&self, actor: &Actor, id: i64) -> Result<EditOutcome> {
-        if let Some(outcome) = self.propose_completion(actor, id)? {
-            return Ok(outcome);
-        }
-        self.complete_task(actor, id).map(EditOutcome::Applied)
+        Ok(match self.complete_or_review(actor, id)? {
+            super::CompleteOutcome::Done(t) | super::CompleteOutcome::AwaitingReview(t) => {
+                EditOutcome::Applied(t)
+            }
+            super::CompleteOutcome::Proposed(v) => EditOutcome::Proposed(v),
+        })
     }
 
     /// An agent completing a human-only task proposes `status: done`;

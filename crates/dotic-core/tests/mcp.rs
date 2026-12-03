@@ -271,7 +271,8 @@ async fn lists_all_tools() {
     assert!(
         desc.contains("Every proposal, with or without a command")
             && desc.contains("waits for human approval in the app")
-            && desc.contains("commands never run until approved"),
+            && desc.contains("commands never run until approved")
+            && desc.contains("only the check of its role"),
         "{desc}"
     );
 }
@@ -363,7 +364,7 @@ async fn propose_check_lands_pending() {
     let (err, text) = c.call("get_task", json!({"task_id": id})).await;
     assert!(!err, "{text}");
     let detail: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(detail["check"]["approval"], "pending");
+    assert_eq!(detail["checks"]["done"]["approval"], "pending");
     assert!(!text.contains("approved_hash"), "{text}");
 }
 
@@ -750,8 +751,9 @@ async fn propose_handoff_check_by_launcher_name() {
     let (err, text) = c.call("get_task", json!({"task_id": id})).await;
     assert!(!err, "{text}");
     let d: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(d["check"]["handoff_launcher"], "code");
-    assert!(d["check"]["stopped_reason"].is_null());
+    assert_eq!(d["checks"]["ready"]["handoff_launcher"], "code");
+    assert!(d["checks"]["ready"]["stopped_reason"].is_null());
+    assert!(d.get("check").is_none(), "the old `check` field is gone");
     assert_eq!(d["handoff"]["state"], "none");
 }
 
@@ -960,7 +962,7 @@ async fn agent_cancels_handoff() {
     );
     let (_, text) = c.call("get_task", json!({"task_id": id})).await;
     let d: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(d["check"]["stopped_reason"], "cancelled");
+    assert_eq!(d["checks"]["ready"]["stopped_reason"], "cancelled");
 }
 
 #[tokio::test]
@@ -1494,4 +1496,417 @@ async fn agent_cannot_reach_project_mutations() {
         .await;
     let rejected = msg.get("error").is_some() || msg["result"]["isError"].as_bool() == Some(true);
     assert!(rejected, "{msg}");
+}
+
+// ---- task lifecycle (Task 8) ----
+
+const REVIEW_PR: &str =
+    "Moved to Awaiting review (PR linked); the human or the PR merge will close it.";
+const REVIEW_NO_PR: &str = "Moved to Awaiting review; the human will close it.";
+
+async fn task_json(c: &mut Client, id: i64) -> Value {
+    let (err, text) = c.call("get_task", json!({"task_id": id})).await;
+    assert!(!err, "{text}");
+    serde_json::from_str(&text).unwrap()
+}
+
+/// An agent-ok task claimed by the test agent through MCP.
+async fn claimed_task(env: &Env, c: &mut Client) -> i64 {
+    let id = agent_ok_task(env);
+    let (err, text) = c.call("claim_task", json!({"task_id": id})).await;
+    assert!(!err, "{text}");
+    id
+}
+
+#[tokio::test]
+async fn create_with_blockers_and_pr() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let a = agent_ok_task(&env);
+    let (err, texts) = c
+        .call_all(
+            "create_task",
+            json!({"title": "follow up", "blocked_by_add": [format!("#{a}"), "o/r#5"],
+                   "pr_url": "o/r#9", "review_required": true}),
+        )
+        .await;
+    assert!(!err, "{texts:?}");
+    let t: Value = serde_json::from_str(&texts[0]).unwrap();
+    assert_eq!(t["pr_url"], "https://github.com/o/r/pull/9");
+    assert_eq!(t["review_required"], true);
+    let id = t["id"].as_i64().unwrap();
+    let d = task_json(&mut c, id).await;
+    assert_eq!(d["blocked"], true);
+    let refs: Vec<&str> = d["blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["ref"].as_str().unwrap())
+        .collect();
+    assert_eq!(refs, [format!("#{a}").as_str(), "o/r#5"]);
+    assert_eq!(d["blockers"][0]["kind"], "task");
+    assert_eq!(d["blockers"][1]["kind"], "pr");
+
+    // A bad ref creates nothing.
+    let before = env
+        .svc
+        .list_tasks(&Actor::Human, Default::default())
+        .unwrap()
+        .len();
+    let (err, text) = c
+        .call(
+            "create_task",
+            json!({"title": "x", "blocked_by_add": ["nonsense"]}),
+        )
+        .await;
+    assert!(err, "{text}");
+    let (err, text) = c
+        .call(
+            "create_task",
+            json!({"title": "x", "blocked_by_add": ["#99999"]}),
+        )
+        .await;
+    assert!(err, "{text}");
+    let after = env
+        .svc
+        .list_tasks(&Actor::Human, Default::default())
+        .unwrap()
+        .len();
+    assert_eq!(before, after);
+}
+
+#[tokio::test]
+async fn update_remove_blocker_on_human_only_reports_pending() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let a = agent_ok_task(&env);
+    let id = human_only_task(&env, "waits");
+    let r = task_ref(a);
+    env.svc.add_blockers(&Actor::Human, id, vec![r]).unwrap();
+    let (err, texts) = c
+        .call_all(
+            "update_task",
+            json!({"task_id": id, "blocked_by_remove": [format!("#{a}")]}),
+        )
+        .await;
+    assert!(!err, "{texts:?}");
+    assert!(texts[0].starts_with(PENDING), "{}", texts[0]);
+    let d = task_json(&mut c, id).await;
+    assert_eq!(
+        d["blockers"].as_array().unwrap().len(),
+        1,
+        "nothing applied"
+    );
+
+    // Adding a blocker applies directly and returns the task.
+    let (err, texts) = c
+        .call_all(
+            "update_task",
+            json!({"task_id": id, "blocked_by_add": ["o/r#3"]}),
+        )
+        .await;
+    assert!(!err, "{texts:?}");
+    let t: Value = serde_json::from_str(&texts[0]).unwrap();
+    assert_eq!(t["id"], id);
+    assert_eq!(
+        task_json(&mut c, id).await["blockers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+fn task_ref(id: i64) -> dotic_core::prs::BlockerRef {
+    dotic_core::prs::BlockerRef::Task(id)
+}
+
+#[tokio::test]
+async fn complete_into_review_copy() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    // With a PR linked.
+    let id = claimed_task(&env, &mut c).await;
+    let (err, text) = c
+        .call("update_task", json!({"task_id": id, "pr_url": "o/r#7"}))
+        .await;
+    assert!(!err, "{text}");
+    let (err, texts) = c.call_all("complete_task", json!({"task_id": id})).await;
+    assert!(!err, "{texts:?}");
+    assert_eq!(texts[0], REVIEW_PR);
+    let t: Value = serde_json::from_str(&texts[1]).unwrap();
+    assert_eq!(t["status"], "awaiting_review");
+    assert_eq!(
+        env.svc.get_task(&Actor::Human, id).unwrap().task.status,
+        Status::AwaitingReview
+    );
+
+    // Review required, no PR.
+    let id = claimed_task(&env, &mut c).await;
+    let (err, text) = c
+        .call(
+            "update_task",
+            json!({"task_id": id, "review_required": true}),
+        )
+        .await;
+    assert!(!err, "{text}");
+    let (err, texts) = c.call_all("complete_task", json!({"task_id": id})).await;
+    assert!(!err, "{texts:?}");
+    assert_eq!(texts[0], REVIEW_NO_PR);
+
+    // A plain task completes as before.
+    let id = claimed_task(&env, &mut c).await;
+    let (err, texts) = c.call_all("complete_task", json!({"task_id": id})).await;
+    assert!(!err, "{texts:?}");
+    let t: Value = serde_json::from_str(&texts[0]).unwrap();
+    assert_eq!(t["status"], "done");
+}
+
+fn gh(state: dotic_core::lifecycle::PrState) -> dotic_core::prs::GhPr {
+    dotic_core::prs::GhPr {
+        state,
+        is_draft: false,
+        merged_at: None,
+    }
+}
+
+#[tokio::test]
+async fn complete_reports_final_status_when_pr_already_settled() {
+    use dotic_core::lifecycle::PrState;
+    let env = start().await;
+    let mut c = connected(&env).await;
+    for (state, want) in [(PrState::Merged, "done"), (PrState::Closed, "open")] {
+        let url = format!(
+            "https://github.com/o/r/pull/{}",
+            if want == "done" { 21 } else { 22 }
+        );
+        env.svc.apply_pr_result(&url, Ok(gh(state))).unwrap();
+        let id = claimed_task(&env, &mut c).await;
+        let (err, text) = c
+            .call("update_task", json!({"task_id": id, "pr_url": url}))
+            .await;
+        assert!(!err, "{text}");
+        let (err, texts) = c.call_all("complete_task", json!({"task_id": id})).await;
+        assert!(!err, "{texts:?}");
+        if want == "done" {
+            let t: Value = serde_json::from_str(&texts[0]).unwrap();
+            assert_eq!(t["status"], "done", "{texts:?}");
+        } else {
+            assert!(
+                texts[0].contains("back to Open") && texts[0].contains("closed without merging"),
+                "{texts:?}"
+            );
+            let t: Value = serde_json::from_str(&texts[1]).unwrap();
+            assert_eq!(t["status"], "open");
+        }
+    }
+}
+
+#[tokio::test]
+async fn propose_check_role_default() {
+    let env = start().await;
+    enable_launcher(&env, "code");
+    let mut c = connected(&env).await;
+    let id = agent_ok_task(&env);
+    let plain = |mode: &str| {
+        json!({"command": "true", "working_dir": null,
+               "schedule": {"type": "interval", "every_secs": 300},
+               "conditions": [], "combinator": "all", "notify_mode": mode, "timeout_secs": 30})
+    };
+    // Handoff mode defaults to ready.
+    let (err, text) = c
+        .call(
+            "propose_check",
+            json!({"task_id": id, "check": handoff_check(), "handoff_launcher": "code"}),
+        )
+        .await;
+    assert!(!err, "{text}");
+    let d = task_json(&mut c, id).await;
+    assert!(
+        d["checks"]["ready"].is_object() && d["checks"]["done"].is_null(),
+        "{d}"
+    );
+    // Anything else defaults to done, and leaves the ready check alone.
+    let (err, text) = c
+        .call(
+            "propose_check",
+            json!({"task_id": id, "check": plain("on_match")}),
+        )
+        .await;
+    assert!(!err, "{text}");
+    let d = task_json(&mut c, id).await;
+    assert!(
+        d["checks"]["ready"].is_object() && d["checks"]["done"].is_object(),
+        "{d}"
+    );
+    // on_match_complete is accepted for a done check.
+    let (err, text) = c
+        .call(
+            "propose_check",
+            json!({"task_id": id, "check": plain("on_match_complete")}),
+        )
+        .await;
+    assert!(!err, "{text}");
+    assert_eq!(
+        task_json(&mut c, id).await["checks"]["done"]["def"]["notify_mode"],
+        "on_match_complete"
+    );
+    // An explicit role wins over the mode.
+    let (err, text) = c
+        .call(
+            "propose_check",
+            json!({"task_id": id, "role": "ready", "check": plain("on_match")}),
+        )
+        .await;
+    assert!(!err, "{text}");
+    let d = task_json(&mut c, id).await;
+    assert_eq!(d["checks"]["ready"]["def"]["notify_mode"], "on_match");
+    assert_eq!(
+        d["checks"]["done"]["def"]["notify_mode"],
+        "on_match_complete"
+    );
+}
+
+#[tokio::test]
+async fn get_task_shows_lifecycle_fields() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let id = agent_ok_task(&env);
+    let d = task_json(&mut c, id).await;
+    assert_eq!(d["blocked"], false);
+    assert_eq!(d["blockers"], json!([]));
+    assert!(d["pr"].is_null());
+    assert_eq!(d["review_required"], false);
+    assert!(d["checks"]["ready"].is_null() && d["checks"]["done"].is_null());
+    assert!(d.get("check").is_none());
+
+    let blocker = agent_ok_task(&env);
+    env.svc
+        .add_blockers(&Actor::Human, id, vec![task_ref(blocker)])
+        .unwrap();
+    let url = "https://github.com/o/r/pull/12";
+    env.svc
+        .update_task(
+            &Actor::Human,
+            id,
+            service::TaskPatch {
+                pr_url: Some(Some(url.into())),
+                review_required: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let d = task_json(&mut c, id).await;
+    assert_eq!(d["blocked"], true);
+    assert_eq!(d["review_required"], true);
+    assert_eq!(
+        d["blockers"][0],
+        json!({"kind": "task", "ref": format!("#{blocker}"), "state": "open", "cleared": false})
+    );
+    assert_eq!(d["pr"]["url"], url);
+    assert_eq!(d["pr"]["state"], "unknown");
+    assert!(d["pr"]["last_checked_at"].is_null() && d["pr"]["last_error"].is_null());
+    assert!(d["pr"].get("is_draft").is_some());
+
+    // The blocker completes: the blocker clears.
+    env.svc.complete_task(&Actor::Human, blocker).unwrap();
+    let d = task_json(&mut c, id).await;
+    assert_eq!(d["blocked"], false);
+    assert_eq!(d["blockers"][0]["cleared"], true);
+    assert_eq!(d["blockers"][0]["state"], "done");
+}
+
+#[tokio::test]
+async fn list_tasks_blocked_filter() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let a = agent_ok_task(&env);
+    let b = agent_ok_task(&env);
+    env.svc
+        .add_blockers(&Actor::Human, b, vec![task_ref(a)])
+        .unwrap();
+    let ids = |text: &str| -> Vec<i64> {
+        serde_json::from_str::<Value>(text)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].as_i64().unwrap())
+            .collect()
+    };
+    let (err, text) = c.call("list_tasks", json!({"blocked": true})).await;
+    assert!(!err, "{text}");
+    assert_eq!(ids(&text), [b]);
+    let (_, text) = c.call("list_tasks", json!({"blocked": false})).await;
+    assert_eq!(ids(&text), [a]);
+    let (_, text) = c.call("list_tasks", json!({})).await;
+    assert_eq!(ids(&text), [a, b]);
+    // The status filter accepts awaiting_review.
+    let (err, text) = c
+        .call("list_tasks", json!({"status": ["awaiting_review"]}))
+        .await;
+    assert!(!err, "{text}");
+    assert!(ids(&text).is_empty());
+}
+
+#[tokio::test]
+async fn list_projects_shows_review_agent_work() {
+    let env = start().await;
+    mk_project(&env, "alpha", Some(env_repo()));
+    mk_project(&env, "beta", None);
+    let mut c = connected(&env).await;
+    let (_, text) = c.call("list_projects", json!({})).await;
+    let v: Value = serde_json::from_str(&text).unwrap();
+    let get = |n: &str| {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == n)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(get("alpha")["review_agent_work"], true);
+    assert_eq!(get("beta")["review_agent_work"], false);
+}
+
+#[tokio::test]
+async fn unknown_args_still_rejected() {
+    let env = start().await;
+    let mut c = connected(&env).await;
+    let id = agent_ok_task(&env);
+    for (tool, args, field) in [
+        (
+            "create_task",
+            json!({"title": "x", "blocked_by": ["#1"]}),
+            "blocked_by",
+        ),
+        (
+            "create_task",
+            json!({"title": "x", "blocked_by_remove": ["#1"]}),
+            "blocked_by_remove",
+        ),
+        (
+            "update_task",
+            json!({"task_id": id, "blocked": true}),
+            "blocked",
+        ),
+        ("list_tasks", json!({"blockd": true}), "blockd"),
+        (
+            "propose_check",
+            json!({"task_id": id, "check": handoff_check(), "roles": "ready"}),
+            "roles",
+        ),
+    ] {
+        let msg = c
+            .rpc_msg("tools/call", json!({"name": tool, "arguments": args}))
+            .await;
+        let rendered = msg.to_string();
+        let rejected =
+            msg.get("error").is_some() || msg["result"]["isError"].as_bool() == Some(true);
+        assert!(rejected, "{tool} accepted `{field}`: {rendered}");
+        assert!(
+            rendered.contains(&format!("unknown field `{field}`")),
+            "{rendered}"
+        );
+    }
 }
