@@ -412,3 +412,15 @@ pre.diff .diff-del { text-decoration: none; }
 .tx-toggle { border: none; background: none; padding: 2px 0; text-align: left; max-width: 100%; }
 .tx-tool pre { margin: 4px 0 0; max-height: 240px; overflow: auto; }
 .tx-error .tx-toggle { color: var(--late); }
+
+/* lifecycle: review, PR */
+.row-notes .pr-error { color: var(--late); font-weight: 600; }
+.status-chip.awaiting_review { background: var(--needs-tint); color: var(--needs); }
+.review-toggle { display: flex; align-items: center; gap: 6px; margin: 6px 0; }
+.pr-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; margin-top: 4px; }
+.chip.pr-open { background: var(--ok-tint); color: var(--ok); }
+.chip.pr-draft, .chip.pr-unknown, .chip.pr-closed { background: var(--hover); color: var(--muted); }
+.chip.pr-merged { background: var(--agent-tint); color: var(--agent); }
+.inline-field { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.inline-field input { width: 5em; }
+.project-form .check-row { flex-direction: row; align-items: center; gap: 6px; }

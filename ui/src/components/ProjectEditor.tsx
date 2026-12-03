@@ -15,7 +15,7 @@ interface Props {
 }
 
 function toInput(f: {
-  name: string; repo: string; base: string; dirs: string; setup: string; timeout: string; def: string;
+  name: string; repo: string; base: string; dirs: string; setup: string; timeout: string; def: string; review: boolean;
 }): ProjectInput {
   const blank = (v: string) => (v.trim() === "" ? null : v.trim());
   return {
@@ -26,6 +26,7 @@ function toInput(f: {
     setup_command: blank(f.setup),
     setup_timeout_secs: f.timeout.trim() === "" ? null : Number(f.timeout),
     default_launcher_id: f.def === "" ? null : Number(f.def),
+    review_agent_work: f.review,
   };
 }
 
@@ -37,6 +38,7 @@ export default function ProjectEditor({ project, initialName = "", launchers = [
   const [setup, setSetup] = useState(project?.setup_command ?? "");
   const [timeout, setTimeout_] = useState(project ? String(project.setup_timeout_secs) : "");
   const [def, setDef] = useState(project?.default_launcher_id != null ? String(project.default_launcher_id) : "");
+  const [review, setReview] = useState(project?.review_agent_work ?? false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   // Unsaved edits: a reload of the project must never overwrite them.
@@ -53,6 +55,7 @@ export default function ProjectEditor({ project, initialName = "", launchers = [
     setSetup(project.setup_command ?? "");
     setTimeout_(String(project.setup_timeout_secs));
     setDef(project.default_launcher_id != null ? String(project.default_launcher_id) : "");
+    setReview(project.review_agent_work);
   }, [project]);
 
   /** Wraps a field setter: editing marks the form dirty and clears "Saved.". */
@@ -84,7 +87,7 @@ export default function ProjectEditor({ project, initialName = "", launchers = [
       onSubmit={(e) => {
         e.preventDefault();
         if (!canSave) return;
-        const input = toInput({ name, repo, base, dirs, setup, timeout, def });
+        const input = toInput({ name, repo, base, dirs, setup, timeout, def, review });
         void run(
           () => (project ? api.updateProject(project.id, input) : api.createProject(input)),
           () => {
@@ -135,6 +138,14 @@ export default function ProjectEditor({ project, initialName = "", launchers = [
           </select>
         </label>
       )}
+      <label className="check-row">
+        <input type="checkbox" checked={review} onChange={(e) => {
+          dirty.current = true;
+          setSaved(false);
+          setReview(e.target.checked);
+        }} />
+        Review agent work by default
+      </label>
       {error && <p className="error">{error}</p>}
       {saved && <p role="status" className="muted">Saved.</p>}
       <div className="project-actions">

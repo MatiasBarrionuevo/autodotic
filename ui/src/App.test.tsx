@@ -5,7 +5,7 @@ import * as api from "./api";
 import App from "./App";
 import TaskDetail from "./views/TaskDetail";
 import { mkCheck, mkProposal } from "./fixtures";
-import type { CheckDto, Task, TaskDetailDto, TaskListItem } from "./types";
+import type { CheckDto, PrInfo, Task, TaskDetailDto, TaskListItem } from "./types";
 
 vi.mock("./api", () => ({
   listTasks: vi.fn(),
@@ -14,6 +14,7 @@ vi.mock("./api", () => ({
   updateTask: vi.fn(),
   deleteTask: vi.fn(),
   deleteCheck: vi.fn(),
+  checkPrNow: vi.fn(),
   setCheck: vi.fn(),
   runNow: vi.fn(),
   approveCheck: vi.fn(),
@@ -862,5 +863,109 @@ describe("search polish", () => {
     await user.type(screen.getByRole("searchbox", { name: "Search tasks" }), "login");
     await user.type(screen.getByLabelText("Quick add"), "Buy milk{Enter}");
     expect(await screen.findByRole("status")).toHaveTextContent("Added “Buy milk” to Open.");
+  });
+});
+
+const PR_URL = "https://github.com/o/r/pull/2173";
+const prInfo = (over: Partial<PrInfo> = {}): PrInfo => ({
+  pr_url: PR_URL, state: "open", is_draft: false, merged_at: null,
+  last_checked_at: iso(new Date(NOW.getTime() - 5 * 60_000)), last_error: null, error_notified: false, ...over,
+});
+
+describe("review lifecycle UI", () => {
+  it("review_tab_counts_awaiting", async () => {
+    mocked.listTasks.mockResolvedValue([
+      task({ id: 1, title: "a", status: "awaiting_review" }),
+      task({ id: 2, title: "b", status: "awaiting_review" }),
+      task({ id: 3, title: "c" }),
+    ]);
+    render(<App />);
+    const tab = await screen.findByRole("tab", { name: /Review/ });
+    await waitFor(() => expect(tab).toHaveTextContent("2"));
+    const tabs = screen.getAllByRole("tab").map((t) => t.textContent!.replace(/\d+$/, ""));
+    expect(tabs.slice(2, 5)).toEqual(["In progress", "Review", "Agent-ok"]);
+    await userEvent.click(tab);
+    expect(screen.getByText("Waiting on you or on a PR merge")).toBeInTheDocument();
+    expect(screen.getByText("a")).toBeInTheDocument();
+    expect(screen.queryByText("c")).not.toBeInTheDocument();
+  });
+
+  it("open_view_includes_awaiting_review", async () => {
+    mocked.listTasks.mockResolvedValue([task({ id: 1, title: "needs a look", status: "awaiting_review" })]);
+    render(<App />);
+    expect(await screen.findByText("needs a look")).toBeInTheDocument();
+  });
+
+  it("row_note_blocked", async () => {
+    mocked.listTasks.mockResolvedValue([task({
+      id: 1, title: "t", blocked: true,
+      blockers: [
+        { blocker: { id: 1, task_id: 1, kind: "task", blocker_task_id: 30, pr_url: null, added_by: "human", added_at: iso(NOW) }, label: "#30", state: "open", cleared: false },
+        { blocker: { id: 2, task_id: 1, kind: "pr", blocker_task_id: null, pr_url: PR_URL, added_by: "human", added_at: iso(NOW) }, label: "o/r#2173", state: "open", cleared: false },
+      ],
+    })]);
+    render(<App />);
+    const note = await screen.findByText("Blocked by #30, PR o/r#2173");
+    expect(note).toHaveClass("agent");
+  });
+
+  it("row_note_ready_for_review_amber", async () => {
+    mocked.listTasks.mockResolvedValue([task({ id: 1, title: "t", status: "awaiting_review" })]);
+    render(<App />);
+    expect(await screen.findByText("Ready for your review")).toHaveClass("needs-you");
+  });
+
+  it("row_note_pr_state", async () => {
+    mocked.listTasks.mockResolvedValue([
+      task({ id: 1, title: "a", pr_url: PR_URL, pr: prInfo() }),
+      task({ id: 2, title: "b", pr_url: PR_URL, pr: prInfo({ is_draft: true }) }),
+      task({ id: 3, title: "c", pr_url: PR_URL, pr: prInfo({ state: "merged" }) }),
+      task({ id: 4, title: "d", status: "awaiting_review", pr_url: PR_URL, pr: prInfo({ last_error: "gh: boom" }) }),
+    ]);
+    render(<App />);
+    expect(await screen.findAllByText("PR o/r#2173 · open")).toHaveLength(2);
+    expect(screen.getByText("PR o/r#2173 · draft")).toBeInTheDocument();
+    expect(screen.getByText("PR o/r#2173 · merged")).toBeInTheDocument();
+    expect(screen.getByText("PR check failing")).toBeInTheDocument();
+    expect(screen.queryByText("Ready for your review")).not.toBeInTheDocument();
+  });
+
+  it("pr_field_check_now_calls_api", async () => {
+    const user = userEvent.setup();
+    const t = task({ id: 1, title: "t", pr_url: PR_URL });
+    mocked.getTask.mockResolvedValue({ ...detail(t), pr: prInfo() });
+    mocked.checkPrNow.mockResolvedValue();
+    render(<TaskDetail taskId={1} version={0} />);
+    expect(await screen.findByText("checked 5 min ago")).toBeInTheDocument();
+    expect(screen.getByText("open", { selector: ".chip" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Check now" }));
+    await waitFor(() => expect(mocked.checkPrNow).toHaveBeenCalledWith(PR_URL));
+  });
+
+  it("pr_field_saves_a_typed_reference", async () => {
+    const user = userEvent.setup();
+    mocked.getTask.mockResolvedValue(detail(task({ id: 1, title: "t" })));
+    mocked.updateTask.mockResolvedValue(task({ id: 1, title: "t" }));
+    render(<TaskDetail taskId={1} version={0} />);
+    await user.type(await screen.findByLabelText("PR"), "o/r#5{Enter}");
+    await waitFor(() => expect(mocked.updateTask).toHaveBeenCalledWith(1, { pr_url: "o/r#5" }));
+  });
+
+  it("review_toggle_saves", async () => {
+    const user = userEvent.setup();
+    mocked.getTask.mockResolvedValue(detail(task({ id: 1, title: "t" })));
+    mocked.updateTask.mockResolvedValue(task({ id: 1, title: "t" }));
+    render(<TaskDetail taskId={1} version={0} />);
+    await user.click(await screen.findByRole("checkbox", { name: "Review before done" }));
+    await waitFor(() => expect(mocked.updateTask).toHaveBeenCalledWith(1, { review_required: true }));
+  });
+
+  it("status_control_offers_awaiting_review", async () => {
+    const user = userEvent.setup();
+    mocked.getTask.mockResolvedValue(detail(task({ id: 1, title: "t" })));
+    mocked.updateTask.mockResolvedValue(task({ id: 1, title: "t" }));
+    render(<TaskDetail taskId={1} version={0} />);
+    await user.click(await screen.findByRole("button", { name: "Awaiting review" }));
+    await waitFor(() => expect(mocked.updateTask).toHaveBeenCalledWith(1, { status: "awaiting_review" }));
   });
 });

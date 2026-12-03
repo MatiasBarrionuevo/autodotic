@@ -1,10 +1,11 @@
 import { endOfLocalDay, formatDateTime, formatRelative, formatShort, isOverdue } from "../dates";
 import { actorName } from "../components/ActivityList";
 import { searchTasks } from "../search";
+import { shortPr } from "../pr";
 import { STATUS_LABEL } from "../status";
 import type { Task, TaskListItem } from "../types";
 
-export const TABS = ["Open", "Today", "In progress", "Agent-ok", "Done", "Cancelled"] as const;
+export const TABS = ["Open", "Today", "In progress", "Review", "Agent-ok", "Done", "Cancelled"] as const;
 export type Tab = (typeof TABS)[number];
 
 /** One line under each view's title: what the list is showing. */
@@ -12,6 +13,7 @@ export const TAB_HINT: Record<Tab, string> = {
   Open: "Everything not done or cancelled.",
   Today: "Due by the end of today, including overdue.",
   "In progress": "Tasks someone is working on right now.",
+  Review: "Waiting on you or on a PR merge",
   "Agent-ok": "Open tasks agents are allowed to pick up.",
   Done: "Finished tasks.",
   Cancelled: "Tasks you dropped. Open one to reopen it.",
@@ -21,6 +23,7 @@ const EMPTY: Record<Tab, string> = {
   Open: "Nothing open. Add a task above.",
   Today: "Nothing due today.",
   "In progress": "No one is working on a task right now.",
+  Review: "Nothing is waiting for review.",
   "Agent-ok": "No tasks are open to agents. Open a task and set it to Agent-ok.",
   Done: "Nothing finished yet.",
   Cancelled: "Nothing cancelled.",
@@ -46,6 +49,8 @@ export function filterTasks<T extends Task>(tasks: T[], tab: Tab, now: Date = ne
       return tasks.filter((t) => isActive(t) && t.agent_policy === "agent_ok");
     case "In progress":
       return tasks.filter((t) => t.status === "in_progress");
+    case "Review":
+      return tasks.filter((t) => t.status === "awaiting_review");
     case "Done":
       return tasks.filter((t) => t.status === "done");
     case "Cancelled":
@@ -145,6 +150,22 @@ function Row({ task: t, pending, selected, onSelect, onToggleDone, now, showStat
     );
   }
   if (pending?.checkPending) notes.push(<span key="cp" className="needs-you">Check waiting for approval</span>);
+  if (t.blocked) {
+    const by = (t.blockers ?? [])
+      .filter((b) => !b.cleared)
+      .map((b) => (b.blocker.kind === "pr" ? `PR ${b.label}` : b.label));
+    notes.push(<span key="bl" className="agent">{by.length > 0 ? `Blocked by ${by.join(", ")}` : "Blocked"}</span>);
+  }
+  if (t.status === "awaiting_review" && !t.pr_url) {
+    notes.push(<span key="rv" className="needs-you">Ready for your review</span>);
+  }
+  if (t.pr_url) {
+    const st = t.pr ? (t.pr.state === "open" && t.pr.is_draft ? "draft" : t.pr.state) : "unknown";
+    notes.push(
+      <span key="pr">PR {shortPr(t.pr_url)}{st !== "unknown" && ` · ${st}`}</span>,
+    );
+    if (t.pr?.last_error) notes.push(<span key="pre" className="pr-error">PR check failing</span>);
+  }
   if (t.claim) {
     notes.push(
       <span key="claim" className="agent">

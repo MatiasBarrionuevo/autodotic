@@ -130,4 +130,26 @@ describe("Settings", () => {
     await user.click(await screen.findByRole("button", { name: "Send test notification" }));
     await waitFor(() => expect(mocked.testNotification).toHaveBeenCalled());
   });
+
+  it("settings_pr_poll_bounds", async () => {
+    const user = userEvent.setup();
+    mocked.setSettings.mockResolvedValue();
+    render(<Settings version={0} onChanged={() => {}} />);
+    const input = await screen.findByLabelText("Check GitHub PRs every");
+    expect(input).toHaveValue("60");
+    const save = screen.getByRole("button", { name: "Save interval" });
+    for (const bad of ["4", "1441", "abc", ""]) {
+      await user.clear(input);
+      if (bad) await user.type(input, bad);
+      expect(save).toBeDisabled();
+    }
+    expect(mocked.setSettings).not.toHaveBeenCalled();
+    await user.clear(input);
+    await user.type(input, "5");
+    await user.click(save);
+    await waitFor(() => expect(mocked.setSettings).toHaveBeenCalledWith({ mcp_port: 47821, launch_at_login: true, pr_poll_minutes: 5 }));
+    await user.clear(input);
+    await user.type(input, "1440");
+    expect(save).toBeEnabled();
+  });
 });

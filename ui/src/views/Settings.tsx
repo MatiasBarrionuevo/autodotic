@@ -13,6 +13,7 @@ interface Props {
 export default function Settings({ version, onChanged, onOpenProjects }: Props) {
   const [settings, setSettings] = useState<SettingsT | null>(null);
   const [port, setPort] = useState("");
+  const [poll, setPoll] = useState("");
   const [tokens, setTokens] = useState<TokenDto[]>([]);
   const [name, setName] = useState("");
   // Plaintext lives only here; closing the panel drops it for good.
@@ -24,6 +25,7 @@ export default function Settings({ version, onChanged, onOpenProjects }: Props) 
       const [s, t] = await Promise.all([api.getSettings(), api.listTokens()]);
       setSettings(s);
       setPort((p) => (p === "" ? String(s.mcp_port) : p));
+      setPoll((p) => (p === "" ? String(s.pr_poll_minutes) : p));
       setTokens(t);
     } catch (e) {
       setError(String(e));
@@ -62,6 +64,8 @@ export default function Settings({ version, onChanged, onOpenProjects }: Props) 
 
   if (!settings) return <main className="settings-view">{error && <p className="error">{error}</p>}</main>;
 
+  const pollN = Number(poll);
+  const pollOk = poll.trim() !== "" && Number.isInteger(pollN) && pollN >= 5 && pollN <= 1440;
   const snippet = `claude mcp add --transport http auto-dotic http://127.0.0.1:${settings.mcp_port}/mcp --header "Authorization: Bearer ${created ?? "<token>"}"`;
   const copy = (text: string) => void navigator.clipboard?.writeText(text);
 
@@ -82,6 +86,16 @@ export default function Settings({ version, onChanged, onOpenProjects }: Props) 
           onChange={(e) => void save({ ...settings, launch_at_login: e.target.checked })} />
         Launch at login
       </label>
+
+      <div className="inline-field">
+        <label htmlFor="pr-poll">Check GitHub PRs every</label>
+        <input id="pr-poll" inputMode="numeric" value={poll} onChange={(e) => setPoll(e.target.value)} />
+        <span>minutes</span>
+        <button disabled={!pollOk} onClick={() => void save({ ...settings, pr_poll_minutes: Number(poll) })}>
+          Save interval
+        </button>
+        {!pollOk && <span className="error">Enter a whole number from 5 to 1440.</span>}
+      </div>
 
       <p>
         <button onClick={async () => {

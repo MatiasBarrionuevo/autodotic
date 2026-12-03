@@ -228,6 +228,9 @@ export default function LauncherSettings({
                     } />
                   Enabled
                 </label>
+                {l.can_merge_prs && (
+                  <p className="warning">This launcher can merge PRs; a merge closes tasks that need your review.</p>
+                )}
                 {!l.enabled && l.command.includes(TEST_MARKER) && <p className="warning">{markerHint}</p>}
                 {l.used_by.length > 0 && (
                   <p>

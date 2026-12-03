@@ -146,4 +146,14 @@ describe("Projects", () => {
     expect(mocked.deleteProject).toHaveBeenCalledWith(1);
     expect(confirm).not.toHaveBeenCalled();
   });
+
+  it("project_review_default_saves", async () => {
+    mocked.updateProject.mockResolvedValue(mkProject({ id: 1, name: "London", review_agent_work: true }));
+    render(<Projects version={0} onChanged={() => {}} />);
+    const box = await screen.findByRole("checkbox", { name: "Review agent work by default" });
+    expect(box).not.toBeChecked();
+    await userEvent.click(box);
+    await userEvent.click(screen.getByRole("button", { name: "Save project" }));
+    expect(mocked.updateProject).toHaveBeenCalledWith(1, expect.objectContaining({ review_agent_work: true }));
+  });
 });

@@ -9,8 +9,9 @@ import CheckRuns from "../components/CheckRuns";
 import AgentWorkPanel from "../components/AgentWorkPanel";
 import HandoffPanel from "../components/HandoffPanel";
 import ProposalCard from "../components/ProposalCard";
+import { shortPr } from "../pr";
 import { formatDateTime, formatRelative, formatShort, fromLocalInput, toLocalInput } from "../dates";
-import type { AgentPolicy, LauncherDto, Project, TaskDetailDto, TaskPatch } from "../types";
+import type { AgentPolicy, LauncherDto, PrInfo, Project, TaskDetailDto, TaskPatch } from "../types";
 
 interface Props {
   taskId: number;
@@ -132,6 +133,16 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
     }
   }
 
+  async function checkPr(url: string) {
+    try {
+      await api.checkPrNow(url);
+      setError(null);
+      await load();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
   async function removeCheck(checkId: number) {
     try {
       await api.deleteCheck(checkId);
@@ -151,6 +162,7 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
   const byAgent = new Map<string, number>();
   for (const p of proposals) byAgent.set(p.agent, (byAgent.get(p.agent) ?? 0) + Object.keys(p.changes).length);
   const live = task.status === "open" || task.status === "in_progress";
+  const active = live || task.status === "awaiting_review";
   return (
     <section aria-label="Task detail" className="detail">
       <div className="detail-top">
@@ -211,10 +223,19 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
           ) : (
             <button className="primary" onClick={() => void save({ status: "done" })}>Mark done</button>
           )}
+          {live && <button onClick={() => void save({ status: "awaiting_review" })}>Awaiting review</button>}
+          {task.status === "awaiting_review" && (
+            <button onClick={() => void save({ status: "open" })}>Back to open</button>
+          )}
         </div>
       )}
 
       <PolicyControl policy={task.agent_policy} disabled={!live} onChange={(agent_policy) => save({ agent_policy })} />
+      <label className="review-toggle">
+        <input type="checkbox" checked={task.review_required} disabled={!active}
+          onChange={(e) => void save({ review_required: e.target.checked })} />
+        Review before done
+      </label>
       {task.claim && (
         <p className="claim">
           <span className="agent-name">{task.claim.agent}</span> is working on it. Its claim ends{" "}
@@ -232,6 +253,8 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
           onCommit={(due_at) => save({ due_at })} />
         <DateField key={`remind-${task.updated_at}`} label="Remind" iso={task.remind_at}
           onCommit={(remind_at) => save({ remind_at })} />
+        <PrField key={`pr-${task.updated_at}`} url={task.pr_url} pr={detail.pr}
+          onCommit={(pr_url) => save({ pr_url })} onCheck={(u) => void checkPr(u)} />
         <TextField key={`project-${task.updated_at}`} label="Project" value={task.project ?? ""}
           onCommit={(v) => v.trim() !== (task.project ?? "") && save({ project: v.trim() || null })} />
         <TextField key={`tags-${task.updated_at}`} label="Tags (comma separated)" value={task.tags.join(", ")}
@@ -388,6 +411,39 @@ function autoGrow(el: HTMLTextAreaElement | null) {
   if (!el) return;
   el.style.height = "auto";
   el.style.height = `${el.scrollHeight}px`;
+}
+
+function PrField({ url, pr, onCommit, onCheck }: {
+  url: string | null;
+  pr: PrInfo | null;
+  onCommit: (v: string | null) => void;
+  onCheck: (url: string) => void;
+}) {
+  const state = pr ? (pr.state === "open" && pr.is_draft ? "draft" : pr.state) : null;
+  return (
+    <div className="pr-field">
+      <label>
+        <span>PR</span>
+        <input defaultValue={url ?? ""} placeholder="owner/repo#123 or a GitHub PR link" spellCheck={false}
+          onBlur={(e) => {
+            const v = e.target.value.trim();
+            if (v !== (url ?? "")) onCommit(v || null);
+          }}
+          onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
+      </label>
+      {url && (
+        <div className="pr-meta">
+          <span className="muted">{shortPr(url)}</span>
+          {state && <span className={`chip pr-${state}`}>{state}</span>}
+          <span className="muted">
+            {pr?.last_checked_at ? `checked ${formatRelative(pr.last_checked_at)}` : "not checked yet"}
+          </span>
+          <button onClick={() => onCheck(url)}>Check now</button>
+          {pr?.last_error && <span className="error">{pr.last_error}</span>}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function TextField({ label, value, onCommit }: { label: string; value: string; onCommit: (v: string) => void }) {

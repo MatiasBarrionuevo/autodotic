@@ -119,4 +119,15 @@ describe("LauncherSettings", () => {
     await userEvent.selectOptions(await screen.findByLabelText("Copy to…"), "General");
     expect(mocked.copyLauncher).toHaveBeenCalledWith(3, null);
   });
+
+  it("launcher_merge_warning_shown", async () => {
+    mocked.listLaunchers.mockResolvedValue([
+      mkLauncher({ id: 1, name: "merger", can_merge_prs: true }),
+      mkLauncher({ id: 2, name: "plain", can_merge_prs: false }),
+    ]);
+    render(<LauncherSettings projectId={null} version={0} onChanged={() => {}} />);
+    const warn = await screen.findAllByText("This launcher can merge PRs; a merge closes tasks that need your review.");
+    expect(warn).toHaveLength(1);
+    expect(warn[0].closest("li")).toHaveTextContent("merger");
+  });
 });
