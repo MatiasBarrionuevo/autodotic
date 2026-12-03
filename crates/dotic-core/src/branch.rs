@@ -2,6 +2,7 @@
 //! pattern check. No store and no git access.
 
 use regex::Regex;
+use std::sync::OnceLock;
 
 const MAX_SLUG: usize = 50;
 
@@ -15,13 +16,25 @@ pub fn normalize_ticket(s: &str) -> Result<String, String> {
     }
 }
 
-fn ticket_re() -> Regex {
-    Regex::new(r"^[A-Z][A-Z0-9]*-[0-9]+$").unwrap()
+fn ticket_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[A-Z][A-Z0-9]*-[0-9]+$").unwrap())
+}
+
+fn owner_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[a-z0-9][a-z0-9._-]*$").unwrap())
+}
+
+/// Latin-script letters (Basic Latin through Latin Extended-B, plus Latin
+/// Extended Additional) are transliterated; other scripts are not.
+fn is_latin(c: char) -> bool {
+    (c as u32) < 0x250 || ('\u{1E00}'..='\u{1EFF}').contains(&c)
 }
 
 /// Owner characters: `[a-z0-9][a-z0-9._-]*`.
 pub fn valid_owner(s: &str) -> bool {
-    Regex::new(r"^[a-z0-9][a-z0-9._-]*$").unwrap().is_match(s)
+    owner_re().is_match(s)
 }
 
 /// Slug with the ticket prefix stripped, before the length cut.
@@ -37,14 +50,14 @@ fn slug_uncut(title: &str, ticket: Option<&str>) -> String {
         }
     }
     let mut out = String::new();
-    // Only letters and digits are transliterated; symbols and emoji (which
-    // deunicode would turn into words) act as separators.
+    // Only Latin-script letters and digits are transliterated; symbols, emoji
+    // and other scripts (which deunicode would romanize) act as separators.
     let ascii: String = rest
         .chars()
         .map(|c| {
             if c.is_ascii() {
                 c.to_string()
-            } else if c.is_alphanumeric() {
+            } else if c.is_alphanumeric() && is_latin(c) {
                 deunicode::deunicode_char(c).unwrap_or(" ").to_string()
             } else {
                 " ".to_string()
@@ -143,6 +156,7 @@ mod tests {
     fn slug_strips_ticket_any_case() {
         assert_eq!(slug("pds-1: Fix login", Some("PDS-1")), "fix-login");
         assert_eq!(slug("PDS-1", Some("PDS-1")), "");
+        assert_eq!(slug("pds-1-fix", Some("PDS-1")), "fix");
     }
 
     #[test]
@@ -188,6 +202,8 @@ mod tests {
             "mbarrionuevo/fix-login-error"
         );
         assert_eq!(generate("mbarrionuevo", None, "🔥", 7), "mbarrionuevo/task-7");
+        assert_eq!(generate("o", None, "修复登录", 5), "o/task-5");
+        assert_eq!(slug("修复 login", None), "login");
         assert_eq!(generate("o", Some("PDS-1"), "🔥", 7), "o/PDS-1_task-7");
     }
 
