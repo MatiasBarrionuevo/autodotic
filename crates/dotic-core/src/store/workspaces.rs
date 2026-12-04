@@ -128,6 +128,19 @@ pub fn task_had_branch(tx: &Transaction, task_id: i64, branch: &str) -> Result<b
         .is_some())
 }
 
+/// Whether a workspace of another task, removed or not, was made on `branch`
+/// (that task may be reopened and hand it off again).
+pub fn branch_recorded_for_other(tx: &Transaction, branch: &str, task_id: i64) -> Result<bool> {
+    Ok(tx
+        .query_row(
+            "SELECT 1 FROM task_workspaces WHERE branch = ?1 AND task_id <> ?2 LIMIT 1",
+            params![branch, task_id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
 pub fn set_keep_reason(tx: &Transaction, id: i64, reason: Option<&str>) -> Result<()> {
     expect_one(tx.execute(
         "UPDATE task_workspaces SET keep_reason=?2 WHERE id=?1",

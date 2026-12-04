@@ -260,7 +260,7 @@ impl Service {
     }
 
     pub fn create_task(&self, actor: &Actor, mut input: NewTask) -> Result<Task> {
-        let owner = self.prepare_new(&mut input)?;
+        let owner = self.prepare_new(actor, &mut input)?;
         let now = self.clock.now();
         self.store
             .tx(|tx| insert_new_task(tx, actor, input, now, owner.as_deref()))
@@ -277,7 +277,7 @@ impl Service {
         if let Some((role, def)) = &check {
             validate(def, *role)?;
         }
-        let owner = self.prepare_new(&mut input)?;
+        let owner = self.prepare_new(actor, &mut input)?;
         let now = self.clock.now();
         self.store.tx(|tx| {
             let t = insert_new_task(tx, actor, input, now, owner.as_deref())?;
@@ -1070,7 +1070,7 @@ fn update_in_tx(
     let holds = holds_claim(actor, &before, now);
     let patch_status_set = patch.status.is_some();
     let mut t = before.clone();
-    let follow = fields::apply_patch(tx, &before, &mut t, &patch, owner)?;
+    let follow = fields::apply_patch(tx, actor, &before, &mut t, &patch, owner)?;
     if let Some(v) = patch.title {
         t.title = v.trim().to_string();
     }
@@ -1184,7 +1184,7 @@ fn build_new_task(
     let ticket = fields::ticket_input(input.ticket.as_deref())?;
     let branch = fields::branch_input(input.branch.as_deref());
     if let Some(b) = &branch {
-        fields::check_written(b, owner, ticket.as_deref())?;
+        fields::check_written(actor, b, owner, ticket.as_deref())?;
         fields::check_holder(tx, b, 0)?;
     }
     let policy = match actor {

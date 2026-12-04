@@ -123,7 +123,7 @@ impl Service {
         checked_duplicates: &[i64],
     ) -> Result<CreateOutcome> {
         let pr_url = lifecycle::prepare_full(&check, pr_url)?;
-        let owner = self.prepare_new(&mut input)?;
+        let owner = self.prepare_new(actor, &mut input)?;
         let now = self.clock.now();
         self.store.tx(|tx| {
             let t = build_new_task(tx, actor, input, now, owner.as_deref())?;

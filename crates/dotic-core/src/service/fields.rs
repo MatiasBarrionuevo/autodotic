@@ -9,6 +9,7 @@ use super::{load, log, workspaces::branch_locked, NewTask, Service, TaskPatch};
 use crate::branch;
 use crate::perms::{authorize, Action, EditField};
 use crate::store::tasks as db;
+use crate::store::workspaces as wdb;
 use crate::{Actor, AgentPolicy, Error, Result, Status, Task, TaskFilter};
 use chrono::{DateTime, Utc};
 use rusqlite::Transaction;
@@ -25,6 +26,8 @@ pub type RefCheck = Arc<dyn Fn(&str) -> Option<bool> + Send + Sync>;
 pub(super) const LOCKED: &str =
     "the branch is in use by the task's workspace; remove the workspace first";
 const NO_OWNER: &str = "Set your branch prefix in Settings first.";
+/// Agents can't change Settings: they should leave the branch to the app.
+const NO_OWNER_AGENT: &str = "omit branch; the human hasn't set a branch prefix yet";
 
 /// A ticket as given: trimmed and upper-cased; empty means none.
 pub(super) fn ticket_input(v: Option<&str>) -> Result<Option<String>> {
@@ -43,10 +46,19 @@ pub(super) fn branch_input(v: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The owner and pattern checks of a written branch.
-pub(super) fn check_written(name: &str, owner: Option<&str>, ticket: Option<&str>) -> Result<()> {
+/// The owner and pattern checks of a written branch, for `actor`.
+pub(super) fn check_written(
+    actor: &Actor,
+    name: &str,
+    owner: Option<&str>,
+    ticket: Option<&str>,
+) -> Result<()> {
     let Some(owner) = owner else {
-        return Err(Error::Invalid(NO_OWNER.into()));
+        let msg = match actor {
+            Actor::Agent(_) => NO_OWNER_AGENT,
+            Actor::Human | Actor::System => NO_OWNER,
+        };
+        return Err(Error::Invalid(msg.into()));
     };
     branch::check_pattern(name, owner, ticket).map_err(Error::Invalid)
 }
@@ -99,17 +111,23 @@ pub(crate) fn generate_branch(tx: &Transaction, t: &mut Task, owner: &str) -> Re
     Ok(())
 }
 
-/// A name for a generated branch that no other live task holds: `name`,
-/// else `name-<id>`, else `name-<id>-2`, `-3` and so on. All still match the
-/// pattern.
+/// A name for a generated branch that is free for task `id`: no other live
+/// task holds it, and no workspace of another task (removed ones included)
+/// was made on it, so a cancelled task that is reopened finds its branch
+/// still its own (§6.4a). `name`, else `name-<id>`, else `name-<id>-2`,
+/// `-3` and so on. All still match the pattern.
 fn free_generated(tx: &Transaction, name: String, id: i64) -> Result<String> {
-    if db::branch_holder(tx, &name, id)?.is_none() {
+    let taken = |n: &str| -> Result<bool> {
+        Ok(db::branch_holder(tx, n, id)?.is_some()
+            || wdb::branch_recorded_for_other(tx, n, id)?)
+    };
+    if !taken(&name)? {
         return Ok(name);
     }
     let base = branch::with_suffix(&name, id);
     let mut candidate = base.clone();
     let mut n = 2;
-    while db::branch_holder(tx, &candidate, id)?.is_some() {
+    while taken(&candidate)? {
         candidate = format!("{base}-{n}");
         n += 1;
     }
@@ -117,7 +135,8 @@ fn free_generated(tx: &Transaction, name: String, id: i64) -> Result<String> {
 }
 
 /// The task leaves Cancelled, so its branch counts again. If another task
-/// took the branch meanwhile, a generated one moves to a free name
+/// took the branch meanwhile (or, for a generated one, another task's
+/// workspace was made on it), a generated one moves to a free name
 /// (`branch_set` by the app); a written one, or any branch while a live
 /// workspace locks it, is refused. Doesn't write the task.
 pub(super) fn reclaim_on_reopen(
@@ -132,13 +151,21 @@ pub(super) fn reclaim_on_reopen(
     let Some(b) = t.branch.clone() else {
         return Ok(());
     };
-    let Some(other) = db::branch_holder(tx, &b, t.id)? else {
+    let holder = db::branch_holder(tx, &b, t.id)?;
+    if let Some(other) = holder {
+        if !t.branch_generated || branch_locked(tx, t.id)? {
+            return Err(Error::Invalid(format!(
+                "#{other} already uses this branch; rename this task's branch before reopening it"
+            )));
+        }
+    } else if !(t.branch_generated
+        && !branch_locked(tx, t.id)?
+        && wdb::branch_recorded_for_other(tx, &b, t.id)?)
+    {
+        // Free, or made only for this task: it keeps it. A generated one
+        // that another task's workspace was made on moves, like the names
+        // `free_generated` hands out.
         return Ok(());
-    };
-    if !t.branch_generated || branch_locked(tx, t.id)? {
-        return Err(Error::Invalid(format!(
-            "#{other} already uses this branch; rename this task's branch before reopening it"
-        )));
     }
     let prev = t.clone();
     t.branch = Some(free_generated(tx, b, t.id)?);
@@ -160,6 +187,7 @@ pub(super) fn reclaim_on_reopen(
 /// branch whose ticket changed, or a cleared branch).
 pub(super) fn apply_patch(
     tx: &Transaction,
+    actor: &Actor,
     before: &Task,
     t: &mut Task,
     patch: &TaskPatch,
@@ -179,7 +207,7 @@ pub(super) fn apply_patch(
                 return Err(Error::Invalid(LOCKED.into()));
             }
             if let Some(name) = &b {
-                check_written(name, owner, t.ticket.as_deref())?;
+                check_written(actor, name, owner, t.ticket.as_deref())?;
                 check_holder(tx, name, t.id)?;
             }
             cleared = b.is_none();
@@ -249,12 +277,12 @@ impl Service {
     /// Before the create transaction: normalizes the ticket and branch and
     /// checks a written branch (pattern, holder, then git). Returns the owner
     /// to create with.
-    pub(super) fn prepare_new(&self, input: &mut NewTask) -> Result<Option<String>> {
+    pub(super) fn prepare_new(&self, actor: &Actor, input: &mut NewTask) -> Result<Option<String>> {
         let owner = self.branch_owner();
         input.ticket = ticket_input(input.ticket.as_deref())?;
         input.branch = branch_input(input.branch.as_deref());
         if let Some(b) = &input.branch {
-            check_written(b, owner.as_deref(), input.ticket.as_deref())?;
+            check_written(actor, b, owner.as_deref(), input.ticket.as_deref())?;
             self.store.tx(|tx| check_holder(tx, b, 0))?;
             self.ref_ok(b)?;
         }
@@ -308,7 +336,7 @@ impl Service {
                     Some(t) => t.clone(),
                     None => current.ticket.clone(),
                 };
-                check_written(b, owner.as_deref(), ticket.as_deref())?;
+                check_written(actor, b, owner.as_deref(), ticket.as_deref())?;
                 self.store.tx(|tx| check_holder(tx, b, id))?;
                 self.ref_ok(b)?;
             }

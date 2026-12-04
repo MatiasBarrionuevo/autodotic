@@ -759,7 +759,7 @@ impl Service {
         pr_url: Option<String>,
     ) -> Result<(Task, Option<crate::checks::Check>)> {
         let pr_url = prepare_full(&check, pr_url)?;
-        let owner = self.prepare_new(&mut input)?;
+        let owner = self.prepare_new(actor, &mut input)?;
         let now = self.clock.now();
         self.store.tx(|tx| {
             let t = super::build_new_task(tx, actor, input, now, owner.as_deref())?;

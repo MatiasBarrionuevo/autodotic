@@ -730,3 +730,115 @@ fn suffixed_name_taken_falls_back() {
     );
     assert!(c.branch_generated);
 }
+
+// ---- Final review fixes ----
+
+/// Records a live workspace for the task made on `branch` (no git involved).
+fn made_on(e: &Env, task_id: i64, label: &str, branch: &str) -> i64 {
+    let p = e
+        .svc
+        .create_project(
+            &h(),
+            ProjectInput {
+                name: format!("P-{label}"),
+                repo_path: None,
+                base_branch: None,
+                extra_dirs: vec![],
+                setup_command: None,
+                setup_timeout_secs: None,
+                default_launcher_id: None,
+                review_agent_work: None,
+            },
+        )
+        .unwrap();
+    let plan = WorkspacePlan {
+        project_id: p.id,
+        repo_path: format!("/tmp/repo-{label}"),
+        base_branch: None,
+        setup_command: None,
+        setup_timeout_secs: 600,
+    };
+    e.svc
+        .begin_workspace(
+            task_id,
+            &plan,
+            Path::new(&format!("/tmp/wt-{label}")),
+            "main",
+            Some(branch),
+        )
+        .unwrap()
+        .id
+}
+
+#[test]
+fn generated_name_skips_branches_made_for_other_tasks() {
+    let e = env();
+    let a = e.svc.create_task(&h(), nt("Fix login error")).unwrap();
+    let name = a.branch.clone().unwrap();
+    let ws = made_on(&e, a.id, "a", &name);
+    set_status(&e, a.id, Status::Cancelled).unwrap();
+    e.svc.remove_workspace_manually(&h(), ws).unwrap();
+    // A's removed workspace still holds the name for A.
+    let b = e.svc.create_task(&h(), nt("Fix login error")).unwrap();
+    assert_eq!(b.branch, Some(format!("{name}-{}", b.id)));
+    // Owner and ticket regeneration skip it too.
+    set_ticket(&e, b.id, Some("PDS-1")).unwrap();
+    set_ticket(&e, b.id, None).unwrap();
+    assert_eq!(get(&e, b.id).branch, Some(format!("{name}-{}", b.id)));
+    // A reopened keeps its own branch.
+    let a2 = set_status(&e, a.id, Status::Open).unwrap();
+    assert_eq!(a2.branch, Some(name));
+    assert!(branch_sets(&e, a.id).is_empty());
+}
+
+#[test]
+fn reopen_moves_generated_branch_another_task_made_a_workspace_on() {
+    let e = env();
+    let a = e.svc.create_task(&h(), nt("Ship it")).unwrap();
+    let name = a.branch.clone().unwrap();
+    set_status(&e, a.id, Status::Cancelled).unwrap();
+    // While A was cancelled, B took the name and was handed off on it.
+    let b = e
+        .svc
+        .create_task(&h(), written("b", None, &name))
+        .unwrap();
+    made_on(&e, b.id, "b", &name);
+    set_status(&e, b.id, Status::Cancelled).unwrap();
+    let a2 = set_status(&e, a.id, Status::Open).unwrap();
+    assert_eq!(a2.branch, Some(format!("{name}-{}", a.id)));
+    assert_eq!(branch_sets(&e, a.id).len(), 1);
+}
+
+#[test]
+fn written_branch_without_owner_tells_agents_to_omit_it() {
+    let e = env_with(None);
+    let m = invalid(
+        e.svc
+            .create_task(&agent(), written("x", None, "mbarrionuevo/x")),
+    );
+    assert_eq!(m, "omit branch; the human hasn't set a branch prefix yet");
+    assert_eq!(count(&e), 0);
+    let t = e
+        .svc
+        .create_task(
+            &h(),
+            NewTask {
+                agent_policy: Some(AgentPolicy::AgentOk),
+                ..nt("x")
+            },
+        )
+        .unwrap();
+    e.svc.claim_task(&agent(), t.id).unwrap();
+    let m = invalid(e.svc.update_task(
+        &agent(),
+        t.id,
+        TaskPatch {
+            branch: Some(Some("mbarrionuevo/x".into())),
+            ..Default::default()
+        },
+    ));
+    assert_eq!(m, "omit branch; the human hasn't set a branch prefix yet");
+    // The human still gets the Settings hint.
+    let m = invalid(set_branch(&e, t.id, "mbarrionuevo/x"));
+    assert!(m.contains("Set your branch prefix in Settings first."), "{m}");
+}
