@@ -8,7 +8,7 @@ use crate::checks::runner::{run_command, run_command_tracked, ProcessGroups};
 use crate::checks::{evaluate, Check, NotifyMode, RunOutput};
 use crate::launch_mcp::{remove_config, write_config};
 use crate::launchers::LaunchTrigger;
-use crate::notify::{Notification, Notifier};
+use crate::notify::{Level, Notification, Notifier, NotifyKind};
 use crate::projects::TaskWorkspace;
 use crate::prs::Gh;
 use crate::service::{
@@ -380,6 +380,8 @@ impl Scheduler {
             title: task.title.clone(),
             body,
             task_id: task.id,
+            kind: NotifyKind::PrNeedsLook,
+            level: Level::Normal,
         });
     }
 
@@ -722,6 +724,8 @@ impl Scheduler {
                         title: "AuTo-DoTic".into(),
                         body: format!("Kept workspace for #{}: {reason}", w.task_id),
                         task_id: w.task_id,
+                        kind: NotifyKind::PrNeedsLook,
+                        level: Level::Normal,
                     });
                 }
                 return Ok(());
@@ -945,6 +949,8 @@ impl Scheduler {
                         title: task.title,
                         body: "⏰ reminder".into(),
                         task_id: task.id,
+                        kind: NotifyKind::PrNeedsLook,
+                        level: Level::Normal,
                     });
                     report.notifications += 1;
                 }
@@ -964,6 +970,8 @@ impl Scheduler {
                             "📅 due".into()
                         },
                         task_id: t.id,
+                        kind: NotifyKind::PrNeedsLook,
+                        level: Level::Normal,
                     })
                     .collect();
                 report.notifications +=
@@ -983,6 +991,8 @@ impl Scheduler {
                             describe_command(&check)
                         ),
                         task_id: task.id,
+                        kind: NotifyKind::PrNeedsLook,
+                        level: Level::Normal,
                     })
                     .collect();
                 report.notifications +=
@@ -1004,6 +1014,8 @@ impl Scheduler {
                                 if n == 1 { "" } else { "s" }
                             ),
                             task_id: task.id,
+                            kind: NotifyKind::PrNeedsLook,
+                            level: Level::Normal,
                         }
                     })
                     .collect();
@@ -1043,6 +1055,8 @@ impl Scheduler {
                         title: task.title,
                         body,
                         task_id: task.id,
+                        kind: NotifyKind::PrNeedsLook,
+                        level: Level::Normal,
                     })
                     .collect();
                 report.notifications += self.notify_batch(notes, |n| format!("{n} task updates"));
@@ -1066,6 +1080,8 @@ impl Scheduler {
                 title: "AuTo-DoTic".into(),
                 body: summary(notes.len()),
                 task_id: notes[0].task_id,
+                kind: NotifyKind::PrNeedsLook,
+                level: Level::Normal,
             });
             return 1;
         }
