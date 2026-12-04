@@ -54,8 +54,13 @@ pub fn notify_system(app: &AppHandle, body: &str) {
     }
 }
 
+/// Real task ids are positive; the test pop-up carries 0 and opens nothing.
+fn valid_task_id(id: i64) -> Option<i64> {
+    (id > 0).then_some(id)
+}
+
 fn task_id_of(action: &ActionPerformed) -> Option<i64> {
-    action.notification()?.extra().get(TASK_ID_KEY)?.as_i64()
+    valid_task_id(action.notification()?.extra().get(TASK_ID_KEY)?.as_i64()?)
 }
 
 /// Must be installed before the first notification: earlier ones report no clicks.
@@ -80,6 +85,13 @@ pub fn install_click_handler(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn valid_task_id_ignores_test_popup_ids() {
+        assert_eq!(valid_task_id(0), None);
+        assert_eq!(valid_task_id(-3), None);
+        assert_eq!(valid_task_id(5), Some(5));
+    }
 
     #[test]
     fn popup_title_marks_level() {
