@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "../api";
-import { formatShort } from "../dates";
+import { formatRelative } from "../dates";
 import { LEVEL_MARKER } from "../notifyKinds";
 import type { NotificationRecord } from "../types";
 
@@ -62,10 +62,13 @@ export default function Activity({ version, onOpenTask, onSeen }: Props) {
               <>
                 {marker}
                 <span className="activity-text">
-                  <span className="activity-title">{n.title}</span>
+                  <span className="activity-title">
+                    {n.task_id !== null && <span className="task-id muted">#{n.task_id} </span>}
+                    {n.title}
+                  </span>
                   {n.body && <span className="activity-body">{n.body}</span>}
                 </span>
-                <time className="activity-time" dateTime={n.created_at}>{formatShort(n.created_at)}</time>
+                <time className="activity-time" dateTime={n.created_at}>{formatRelative(n.created_at)}</time>
               </>
             );
             const cls = `activity-row${unseen.current.has(n.id) ? " unseen" : ""}`;

@@ -1059,6 +1059,11 @@ pub async fn list_notifications(
 }
 
 #[tauri::command]
+pub async fn unseen_notification_count(state: State<'_, AppState>) -> CmdResult<usize> {
+    state.service.unseen_notification_count().map_err(err)
+}
+
+#[tauri::command]
 pub async fn mark_notifications_seen(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
     state.service.mark_notifications_seen().map_err(err)?;
     publish_change(&app);

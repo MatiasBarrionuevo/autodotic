@@ -30,6 +30,23 @@ describe("NotificationLevels", () => {
     expect(screen.getAllByText("default: Urgent")).toHaveLength(1);
   });
 
+  it("off_row_shows_visible_warning", () => {
+    render(<NotificationLevels value={{ launch_failed: "off" }} onChange={() => {}} />);
+    expect(screen.getAllByText("Not shown and not kept in Activity.")).toHaveLength(1);
+  });
+
+  it("non_off_row_has_no_warning", () => {
+    render(<NotificationLevels value={{ launch_failed: "quiet" }} onChange={() => {}} />);
+    expect(screen.queryByText("Not shown and not kept in Activity.")).toBeNull();
+  });
+
+  it("invalid_stored_value_is_treated_as_default", () => {
+    // check_alert defaults to Normal.
+    render(<NotificationLevels value={{ check_alert: "loud" as never }} onChange={() => {}} />);
+    expect(screen.getByRole("combobox", { name: "Check matched, failed or timed out" })).toHaveValue("normal");
+    expect(screen.queryByText(/default:/)).toBeNull();
+  });
+
   it("reset_clears", async () => {
     const onChange = vi.fn();
     render(<NotificationLevels value={{ launch_failed: "quiet" }} onChange={onChange} />);

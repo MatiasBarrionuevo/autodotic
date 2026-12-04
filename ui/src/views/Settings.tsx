@@ -129,7 +129,7 @@ export default function Settings({ version, onChanged, onOpenProjects }: Props) 
         ))}
       </p>
       <p className="muted">
-        Whether pop-ups stay on screen is set in macOS: System Settings → Notifications → AuTo-DoTic (Terminal while running `pnpm tauri dev`). Alerts stay until dismissed; Banners disappear.
+        Whether pop-ups stay on screen is set in macOS: System Settings → Notifications → AuTo-DoTic (Terminal while running <code>pnpm tauri dev</code>). Alerts stay until dismissed; Banners disappear.
       </p>
 
       <h3>Agent tokens</h3>

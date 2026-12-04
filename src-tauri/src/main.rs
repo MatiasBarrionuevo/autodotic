@@ -127,6 +127,7 @@ fn main() {
             commands::delete_token,
             commands::test_notification,
             commands::list_notifications,
+            commands::unseen_notification_count,
             commands::mark_notifications_seen,
             commands::get_settings,
             commands::set_settings,

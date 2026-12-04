@@ -37,6 +37,16 @@ describe("Activity", () => {
     expect(rows[0]).toHaveTextContent("call back");
   });
 
+  it("shows_task_id_and_relative_time", async () => {
+    mocked.listNotifications.mockResolvedValue([
+      mkNotification({ id: 1, task_id: 42, title: "Approval needed: x", created_at: new Date(Date.now() - 5 * 60_000).toISOString() }),
+    ]);
+    render(<Activity version={0} onOpenTask={() => {}} onSeen={() => {}} />);
+    const row = await screen.findByRole("listitem");
+    expect(row.querySelector(".task-id")).toHaveTextContent("#42");
+    expect(row).toHaveTextContent(/5 min ago/);
+  });
+
   it("opening_marks_seen", async () => {
     mocked.listNotifications.mockResolvedValue([mkNotification({ id: 1 })]);
     const onSeen = vi.fn();

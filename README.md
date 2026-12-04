@@ -208,7 +208,7 @@ Every kind of notification has a **level**, set in Settings → Notifications:
 - **Urgent**: a pop-up with a `🔴 ` title and a sound.
 - **Normal**: a pop-up with a `🔵 ` title, silent.
 - **Quiet**: no pop-up. It is kept in **Activity** and counts as unseen.
-- **Off**: nothing happens and nothing is kept. There is no record afterwards.
+- **Off**: not shown and not kept in Activity (the task's own history still records task changes).
 
 Changes save as you make them and apply to the very next notification, with no
 restart. "Reset to defaults" clears your overrides. "Test Urgent" and "Test
@@ -221,7 +221,7 @@ Activity).
 | Due date passed | a task's due time passes (once per due date); ends with ` · check stopped, never matched` if its check never matched | Urgent |
 | Check needs approval | an agent proposes a check (or changes one, sending it back to pending) | Normal |
 | Edit needs approval | an agent proposes an edit on a human-only task (once per proposal, not on each merge) | Normal |
-| Check matched, failed or timed out | a check's condition matches or stops matching ("on match" mode), fails or times out | Normal |
+| Check matched, failed or timed out | a check's condition matches, fails to run, or times out | Normal |
 | Check passed or recovered | a check runs OK (every run in "always" mode) or recovers | Quiet |
 | Task done by its check | a check completes its task | Quiet |
 | Handed off to an agent | a hand-off fires: `🤖 Handed #12 to an agent (read-only)` | Quiet |
@@ -266,8 +266,9 @@ never stops the app.
   `target/release/bundle/macos/AuTo-DoTic.app`. macOS asks for permission the first time
   it notifies.
 - **Alerts vs Banners:** in System Settings → Notifications, choose "Alerts" (not
-  "Banners") if you want Urgent pop-ups to stay on screen until dismissed; Banners
-  disappear on their own.
+  "Banners") if you want the app's pop-ups (Urgent and Normal alike) to stay on
+  screen until dismissed; Banners disappear on their own. The style applies to all
+  of the app's pop-ups, not just Urgent.
 
 ## Where data lives
 

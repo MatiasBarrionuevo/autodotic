@@ -59,14 +59,17 @@ export default function App() {
 
   const refresh = useCallback(async () => {
     try {
-      const [all, checks, proposals, notes] = await Promise.all([
+      const [all, checks, proposals, unseen] = await Promise.all([
         api.listTasks(),
         api.listPendingChecks(),
         api.listOpenProposals(),
-        api.listNotifications(),
+        api.unseenNotificationCount().catch((e) => {
+          console.error("unseen_notification_count failed", e);
+          return 0;
+        }),
       ]);
       setTasks(all);
-      setUnseenCount((notes ?? []).filter((n) => !n.seen).length);
+      setUnseenCount(unseen ?? 0);
       setPending(pendingByTask(checks, proposals));
       setVersion((v) => v + 1);
       setError(null);

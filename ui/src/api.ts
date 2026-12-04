@@ -120,6 +120,7 @@ export const deleteToken = (id: number) => invoke<void>("delete_token", { id });
 export const testNotification = (level: "urgent" | "normal") =>
   invoke<void>("test_notification", { level });
 export const listNotifications = () => invoke<NotificationRecord[]>("list_notifications");
+export const unseenNotificationCount = () => invoke<number>("unseen_notification_count");
 export const markNotificationsSeen = () => invoke<void>("mark_notifications_seen");
 
 export const getSettings = () => invoke<Settings>("get_settings");

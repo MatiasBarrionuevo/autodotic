@@ -9,6 +9,13 @@ use tauri_plugin_notification::{ActionPerformed, NotificationExt};
 pub const OPEN_TASK: &str = "open-task";
 const TASK_ID_KEY: &str = "task_id";
 
+/// Sound for Urgent pop-ups. mac-notification-sys only maps this literal to the
+/// system default sound; elsewhere "default" is freedesktop's default name.
+#[cfg(target_os = "macos")]
+const URGENT_SOUND: &str = "NSUserNotificationDefaultSoundName";
+#[cfg(not(target_os = "macos"))]
+const URGENT_SOUND: &str = "default";
+
 pub struct TauriNotifier(AppHandle);
 
 impl TauriNotifier {
@@ -37,7 +44,7 @@ impl Notifier for TauriNotifier {
             .body(n.body)
             .extra(TASK_ID_KEY, n.task_id);
         if n.level == Level::Urgent {
-            builder = builder.sound("default");
+            builder = builder.sound(URGENT_SOUND);
         }
         let shown = builder.show();
         if let Err(e) = shown {
@@ -91,6 +98,15 @@ mod tests {
         assert_eq!(valid_task_id(0), None);
         assert_eq!(valid_task_id(-3), None);
         assert_eq!(valid_task_id(5), Some(5));
+    }
+
+    #[test]
+    fn urgent_sound_is_platform_default_name() {
+        if cfg!(target_os = "macos") {
+            assert_eq!(URGENT_SOUND, "NSUserNotificationDefaultSoundName");
+        } else {
+            assert_eq!(URGENT_SOUND, "default");
+        }
     }
 
     #[test]

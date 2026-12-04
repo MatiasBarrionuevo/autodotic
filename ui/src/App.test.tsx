@@ -37,6 +37,7 @@ vi.mock("./api", () => ({
   onOpenTask: vi.fn(),
   onOpenActivity: vi.fn(),
   listNotifications: vi.fn(),
+  unseenNotificationCount: vi.fn(),
   markNotificationsSeen: vi.fn(),
 }));
 
@@ -122,6 +123,7 @@ beforeEach(() => {
     return () => {};
   });
   mocked.listNotifications.mockResolvedValue([]);
+  mocked.unseenNotificationCount.mockResolvedValue(0);
   mocked.markNotificationsSeen.mockResolvedValue(undefined);
   mocked.getCheckRuns.mockResolvedValue([]);
 });
@@ -1161,13 +1163,20 @@ describe("review lifecycle UI", () => {
 
 describe("activity rail", () => {
   it("activity_rail_shows_unseen_count", async () => {
-    mocked.listNotifications.mockResolvedValue([
-      mkNotification({ id: 3, seen: false }),
-      mkNotification({ id: 2, seen: false }),
-      mkNotification({ id: 1, seen: true, level: "normal" }),
-    ]);
+    mocked.unseenNotificationCount.mockResolvedValue(2);
     render(<App />);
     expect(await screen.findByLabelText("2 unseen")).toBeInTheDocument();
+    expect(mocked.listNotifications).not.toHaveBeenCalled();
+  });
+
+  it("unseen_count_failure_does_not_block_refresh", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    mocked.unseenNotificationCount.mockRejectedValue("boom");
+    mocked.listTasks.mockResolvedValue([task({ id: 7, title: "still listed" })]);
+    render(<App />);
+    expect(await screen.findByText("still listed")).toBeInTheDocument();
+    expect(screen.getByLabelText("0 unseen")).toBeInTheDocument();
+    err.mockRestore();
   });
 
   it("open_activity_event_switches_view", async () => {

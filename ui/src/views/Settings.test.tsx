@@ -51,6 +51,13 @@ describe("Settings", () => {
     expect(document.body.textContent).not.toContain("secret-plaintext-123");
   });
 
+  it("macos_note_renders_dev_command_as_code", async () => {
+    render(<Settings version={0} onChanged={() => {}} />);
+    await screen.findByTestId("snippet");
+    expect(screen.getByText("pnpm tauri dev").tagName).toBe("CODE");
+    expect(document.body.textContent).not.toContain("`");
+  });
+
   it("snippet_uses_current_port", async () => {
     render(<Settings version={0} onChanged={() => {}} />);
     const snippet = await screen.findByTestId("snippet");

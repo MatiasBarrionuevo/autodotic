@@ -6,12 +6,16 @@ interface Props {
   onChange: (next: Record<string, Level>) => void;
 }
 
+const OFF_WARNING = "Not shown and not kept in Activity.";
+
 const LEVELS: { level: Level; label: string; title?: string }[] = [
   { level: "urgent", label: "Urgent" },
   { level: "normal", label: "Normal" },
   { level: "quiet", label: "Quiet" },
-  { level: "off", label: "Off", title: "Not shown and not kept in Activity." },
+  { level: "off", label: "Off", title: OFF_WARNING },
 ];
+
+const isLevel = (v: unknown): v is Level => LEVELS.some((l) => l.level === v);
 
 const name = (l: Level) => LEVELS.find((x) => x.level === l)!.label;
 
@@ -31,7 +35,8 @@ export default function NotificationLevels({ value, onChange }: Props) {
         <section key={g}>
           <h4>{g}</h4>
           {NOTIFY_KINDS.filter((k) => k.group === g).map((k) => {
-            const level = value[k.key] ?? k.def;
+            const stored = value[k.key];
+            const level = isLevel(stored) ? stored : k.def;
             const marker = level === "urgent" || level === "normal" ? LEVEL_MARKER[level] : "";
             return (
               <div className="notify-row" key={k.key}>
@@ -44,6 +49,7 @@ export default function NotificationLevels({ value, onChange }: Props) {
                     <option key={l.level} value={l.level} title={l.title}>{l.label}</option>
                   ))}
                 </select>
+                {level === "off" && <span className="muted">{OFF_WARNING}</span>}
                 {level !== k.def && <span className="muted">default: {name(k.def)}</span>}
               </div>
             );
