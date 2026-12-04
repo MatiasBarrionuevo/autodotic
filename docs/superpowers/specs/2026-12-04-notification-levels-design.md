@@ -124,7 +124,7 @@ approvals, lifecycle) in one tick become one summary. New rules:
 There is no app-wide list of events today, only each task's history. Quiet
 needs one, so:
 
-- **Storage:** a new `activity` table (migration 012): id, task_id (nullable,
+- **Storage:** a new `notifications` table (migration 012; `activity` is already the task-history table): id, task_id (nullable,
   for system items), kind, level, title and body as sent (without the marker),
   created_at, seen_at. Every notification at Urgent, Normal or Quiet is
   recorded; Off is not. If a summary is sent, each item it stands for is

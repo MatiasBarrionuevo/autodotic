@@ -5,7 +5,7 @@
 **Goal:** Every notification gets a kind. Each kind has a level (Urgent / Normal / Quiet / Off), set in Settings, that decides whether it pops up, with which title marker and sound, and whether it lands in a new Activity list.
 
 **Architecture:**
-- **`dotic-core` owns the routing:** the `NotifyKind`/`Level` types and their defaults, per-level batching, and the new `activity` table. The scheduler routes every notification through one `deliver` path, which records Activity and filters out Quiet and Off before calling `Notifier`.
+- **`dotic-core` owns the routing:** the `NotifyKind`/`Level` types and their defaults, per-level batching, and the new `notifications` table (shown to the user as "Activity"; the existing `activity` table is task history and is untouched). The scheduler routes every notification through one `deliver` path, which records Activity and filters out Quiet and Off before calling `Notifier`.
 - **The app layer handles settings and presentation:** it keeps the levels in `settings.json` and passes them to the scheduler as a live closure, the same way the PR poll interval works. The Tauri notifier adds the 🔴/🔵 marker and the sound.
 - **The UI** gets a Settings table and an Activity view.
 
@@ -102,12 +102,12 @@
   - Expected: all pass. Existing tests only read `title`, `body` and `task_id`.
 - [ ] **Step 5: Commit:** `feat(core): notification kinds and levels`
 
-### Task 2: Activity table, kinded lifecycle notices (migration 012)
+### Task 2: Notifications table (the Activity list), kinded lifecycle notices (migration 012)
 
 **Files:**
-- Create: `crates/dotic-core/migrations/012_notification_levels.sql`, `crates/dotic-core/src/store/activity.rs`, `crates/dotic-core/src/service/activity.rs`
-- Modify: `crates/dotic-core/src/store/mod.rs` (register 012 and the module), `crates/dotic-core/src/service.rs` (`mod activity;`, the `check_completed` notice at ~l.825, `data_fingerprint`), `crates/dotic-core/src/store/lifecycle.rs` (`push_notice`, `take_notices`, `LifecycleNotice`), `crates/dotic-core/src/service/lifecycle.rs` (every `push_notice` call, `take_lifecycle_notices`)
-- Test: `crates/dotic-core/tests/store_activity.rs`, `crates/dotic-core/tests/migration_012.rs`
+- Create: `crates/dotic-core/migrations/012_notification_levels.sql`, `crates/dotic-core/src/store/notifications.rs`, `crates/dotic-core/src/service/notifications.rs`
+- Modify: `crates/dotic-core/src/store/mod.rs` (register 012 and the module), `crates/dotic-core/src/service.rs` (`mod notifications;`, the `check_completed` notice at ~l.825, `data_fingerprint`), `crates/dotic-core/src/store/lifecycle.rs` (`push_notice`, `take_notices`, `LifecycleNotice`), `crates/dotic-core/src/service/lifecycle.rs` (every `push_notice` call, `take_lifecycle_notices`)
+- Test: `crates/dotic-core/tests/store_notifications.rs`, `crates/dotic-core/tests/migration_012.rs`
 
 **Interfaces:**
 - Consumes: `NotifyKind` and `Level` (Task 1).
@@ -115,7 +115,7 @@
   - Migration SQL (exact):
     ```sql
     ALTER TABLE lifecycle_notices ADD COLUMN kind TEXT NOT NULL DEFAULT 'pr_needs_look';
-    CREATE TABLE activity (
+    CREATE TABLE notifications (
         id         INTEGER PRIMARY KEY AUTOINCREMENT,
         task_id    INTEGER REFERENCES tasks(id) ON DELETE CASCADE,
         kind       TEXT NOT NULL,
@@ -125,19 +125,19 @@
         created_at TEXT NOT NULL,
         seen_at    TEXT
     );
-    CREATE INDEX activity_created ON activity(created_at);
-    CREATE INDEX activity_unseen ON activity(id) WHERE seen_at IS NULL;
+    CREATE INDEX notifications_created ON notifications(created_at);
+    CREATE INDEX notifications_unseen ON notifications(id) WHERE seen_at IS NULL;
     ```
-  - `pub struct ActivityItem { pub id: i64, pub task_id: Option<i64>, pub kind: NotifyKind, pub level: Level, pub title: String, pub body: String, pub created_at: DateTime<Utc>, pub seen: bool }` (Serialize), in `dotic_core::model`.
+  - `pub struct NotificationRecord { pub id: i64, pub task_id: Option<i64>, pub kind: NotifyKind, pub level: Level, pub title: String, pub body: String, pub created_at: DateTime<Utc>, pub seen: bool }` (Serialize), in `dotic_core::model`.
   - Service methods (all `Result`):
-    - `record_activity(&self, items: &[Notification]) -> Result<()>` writes one transaction. A Quiet item gets `seen_at = NULL`; Urgent and Normal get `seen_at = now`; Off items are skipped.
-    - `list_activity(&self, limit: usize) -> Result<Vec<ActivityItem>>` returns newest first.
-    - `unseen_activity_count(&self) -> Result<usize>`
-    - `mark_activity_seen(&self) -> Result<()>`
-    - `prune_activity(&self, older_than: DateTime<Utc>) -> Result<usize>`
+    - `record_notifications(&self, items: &[Notification]) -> Result<()>` writes one transaction. A Quiet item gets `seen_at = NULL`; Urgent and Normal get `seen_at = now`; Off items are skipped.
+    - `list_notifications(&self, limit: usize) -> Result<Vec<NotificationRecord>>` returns newest first.
+    - `unseen_notification_count(&self) -> Result<usize>`
+    - `mark_notifications_seen(&self) -> Result<()>`
+    - `prune_notifications(&self, older_than: DateTime<Utc>) -> Result<usize>`
   - `ldb::push_notice(tx, task_id, kind: NotifyKind, body, now)`
   - `take_lifecycle_notices() -> Result<Vec<(Task, NotifyKind, String)>>`. A kind that fails to parse becomes `PrNeedsLook`.
-  - `data_fingerprint` also covers `(SELECT max(id) FROM activity)` and the unseen count, so a new row or a "mark seen" makes the app publish a change.
+  - `data_fingerprint` also covers `(SELECT max(id) FROM notifications)` and the unseen count, so a new row or a "mark seen" makes the app publish a change.
 - Kind for each existing `push_notice` call:
 
 | Call site | Kind |
@@ -153,23 +153,23 @@
 
   The implementer classifies ~569, ~597, ~651 and ~655 by their text, using this table.
 
-- [ ] **Step 1: Write the failing tests.**
-  - `store_activity.rs`:
-    - `quiet_is_unseen_others_seen`: record one Urgent, one Normal, one Quiet and one Off item. `list_activity(10)` has 3 rows, newest first, and `unseen_activity_count()==1`. After `mark_activity_seen()` the count is 0.
-    - `prune_drops_only_old_rows`: with a FakeClock, record rows 31 days and 1 day before now. `prune_activity(now - 30 days)` returns 1, and one row is left.
+- [ ] **Step 1: Write the failing tests.** ("activity rows" in test names and in Task 3 mean rows of the new `notifications` table.)
+  - `store_notifications.rs`:
+    - `quiet_is_unseen_others_seen`: record one Urgent, one Normal, one Quiet and one Off item. `list_notifications(10)` has 3 rows, newest first, and `unseen_notification_count()==1`. After `mark_notifications_seen()` the count is 0.
+    - `prune_drops_only_old_rows`: with a FakeClock, record rows 31 days and 1 day before now. `prune_notifications(now - 30 days)` returns 1, and one row is left.
     - `deleting_task_deletes_its_activity`
     - `lifecycle_notice_keeps_kind`: `push_notice(.., Unblocked, ..)`, then `take_lifecycle_notices()` returns `Unblocked`.
     - `new_activity_changes_fingerprint`
   - `migration_012.rs`:
     - `migration_012_keeps_queued_notices`: open a DB migrated to 011 and insert a `lifecycle_notices` row, following the pattern in `tests/migration_008.rs`. Migrate to latest: `take_lifecycle_notices()` returns the row with kind `PrNeedsLook`.
 - [ ] **Step 2: Run them and confirm they fail.**
-  - Run: `cargo test -p dotic-core --test store_activity --test migration_012`
+  - Run: `cargo test -p dotic-core --test store_notifications --test migration_012`
   - Expected: compile errors.
 - [ ] **Step 3: Implement the migration, the store, the service methods and the call-site kinds.**
 - [ ] **Step 4: Run the crate.**
   - Run: `cargo test -p dotic-core`
   - Expected: all pass.
-- [ ] **Step 5: Commit:** `feat(core): activity table and kinded lifecycle notices`
+- [ ] **Step 5: Commit:** `feat(core): notifications table and kinded lifecycle notices`
 
 ### Task 3: Scheduler routes every notification by level
 
@@ -178,12 +178,12 @@
 - Test: `crates/dotic-core/tests/scheduler_levels.rs`
 
 **Interfaces:**
-- Consumes: `Levels`, `NotifyKind` and `Notification` (Task 1); `record_activity`, `prune_activity` and `take_lifecycle_notices` (Task 2).
+- Consumes: `Levels`, `NotifyKind` and `Notification` (Task 1); `record_notifications`, `prune_notifications` and `take_lifecycle_notices` (Task 2).
 - Produces:
   - `pub type LevelsFn = Arc<dyn Fn() -> Levels + Send + Sync>;`
   - `Scheduler::with_levels(self, levels: LevelsFn) -> Self`. Without it, the scheduler uses `Levels::all(Level::Normal)`, so the existing scheduler tests keep their pop-ups.
   - `fn deliver(&self, notes: Vec<Notification>, summary: Option<&dyn Fn(usize) -> String>) -> usize` (private) is the only caller of `self.notifier.notify`. It returns the number of pop-ups.
-    - It reads `levels()` once per call and sets `level` on each note. It drops Off items and calls `record_activity` with the rest.
+    - It reads `levels()` once per call and sets `level` on each note. It drops Off items and calls `record_notifications` with the rest.
     - It removes Quiet items, then groups the remainder by level, Urgent first.
     - With `summary` given, a group of more than 3 becomes one `Notification { kind: first item's kind, level, title: "AuTo-DoTic", body: summary(n), task_id: first item's task_id }`. Otherwise every item is sent.
   - `notify_task(&self, task, kind: NotifyKind, body: String)` becomes `deliver(vec![..], None)`.
@@ -193,7 +193,7 @@
     - Check runs use the new `fn run_kind(out, matched, decision) -> NotifyKind`: timed out, failed to run, or matched gives `CheckAlert`; passed or recovered gives `CheckOk`. Same branches as `run_body`.
     - The hand-off fired is `HandedOff`. Launch outcomes: Completed is `AgentCompleted`, Incomplete is `AgentIncomplete`, and Failed or Interrupted is `LaunchFailed`. `handoff_refused` and the other "Launch failed" sites (~887, ~1169) are also `LaunchFailed`.
     - The kept-workspace notice is `WorkspaceKept`.
-  - Prune: the tick calls `prune_activity(now - 30 days)` when the last prune was more than 24 h ago or never happened. The time is kept in a `Mutex<Option<DateTime<Utc>>>` on the scheduler, using the service's clock.
+  - Prune: the tick calls `prune_notifications(now - 30 days)` when the last prune was more than 24 h ago or never happened. The time is kept in a `Mutex<Option<DateTime<Utc>>>` on the scheduler, using the service's clock.
 
 - [ ] **Step 1: Write the failing tests** in `scheduler_levels.rs`, using `RecordingNotifier` and FakeClock like `tests/scheduler_lifecycle_notify.rs`:
   - `quiet_kind_records_without_popup`: levels with `Reminder: Quiet`. A due reminder gives 0 pop-ups and 1 unseen activity row.
@@ -229,8 +229,8 @@
     - `notify_system` uses `popup_title(Level::Normal, "AuTo-DoTic")` as its title.
   - Commands:
     - `test_notification(level: Level)` accepts Urgent or Normal and refuses anything else with `"Only Urgent and Normal can be tested"`. It is not recorded.
-    - `list_activity() -> Vec<ActivityItem>` returns at most 200 rows.
-    - `mark_activity_seen()` calls `publish_change`.
+    - `list_notifications() -> Vec<NotificationRecord>` returns at most 200 rows.
+    - `mark_notifications_seen()` calls `publish_change`.
   - Tray:
     - `TrayCounts` gains `new_updates: usize` (unseen count).
     - A new enabled menu item with id `activity` and text `"{n} new updates"` (`"1 new update"` when n is 1) goes after "to approve".
@@ -294,17 +294,17 @@ Settings embeds the component in a new "Notifications" section, saved with the e
 
 **Files:**
 - Create: `ui/src/views/Activity.tsx`, `ui/src/views/Activity.test.tsx`
-- Modify: `ui/src/App.tsx` (an "Activity" rail item directly under Approvals, with a `rail-count` of unseen rows, and an `onOpenActivity` listener), `ui/src/api.ts` (`listActivity`, `markActivitySeen`, `onOpenActivity`, `EVENTS.openActivity = "open-activity"`), `ui/src/types.ts` (`ActivityItem`, mirroring Task 2), `ui/src/fixtures.ts`, `ui/src/App.test.tsx`
+- Modify: `ui/src/App.tsx` (an "Activity" rail item directly under Approvals, with a `rail-count` of unseen rows, and an `onOpenActivity` listener), `ui/src/api.ts` (`listNotifications`, `markNotificationsSeen`, `onOpenActivity`, `EVENTS.openActivity = "open-activity"`), `ui/src/types.ts` (`NotificationRecord`, mirroring Task 2), `ui/src/fixtures.ts`, `ui/src/App.test.tsx`
 
 **Interfaces:**
-- Consumes: the `list_activity` and `mark_activity_seen` commands and the `open-activity` event (Task 4); `LEVEL_MARKER` (Task 5).
+- Consumes: the `list_notifications` and `mark_notifications_seen` commands and the `open-activity` event (Task 4); `LEVEL_MARKER` (Task 5).
 - Produces:
   - `<Activity version={number} onOpenTask={(id) => void} onSeen={() => void} />` lists the rows newest first.
     - Each row shows the marker (🔴, 🔵, or a muted dot for Quiet), the `#id` title, the body and a relative time.
     - An unseen row is bold. A row with a task opens it.
-    - On mount, the view calls `markActivitySeen()` and then `onSeen()`.
+    - On mount, the view calls `markNotificationsSeen()` and then `onSeen()`.
     - The empty state reads "Nothing yet. Quiet notifications land here instead of popping up."
-  - The rail count comes from `listActivity()` filtered by `!seen`, refreshed with the other counts.
+  - The rail count comes from `listNotifications()` filtered by `!seen`, refreshed with the other counts.
 
 - [ ] **Step 1: Write the failing tests.**
   - `Activity.test.tsx`: `lists_newest_first_with_markers`, `opening_marks_seen`, `row_opens_task`, `empty_state`
