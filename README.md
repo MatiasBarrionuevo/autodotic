@@ -203,22 +203,59 @@ Details:
 
 ## Notifications
 
-You get a notification when:
-- a task's **due time** passes (once per due date) or its **reminder** time arrives;
-- an agent **proposes a check** that needs your approval (or changes one, sending it back to pending);
-- an agent **proposes an edit** on a human-only task (once per proposal, not on each merge);
-- a check runs (every run in "always" mode; when the condition starts and stops matching in "on match" mode);
-- a hand-off fires: `🤖 Handed #12 to an agent (read-only)`;
-- a launch fails or times out: `⚠️ Launch failed for #12: <first line of the error>`;
-- the agent ends without completing the task: `🤖 Agent finished without completing #12`;
-- the agent completes the task: `✅ #12 completed by an agent`;
-- a check stops at the due time without ever matching: the due notification
-  ends with ` · check stopped, never matched`.
+Every kind of notification has a **level**, set in Settings → Notifications:
 
-If more than 3 due-time or approval notifications arrive at once you get a
-single summary for that kind. Everything else (reminders, check runs, hand-off
-and launch notifications) is sent one by one. Clicking a notification opens the
-task.
+- **Urgent**: a pop-up with a `🔴 ` title and a sound.
+- **Normal**: a pop-up with a `🔵 ` title, silent.
+- **Quiet**: no pop-up. It is kept in **Activity** and counts as unseen.
+- **Off**: nothing happens and nothing is kept. There is no record afterwards.
+
+Changes save as you make them and apply to the very next notification, with no
+restart. "Reset to defaults" clears your overrides. "Test Urgent" and "Test
+Normal" send a sample of each level (test notifications are not kept in
+Activity).
+
+| Settings label | When | Default |
+|---|---|---|
+| Reminder | a task's reminder time arrives (also a command-less check's `⏰ reminder`) | Urgent |
+| Due date passed | a task's due time passes (once per due date); ends with ` · check stopped, never matched` if its check never matched | Urgent |
+| Check needs approval | an agent proposes a check (or changes one, sending it back to pending) | Normal |
+| Edit needs approval | an agent proposes an edit on a human-only task (once per proposal, not on each merge) | Normal |
+| Check matched, failed or timed out | a check's condition matches or stops matching ("on match" mode), fails or times out | Normal |
+| Check passed or recovered | a check runs OK (every run in "always" mode) or recovers | Quiet |
+| Task done by its check | a check completes its task | Quiet |
+| Handed off to an agent | a hand-off fires: `🤖 Handed #12 to an agent (read-only)` | Quiet |
+| Agent completed the task | `✅ #12 completed by an agent` | Normal |
+| Agent finished without completing | `🤖 Agent finished without completing #12` | Normal |
+| Launch failed | `⚠️ Launch failed for #12: <first line of the error>` | Urgent |
+| Workspace kept | a finished agent's workspace was kept | Normal |
+| Unblocked | a blocked task becomes unblocked | Normal |
+| Blocker cancelled or PR closed unmerged | a blocker was cancelled or its PR closed unmerged | Normal |
+| Ready for your review | a task is ready for your review | Normal |
+| PR merged (task done) | a PR merged and the task is done | Quiet |
+| PR closed (task back to Open) | a PR closed and the task went back to Open | Normal |
+| PR needs a look | a PR needs your attention | Normal |
+| Can't check PR | a PR could not be checked | Quiet |
+
+The check's notify mode ("every run" or "on match") still decides *whether* a
+run notifies; the level decides *how*. System notifications (for example "MCP
+server failed to start") are always Normal and are not configurable.
+
+**Batching.** In one batch, more than 3 notifications at the same level become
+a single summary at that level. Urgent ones are never folded into a Normal
+summary, and Quiet and Off ones never count. Every item behind a summary is
+still recorded in Activity. Clicking a notification opens the task.
+
+**Activity.** The rail has an **Activity** item under Approvals. Its count is
+the number of unseen (Quiet) updates; opening Activity marks them seen. The tray
+menu shows "N new updates" ("1 new update") and opens Activity. Urgent and
+Normal rows are kept too, already seen. Clicking a row opens its task. Rows
+older than 30 days are removed.
+
+**Settings file.** Only your overrides are stored, in `settings.json` under
+`notification_levels` (kind key → `urgent`, `normal`, `quiet` or `off`). An
+unknown key or bad value is ignored and the default is used, so a bad edit
+never stops the app.
 
 - **In `pnpm tauri dev`, notifications are sent as Terminal** (`com.apple.Terminal`); the
   notification plugin does this on purpose because a dev build isn't an installed app. If
@@ -228,7 +265,9 @@ task.
 - **The built app notifies as itself.** Run `pnpm tauri build`, then open
   `target/release/bundle/macos/AuTo-DoTic.app`. macOS asks for permission the first time
   it notifies.
-- Settings → **Send test notification** sends one right away.
+- **Alerts vs Banners:** in System Settings → Notifications, choose "Alerts" (not
+  "Banners") if you want Urgent pop-ups to stay on screen until dismissed; Banners
+  disappear on their own.
 
 ## Where data lives
 
@@ -333,6 +372,15 @@ End-to-end check with a real agent (not automated):
     its branch name in London, then hand that task off: it is refused ("branch
     X already exists and wasn't made for this task").
 30. Quick add a title similar to an open task: a "Similar:" note appears.
+31. Settings → Notifications: press "Test Urgent" and "Test Normal". Urgent shows
+    `🔴` with a sound; Normal shows `🔵` and is silent.
+32. Set Reminder to Quiet, then give a task a reminder a minute away. No pop-up
+    appears; the reminder lands in Activity and the tray menu shows "1 new update".
+33. Open Activity: the count and the tray's "new updates" line clear.
+34. Set a kind (for example Reminder) to Off and trigger it: nothing pops up and
+    nothing appears in Activity.
+35. Quit the app, put `"notification_levels": {"launch_failed": "loud", "foo": "urgent"}`
+    in `settings.json` and start it: the app starts and those entries use their defaults.
 
 ## Layout
 
