@@ -3,6 +3,7 @@ import type {
   CheckDto,
   LaunchRun,
   LauncherDto,
+  NotificationRecord,
   Project,
   ProposalDto,
   Task,
@@ -173,5 +174,18 @@ export function mkBlocker(over: { task?: number; pr?: string; state?: string; cl
     label: over.label ?? short,
     state: over.state ?? (pr ? "open" : "in_progress"),
     cleared: over.cleared ?? false,
+  };
+}
+
+export function mkNotification(over: Partial<NotificationRecord> & { id: number }): NotificationRecord {
+  return {
+    task_id: null,
+    kind: "check_ok",
+    level: "quiet",
+    title: `#${over.id} check passed`,
+    body: "",
+    created_at: NOW_ISO,
+    seen: false,
+    ...over,
   };
 }

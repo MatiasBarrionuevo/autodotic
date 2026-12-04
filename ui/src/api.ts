@@ -28,12 +28,14 @@ import type {
   TaskListItem,
   TaskPatch,
   Comment,
+  NotificationRecord,
 } from "./types";
 
 export const EVENTS = {
   dataChanged: "data-changed",
   openTask: "open-task",
   quickAdd: "quick-add",
+  openActivity: "open-activity",
 } as const;
 
 export const listTasks = (filter?: TaskFilter) =>
@@ -117,6 +119,9 @@ export const revokeToken = (id: number) => invoke<void>("revoke_token", { id });
 export const deleteToken = (id: number) => invoke<void>("delete_token", { id });
 export const testNotification = (level: "urgent" | "normal") =>
   invoke<void>("test_notification", { level });
+export const listNotifications = () => invoke<NotificationRecord[]>("list_notifications");
+export const markNotificationsSeen = () => invoke<void>("mark_notifications_seen");
+
 export const getSettings = () => invoke<Settings>("get_settings");
 export const setSettings = (settings: Settings) => invoke<void>("set_settings", { settings });
 
@@ -128,3 +133,5 @@ export const onQuickAdd = (cb: () => void): Promise<Unlisten> =>
   listen(EVENTS.quickAdd, () => cb());
 export const onOpenTask = (cb: (id: number) => void): Promise<Unlisten> =>
   listen<number>(EVENTS.openTask, (e) => cb(e.payload));
+export const onOpenActivity = (cb: () => void): Promise<Unlisten> =>
+  listen(EVENTS.openActivity, () => cb());

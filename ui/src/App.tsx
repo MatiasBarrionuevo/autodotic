@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "./api";
+import Activity from "./views/Activity";
 import Approvals from "./views/Approvals";
 import Projects from "./views/Projects";
 import Settings from "./views/Settings";
@@ -12,7 +13,7 @@ import TaskDetail from "./views/TaskDetail";
 import TaskList, { filterTasks, TAB_HINT, TABS, type PendingInfo, type Tab } from "./views/TaskList";
 import "./styles.css";
 
-type View = "tasks" | "approvals" | "projects" | "settings";
+type View = "tasks" | "approvals" | "activity" | "projects" | "settings";
 
 /** Per task: which agents propose how many changes, and whether a check awaits approval. */
 function pendingByTask(checks: PendingCheckDto[], proposals: PendingProposalDto[]): Map<number, PendingInfo> {
@@ -34,6 +35,7 @@ export default function App() {
   const [tasks, setTasks] = useState<TaskListItem[]>([]);
   const [pending, setPending] = useState<Map<number, PendingInfo>>(new Map());
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [unseenCount, setUnseenCount] = useState(0);
   const [version, setVersion] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [added, setAdded] = useState<Task | null>(null);
@@ -57,12 +59,14 @@ export default function App() {
 
   const refresh = useCallback(async () => {
     try {
-      const [all, checks, proposals] = await Promise.all([
+      const [all, checks, proposals, notes] = await Promise.all([
         api.listTasks(),
         api.listPendingChecks(),
         api.listOpenProposals(),
+        api.listNotifications(),
       ]);
       setTasks(all);
+      setUnseenCount((notes ?? []).filter((n) => !n.seen).length);
       setPending(pendingByTask(checks, proposals));
       setVersion((v) => v + 1);
       setError(null);
@@ -78,6 +82,10 @@ export default function App() {
       api.onQuickAdd(() => {
         setView("tasks");
         quickAddRef.current?.focus();
+      }),
+      api.onOpenActivity(() => {
+        setQuery("");
+        setView("activity");
       }),
       api.onOpenTask((id) => {
         setView("tasks");
@@ -149,6 +157,14 @@ export default function App() {
         >
           <span>Approvals</span>
           <span className="rail-count" aria-label={`${approvalCount} waiting`}>{approvalCount || ""}</span>
+        </button>
+        <button
+          className={`rail-item approvals-item${unseenCount > 0 ? " has-pending" : ""}`}
+          aria-current={view === "activity" ? "page" : undefined}
+          onClick={() => { setQuery(""); setView("activity"); }}
+        >
+          <span>Activity</span>
+          <span className="rail-count" aria-label={`${unseenCount} unseen`}>{unseenCount || ""}</span>
         </button>
         <div role="tablist" aria-label="Task views" aria-orientation="vertical" className="rail-group">
           {TABS.map((name) => {
@@ -252,6 +268,9 @@ export default function App() {
         )}
         {view === "approvals" && (
           <Approvals version={version} onChanged={() => void refresh()} onOpenTask={openTask} />
+        )}
+        {view === "activity" && (
+          <Activity version={version} onOpenTask={openTask} onSeen={() => void refresh()} />
         )}
         {view === "settings" && (
           <Settings version={version} onChanged={() => void refresh()} onOpenProjects={() => setView("projects")} />

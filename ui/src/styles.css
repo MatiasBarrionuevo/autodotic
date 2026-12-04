@@ -440,3 +440,17 @@ pre.diff .diff-del { text-decoration: none; }
 .notify-row { display: flex; gap: 10px; align-items: center; }
 .notify-row .notify-kind { flex: 1; min-width: 0; }
 .notify-levels button { align-self: flex-start; margin-top: 6px; }
+
+/* Activity view */
+.activity-list { list-style: none; margin: 0; padding: 0 10px 20px; }
+.activity-row {
+  display: flex; align-items: baseline; gap: 10px; width: 100%; padding: 8px 10px; text-align: left;
+  background: none; border: none; border-radius: var(--radius); color: var(--ink-2); font: inherit;
+}
+button.activity-row:hover { background: var(--hover); }
+.activity-row.unseen { color: var(--ink); font-weight: 650; }
+.activity-marker, .activity-dot { flex: none; width: 16px; text-align: center; font-size: 12px; }
+.activity-dot::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--line-strong); }
+.activity-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.activity-body { color: var(--muted); font-weight: 400; overflow-wrap: anywhere; }
+.activity-time { flex: none; font-size: 12px; color: var(--muted); font-weight: 400; }

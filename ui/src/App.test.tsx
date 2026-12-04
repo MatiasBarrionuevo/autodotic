@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "./api";
 import App from "./App";
 import TaskDetail from "./views/TaskDetail";
-import { mkCheck, mkProposal } from "./fixtures";
+import { mkCheck, mkNotification, mkProposal } from "./fixtures";
 import type { CheckDto, PrInfo, SimilarTask, Task, TaskDetailDto, TaskListItem } from "./types";
 
 vi.mock("./api", () => ({
@@ -35,6 +35,9 @@ vi.mock("./api", () => ({
   onDataChanged: vi.fn(),
   onQuickAdd: vi.fn(),
   onOpenTask: vi.fn(),
+  onOpenActivity: vi.fn(),
+  listNotifications: vi.fn(),
+  markNotificationsSeen: vi.fn(),
 }));
 
 const mocked = vi.mocked(api);
@@ -86,7 +89,7 @@ function detail(t: Task, check: CheckDto | null = null): TaskDetailDto {
   };
 }
 
-const listeners: { dataChanged?: () => void } = {};
+const listeners: { dataChanged?: () => void; openActivity?: () => void } = {};
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -101,6 +104,7 @@ beforeEach(() => {
   vi.spyOn(window, "confirm").mockReturnValue(false);
   vi.useFakeTimers({ toFake: ["Date"], now: NOW });
   listeners.dataChanged = undefined;
+  listeners.openActivity = undefined;
   mocked.listTasks.mockResolvedValue([]);
   mocked.listPendingChecks.mockResolvedValue([]);
   mocked.listOpenProposals.mockResolvedValue([]);
@@ -113,6 +117,12 @@ beforeEach(() => {
   });
   mocked.onQuickAdd.mockResolvedValue(() => {});
   mocked.onOpenTask.mockResolvedValue(() => {});
+  mocked.onOpenActivity.mockImplementation(async (cb) => {
+    listeners.openActivity = cb;
+    return () => {};
+  });
+  mocked.listNotifications.mockResolvedValue([]);
+  mocked.markNotificationsSeen.mockResolvedValue(undefined);
   mocked.getCheckRuns.mockResolvedValue([]);
 });
 
@@ -1146,5 +1156,26 @@ describe("review lifecycle UI", () => {
     render(<TaskDetail taskId={1} version={0} />);
     await user.click(await screen.findByRole("button", { name: "Awaiting review" }));
     await waitFor(() => expect(mocked.updateTask).toHaveBeenCalledWith(1, { status: "awaiting_review" }));
+  });
+});
+
+describe("activity rail", () => {
+  it("activity_rail_shows_unseen_count", async () => {
+    mocked.listNotifications.mockResolvedValue([
+      mkNotification({ id: 3, seen: false }),
+      mkNotification({ id: 2, seen: false }),
+      mkNotification({ id: 1, seen: true, level: "normal" }),
+    ]);
+    render(<App />);
+    expect(await screen.findByLabelText("2 unseen")).toBeInTheDocument();
+  });
+
+  it("open_activity_event_switches_view", async () => {
+    mocked.listNotifications.mockResolvedValue([mkNotification({ id: 1, title: "#1 check passed" })]);
+    render(<App />);
+    await waitFor(() => expect(listeners.openActivity).toBeDefined());
+    act(() => listeners.openActivity!());
+    expect(await screen.findByRole("heading", { name: "Activity" })).toBeInTheDocument();
+    expect(await screen.findByText("#1 check passed")).toBeInTheDocument();
   });
 });

@@ -324,6 +324,18 @@ export interface CreatedTokenDto {
 
 export type Level = "urgent" | "normal" | "quiet" | "off";
 
+export interface NotificationRecord {
+  id: number;
+  task_id: number | null;
+  kind: string;
+  level: Level;
+  title: string;
+  body: string;
+  /** RFC3339, UTC. */
+  created_at: string;
+  seen: boolean;
+}
+
 export interface Settings {
   mcp_port: number;
   launch_at_login: boolean;

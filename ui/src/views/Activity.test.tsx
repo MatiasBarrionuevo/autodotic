@@ -1,0 +1,67 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as api from "../api";
+import { mkNotification } from "../fixtures";
+import Activity from "./Activity";
+
+vi.mock("../api", () => ({
+  listNotifications: vi.fn(),
+  markNotificationsSeen: vi.fn(),
+}));
+const mocked = vi.mocked(api);
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  mocked.markNotificationsSeen.mockResolvedValue(undefined);
+});
+
+describe("Activity", () => {
+  it("lists_newest_first_with_markers", async () => {
+    mocked.listNotifications.mockResolvedValue([
+      mkNotification({ id: 3, level: "urgent", title: "#3 reminder", body: "call back" }),
+      mkNotification({ id: 2, level: "normal", title: "#2 done", body: "by agent" }),
+      mkNotification({ id: 1, level: "quiet", title: "#1 passed", body: "ok" }),
+    ]);
+    render(<Activity version={0} onOpenTask={() => {}} onSeen={() => {}} />);
+    const rows = await screen.findAllByRole("listitem");
+    expect(rows.map((r) => r.textContent)).toEqual([
+      expect.stringContaining("#3 reminder"),
+      expect.stringContaining("#2 done"),
+      expect.stringContaining("#1 passed"),
+    ]);
+    expect(rows[0]).toHaveTextContent("🔴");
+    expect(rows[1]).toHaveTextContent("🔵");
+    expect(rows[2]).not.toHaveTextContent(/🔴|🔵/);
+    expect(rows[2].querySelector(".activity-dot.quiet")).not.toBeNull();
+    expect(rows[0]).toHaveTextContent("call back");
+  });
+
+  it("opening_marks_seen", async () => {
+    mocked.listNotifications.mockResolvedValue([mkNotification({ id: 1 })]);
+    const onSeen = vi.fn();
+    render(<Activity version={0} onOpenTask={() => {}} onSeen={onSeen} />);
+    await waitFor(() => expect(onSeen).toHaveBeenCalledTimes(1));
+    expect(mocked.markNotificationsSeen).toHaveBeenCalledTimes(1);
+  });
+
+  it("row_opens_task", async () => {
+    mocked.listNotifications.mockResolvedValue([
+      mkNotification({ id: 1, task_id: 42, title: "#42 passed" }),
+      mkNotification({ id: 2, task_id: null, title: "general" }),
+    ]);
+    const onOpenTask = vi.fn();
+    render(<Activity version={0} onOpenTask={onOpenTask} onSeen={() => {}} />);
+    await userEvent.setup().click(await screen.findByRole("button", { name: /#42 passed/ }));
+    expect(onOpenTask).toHaveBeenCalledWith(42);
+    expect(screen.queryByRole("button", { name: /general/ })).toBeNull();
+  });
+
+  it("empty_state", async () => {
+    mocked.listNotifications.mockResolvedValue([]);
+    render(<Activity version={0} onOpenTask={() => {}} onSeen={() => {}} />);
+    expect(
+      await screen.findByText("Nothing yet. Quiet notifications land here instead of popping up."),
+    ).toBeInTheDocument();
+  });
+});
