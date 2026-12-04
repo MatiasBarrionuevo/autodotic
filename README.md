@@ -186,9 +186,11 @@ Details:
 - **Hand-off worktrees** are created on the task's branch. An existing branch
   the app didn't make for this task is refused ("branch X already exists and
   wasn't made for this task; rename the task's branch"). The app's own git
-  commands run in the C locale.
+  commands run in the C locale. A workspace made before task branches is
+  reused as it is (detached); the Agent work panel says so, and removing it
+  makes the next hand-off start on the task's branch.
 - **Out of scope**: a task's `out_of_scope` lists what the agent must not touch;
-  the starters tell it to comment on the task instead.
+  the unedited starters tell it to comment on the task instead.
 - **Duplicates**: an agent's `create_task` is refused with "NOT created:" and up
   to 5 similar tasks until it passes `checked_duplicates`. Quick add shows a
   "Similar:" note (up to 3).
@@ -327,9 +329,9 @@ End-to-end check with a real agent (not automated):
     call with `checked_duplicates` listing those ids.
 28. Hand off a London task. Run `git -C <worktree> branch --show-current`: it is
     the task's branch. Your London checkout's branch and status are unchanged.
-29. Create a branch by hand with a task's branch name in London, then hand that
-    task off: it is refused ("branch X already exists and wasn't made for this
-    task").
+29. Take a task that has never been handed off, create a branch by hand with
+    its branch name in London, then hand that task off: it is refused ("branch
+    X already exists and wasn't made for this task").
 30. Quick add a title similar to an open task: a "Similar:" note appears.
 
 ## Layout
