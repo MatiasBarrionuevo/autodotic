@@ -131,3 +131,43 @@ fn new_activity_changes_fingerprint() {
     let c = svc.data_fingerprint().unwrap();
     assert_ne!(b, c);
 }
+
+#[test]
+fn record_skips_deleted_task() {
+    let (svc, _, _) = env();
+    let keep = svc.create_task(&Actor::Human, nt("keep")).unwrap().id;
+    let gone = svc.create_task(&Actor::Human, nt("gone")).unwrap().id;
+    svc.delete_task(&Actor::Human, gone).unwrap();
+    svc.record_notifications(&[
+        note(gone, Level::Quiet, "lost"),
+        note(keep, Level::Quiet, "kept"),
+    ])
+    .unwrap();
+    let rows = svc.list_notifications(10).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "kept");
+}
+
+#[test]
+fn list_skips_unparseable_rows() {
+    let (svc, _, store) = env();
+    let id = svc.create_task(&Actor::Human, nt("t")).unwrap().id;
+    svc.record_notifications(&[note(id, Level::Normal, "good")])
+        .unwrap();
+    store
+        .tx(|tx| {
+            for (kind, level) in [("bogus", "normal"), ("reminder", "loud")] {
+                tx.execute(
+                    "INSERT INTO notifications (task_id, kind, level, title, body, created_at, seen_at) \
+                     SELECT task_id, ?1, ?2, 'bad', body, created_at, seen_at FROM notifications \
+                     WHERE title = 'good'",
+                    [kind, level],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let rows = svc.list_notifications(10).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "good");
+}

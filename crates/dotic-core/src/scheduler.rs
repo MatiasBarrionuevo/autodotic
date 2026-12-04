@@ -8,7 +8,7 @@ use crate::checks::runner::{run_command, run_command_tracked, ProcessGroups};
 use crate::checks::{evaluate, Check, NotifyMode, RunOutput};
 use crate::launch_mcp::{remove_config, write_config};
 use crate::launchers::LaunchTrigger;
-use crate::notify::{Level, Notification, Notifier, NotifyKind};
+use crate::notify::{Level, Levels, Notification, Notifier, NotifyKind};
 use crate::projects::TaskWorkspace;
 use crate::prs::Gh;
 use crate::service::{
@@ -18,6 +18,7 @@ use crate::service::{
 use crate::workspace::{self, Git};
 use crate::{Actor, Error, Result};
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,7 +27,7 @@ use std::time::Duration;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-/// Above this many notifications of one kind in a tick, send one summary.
+/// Above this many pop-ups of one kind and level in a tick, send one summary.
 pub const MAX_INDIVIDUAL_NOTIFICATIONS: usize = 3;
 
 /// Short, single-line description of what a check runs, for notifications.
@@ -256,6 +257,7 @@ impl Tick {
 /// What a single executed check did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunOutcome {
+    /// A pop-up was shown (a Quiet or Off run notifies without one).
     pub notified: bool,
 }
 
@@ -278,7 +280,19 @@ pub struct Scheduler {
     gh: Option<(Arc<dyn Gh>, PollMinutes)>,
     /// Set while a PR poll runs, so `gh` processes never overlap.
     polling: AtomicBool,
+    /// The level of each notification kind, read at each delivery.
+    levels: LevelsFn,
+    /// When the Activity list was last pruned; `None` until the first tick.
+    last_prune: Mutex<Option<DateTime<Utc>>>,
 }
+
+/// Reads the current notification levels (Settings can change them live).
+pub type LevelsFn = Arc<dyn Fn() -> Levels + Send + Sync>;
+
+/// Activity rows older than this are pruned.
+const ACTIVITY_RETENTION_DAYS: i64 = 30;
+/// The Activity list is pruned at most this often.
+const PRUNE_EVERY_HOURS: i64 = 24;
 
 /// Reads the PR poll interval, in minutes.
 pub type PollMinutes = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -324,6 +338,30 @@ fn run_body(out: &RunOutput, matched: bool, decision: AlertDecision) -> String {
     }
 }
 
+/// The kind of a run's notification; same branches as [`run_body`].
+fn run_kind(out: &RunOutput, matched: bool, decision: AlertDecision) -> NotifyKind {
+    if out.timed_out || out.exit_code.is_none() {
+        NotifyKind::CheckAlert
+    } else if decision == AlertDecision::Recovered {
+        NotifyKind::CheckOk
+    } else if matched {
+        NotifyKind::CheckAlert
+    } else {
+        NotifyKind::CheckOk
+    }
+}
+
+/// A notification whose level `deliver` sets from the current levels.
+fn note(kind: NotifyKind, title: String, body: String, task_id: i64) -> Notification {
+    Notification {
+        title,
+        body,
+        task_id,
+        kind,
+        level: kind.default_level(),
+    }
+}
+
 impl Scheduler {
     pub fn new(
         service: Service,
@@ -342,7 +380,16 @@ impl Scheduler {
             cleaning: Mutex::new(HashSet::new()),
             gh: None,
             polling: AtomicBool::new(false),
+            levels: Arc::new(|| Levels::all(Level::Normal)),
+            last_prune: Mutex::new(None),
         }
+    }
+
+    /// Routes each notification by its kind's level, read from `levels()` at
+    /// every delivery. Without it every kind pops up at Normal.
+    pub fn with_levels(mut self, levels: LevelsFn) -> Self {
+        self.levels = levels;
+        self
     }
 
     /// Polls linked and blocking GitHub PRs with `gh`, each at most every
@@ -375,25 +422,94 @@ impl Scheduler {
         self.groups.kill_all();
     }
 
-    fn notify_task(&self, task: &crate::Task, body: String) {
-        self.notifier.notify(Notification {
-            title: task.title.clone(),
-            body,
-            task_id: task.id,
-            kind: NotifyKind::PrNeedsLook,
-            level: Level::Normal,
-        });
+    /// Delivers one notification about `task`; returns the pop-ups shown.
+    fn notify_task(&self, task: &crate::Task, kind: NotifyKind, body: String) -> usize {
+        self.deliver(vec![note(kind, task.title.clone(), body, task.id)], None)
+    }
+
+    /// The only way out to the notifier. Sets each item's level from the
+    /// current levels, drops Off items and records the rest in Activity;
+    /// Quiet items stop there. The pop-ups go out Urgent first; with
+    /// `summary`, more than [`MAX_INDIVIDUAL_NOTIFICATIONS`] at one level
+    /// become one summary at that level. Returns how many pop-ups were shown.
+    fn deliver(
+        &self,
+        notes: Vec<Notification>,
+        summary: Option<&dyn Fn(usize) -> String>,
+    ) -> usize {
+        if notes.is_empty() {
+            return 0;
+        }
+        let levels = (self.levels)();
+        let notes: Vec<Notification> = notes
+            .into_iter()
+            .map(|mut n| {
+                n.level = levels.get(n.kind);
+                n
+            })
+            .filter(|n| n.level != Level::Off)
+            .collect();
+        if notes.is_empty() {
+            return 0;
+        }
+        // Activity is a record, never a gate: a failure here still pops up.
+        if let Err(e) = self.service.record_notifications(&notes) {
+            eprintln!("scheduler: recording notifications failed: {e}");
+        }
+        let mut sent = 0;
+        for level in [Level::Urgent, Level::Normal] {
+            let group: Vec<Notification> =
+                notes.iter().filter(|n| n.level == level).cloned().collect();
+            match summary {
+                Some(summary) if group.len() > MAX_INDIVIDUAL_NOTIFICATIONS => {
+                    self.notifier.notify(Notification {
+                        title: "AuTo-DoTic".into(),
+                        body: summary(group.len()),
+                        task_id: group[0].task_id,
+                        kind: group[0].kind,
+                        level,
+                    });
+                    sent += 1;
+                }
+                _ => {
+                    sent += group.len();
+                    for n in group {
+                        self.notifier.notify(n);
+                    }
+                }
+            }
+        }
+        sent
+    }
+
+    /// Prunes old Activity rows on the first tick, then at most once every
+    /// [`PRUNE_EVERY_HOURS`].
+    fn prune_if_due(&self) {
+        let now = self.service.now();
+        let mut last = self.last_prune.lock().unwrap_or_else(|p| p.into_inner());
+        if last.is_some_and(|t| now - t <= chrono::Duration::hours(PRUNE_EVERY_HOURS)) {
+            return;
+        }
+        // Marked even on failure, so a broken prune isn't retried every tick.
+        *last = Some(now);
+        let cutoff = now - chrono::Duration::days(ACTIVITY_RETENTION_DAYS);
+        if let Err(e) = self.service.prune_notifications(cutoff) {
+            eprintln!("scheduler: pruning notifications failed: {e}");
+        }
     }
 
     /// Marks a refused hand-off failed and says so, unless it was disarmed
     /// meanwhile (then nothing happened worth reporting). Returns whether a
-    /// notification was sent.
+    /// pop-up was shown.
     fn handoff_refused(&self, task_id: i64, trigger: LaunchTrigger, e: &Error) -> bool {
         let reason = refusal_reason(e);
         match self.service.mark_handoff_failed(task_id, trigger, &reason) {
             Ok(Some(task)) => {
-                self.notify_task(&task, format!("⚠️ Launch failed for #{task_id}: {reason}"));
-                true
+                self.notify_task(
+                    &task,
+                    NotifyKind::LaunchFailed,
+                    format!("⚠️ Launch failed for #{task_id}: {reason}"),
+                ) > 0
             }
             Ok(None) => false,
             Err(e) => {
@@ -418,6 +534,7 @@ impl Scheduler {
         let id = task.id;
         self.notify_task(
             &task,
+            NotifyKind::HandedOff,
             format!("🤖 Handed #{id} to an agent ({})", launcher.name),
         );
         let cancel = self.cancel.child_token();
@@ -474,16 +591,26 @@ impl Scheduler {
             }
         };
         let body = match &outcome {
-            LaunchOutcome::Completed => Some(format!("✅ #{id} completed by an agent")),
-            LaunchOutcome::Incomplete => {
-                Some(format!("🤖 Agent finished without completing #{id}"))
-            }
-            LaunchOutcome::Failed(reason) => Some(format!("⚠️ Launch failed for #{id}: {reason}")),
-            LaunchOutcome::Interrupted => Some(format!("⚠️ Launch failed for #{id}: {reason}")),
+            LaunchOutcome::Completed => Some((
+                NotifyKind::AgentCompleted,
+                format!("✅ #{id} completed by an agent"),
+            )),
+            LaunchOutcome::Incomplete => Some((
+                NotifyKind::AgentIncomplete,
+                format!("🤖 Agent finished without completing #{id}"),
+            )),
+            LaunchOutcome::Failed(reason) => Some((
+                NotifyKind::LaunchFailed,
+                format!("⚠️ Launch failed for #{id}: {reason}"),
+            )),
+            LaunchOutcome::Interrupted => Some((
+                NotifyKind::LaunchFailed,
+                format!("⚠️ Launch failed for #{id}: {reason}"),
+            )),
             LaunchOutcome::Gone => None,
         };
-        if let Some(body) = body {
-            self.notify_task(&task, body);
+        if let Some((kind, body)) = body {
+            self.notify_task(&task, kind, body);
         }
         outcome
     }
@@ -720,13 +847,15 @@ impl Scheduler {
                     .keep_workspace(w.id, &reason)
                     .map_err(|e| e.to_string())?;
                 if newly {
-                    self.notifier.notify(Notification {
-                        title: "AuTo-DoTic".into(),
-                        body: format!("Kept workspace for #{}: {reason}", w.task_id),
-                        task_id: w.task_id,
-                        kind: NotifyKind::PrNeedsLook,
-                        level: Level::Normal,
-                    });
+                    self.deliver(
+                        vec![note(
+                            NotifyKind::WorkspaceKept,
+                            "AuTo-DoTic".into(),
+                            format!("Kept workspace for #{}: {reason}", w.task_id),
+                            w.task_id,
+                        )],
+                        None,
+                    );
                 }
                 return Ok(());
             }
@@ -888,8 +1017,11 @@ impl Scheduler {
                     launches.push((id, tokio::spawn(async move { this.launch(ticket).await })));
                 }
                 CheckHandoff::Failed(t, reason) => {
-                    self.notify_task(&t, format!("⚠️ Launch failed for #{}: {reason}", t.id));
-                    report.notifications += 1;
+                    report.notifications += self.notify_task(
+                        &t,
+                        NotifyKind::LaunchFailed,
+                        format!("⚠️ Launch failed for #{}: {reason}", t.id),
+                    );
                 }
                 CheckHandoff::Skipped => {}
             }
@@ -941,18 +1073,13 @@ impl Scheduler {
             expired_claims: self.service.expire_claims()?,
             ..Default::default()
         };
+        self.prune_if_due();
         for id in self.service.due_reminders()? {
             // One bad row must not stop the rest of the tick.
             match self.service.fire_reminder(id) {
                 Ok(Some(task)) => {
-                    self.notifier.notify(Notification {
-                        title: task.title,
-                        body: "⏰ reminder".into(),
-                        task_id: task.id,
-                        kind: NotifyKind::PrNeedsLook,
-                        level: Level::Normal,
-                    });
-                    report.notifications += 1;
+                    report.notifications +=
+                        self.notify_task(&task, NotifyKind::Reminder, "⏰ reminder".into());
                 }
                 Ok(None) => {}
                 Err(e) => eprintln!("scheduler: reminder {id} failed: {e}"),
@@ -962,20 +1089,17 @@ impl Scheduler {
             Ok(tasks) => {
                 let notes = tasks
                     .into_iter()
-                    .map(|(t, never_matched)| Notification {
-                        title: t.title,
-                        body: if never_matched {
-                            "📅 due · check stopped, never matched".into()
+                    .map(|(t, never_matched)| {
+                        let body = if never_matched {
+                            "📅 due · check stopped, never matched"
                         } else {
-                            "📅 due".into()
-                        },
-                        task_id: t.id,
-                        kind: NotifyKind::PrNeedsLook,
-                        level: Level::Normal,
+                            "📅 due"
+                        };
+                        note(NotifyKind::DuePassed, t.title, body.into(), t.id)
                     })
                     .collect();
                 report.notifications +=
-                    self.notify_batch(notes, |n| format!("📅 {n} tasks are due"));
+                    self.deliver(notes, Some(&|n| format!("📅 {n} tasks are due")));
             }
             Err(e) => eprintln!("scheduler: due notifications failed: {e}"),
         }
@@ -983,20 +1107,23 @@ impl Scheduler {
             Ok(items) => {
                 let notes = items
                     .into_iter()
-                    .map(|(task, check)| Notification {
-                        title: format!("Approval needed: {}", task.title),
-                        body: format!(
-                            "{} proposed: {}",
-                            check.proposed_by,
-                            describe_command(&check)
-                        ),
-                        task_id: task.id,
-                        kind: NotifyKind::PrNeedsLook,
-                        level: Level::Normal,
+                    .map(|(task, check)| {
+                        note(
+                            NotifyKind::CheckApproval,
+                            format!("Approval needed: {}", task.title),
+                            format!(
+                                "{} proposed: {}",
+                                check.proposed_by,
+                                describe_command(&check)
+                            ),
+                            task.id,
+                        )
                     })
                     .collect();
-                report.notifications +=
-                    self.notify_batch(notes, |n| format!("🔔 {n} checks need your approval"));
+                report.notifications += self.deliver(
+                    notes,
+                    Some(&|n| format!("🔔 {n} checks need your approval")),
+                );
             }
             Err(e) => eprintln!("scheduler: approval notifications failed: {e}"),
         }
@@ -1006,21 +1133,20 @@ impl Scheduler {
                     .into_iter()
                     .map(|(task, p)| {
                         let n = p.changes.len();
-                        Notification {
-                            title: format!("Approval needed: {}", task.title),
-                            body: format!(
+                        note(
+                            NotifyKind::EditApproval,
+                            format!("Approval needed: {}", task.title),
+                            format!(
                                 "{} proposes {n} change{}",
                                 p.agent,
                                 if n == 1 { "" } else { "s" }
                             ),
-                            task_id: task.id,
-                            kind: NotifyKind::PrNeedsLook,
-                            level: Level::Normal,
-                        }
+                            task.id,
+                        )
                     })
                     .collect();
                 report.notifications +=
-                    self.notify_batch(notes, |n| format!("🔔 {n} edits need your approval"));
+                    self.deliver(notes, Some(&|n| format!("🔔 {n} edits need your approval")));
             }
             Err(e) => eprintln!("scheduler: proposal notifications failed: {e}"),
         }
@@ -1051,15 +1177,9 @@ impl Scheduler {
             Ok(items) => {
                 let notes = items
                     .into_iter()
-                    .map(|(task, kind, body)| Notification {
-                        title: task.title,
-                        body,
-                        task_id: task.id,
-                        kind,
-                        level: Level::Normal,
-                    })
+                    .map(|(task, kind, body)| note(kind, task.title, body, task.id))
                     .collect();
-                report.notifications += self.notify_batch(notes, |n| format!("{n} task updates"));
+                report.notifications += self.deliver(notes, Some(&|n| format!("{n} task updates")));
             }
             Err(e) => eprintln!("scheduler: lifecycle notifications failed: {e}"),
         }
@@ -1070,26 +1190,6 @@ impl Scheduler {
             cleanups,
             pr_poll,
         })
-    }
-
-    /// Sends each notification, or one summary when more than
-    /// [`MAX_INDIVIDUAL_NOTIFICATIONS`] arrive at once. Returns how many were sent.
-    fn notify_batch(&self, notes: Vec<Notification>, summary: impl Fn(usize) -> String) -> usize {
-        if notes.len() > MAX_INDIVIDUAL_NOTIFICATIONS {
-            self.notifier.notify(Notification {
-                title: "AuTo-DoTic".into(),
-                body: summary(notes.len()),
-                task_id: notes[0].task_id,
-                kind: NotifyKind::PrNeedsLook,
-                level: Level::Normal,
-            });
-            return 1;
-        }
-        let sent = notes.len();
-        for n in notes {
-            self.notifier.notify(n);
-        }
-        sent
     }
 
     /// Runs one check if it is still due and runnable right now, re-read from
@@ -1111,12 +1211,13 @@ impl Scheduler {
 
         let started = self.service.now();
         let def = &check.def;
-        let (output, matched, last_match, decision, body) = match &def.command {
+        let (output, matched, last_match, decision, kind, body) = match &def.command {
             None => (
                 empty_output(),
                 true,
                 None,
                 AlertDecision::Notify,
+                NotifyKind::Reminder,
                 "⏰ reminder".to_string(),
             ),
             Some(cmd) => {
@@ -1127,8 +1228,9 @@ impl Scheduler {
                     .await;
                 let matched = evaluate(&def.conditions, def.combinator, &out);
                 let decision = alert_decision(def.notify_mode, check.last_match, matched);
+                let kind = run_kind(&out, matched, decision);
                 let body = run_body(&out, matched, decision);
-                (out, matched, Some(matched), decision, body)
+                (out, matched, Some(matched), decision, kind, body)
             }
         };
         let notify = decision != AlertDecision::Silent;
@@ -1178,13 +1280,21 @@ impl Scheduler {
                 CheckHandoff::Skipped => {}
             }
         }
-        if notify {
-            self.notify_task(&task, body);
-        }
+        let popups = if notify {
+            self.notify_task(&task, kind, body)
+        } else {
+            0
+        };
         if let Some((t, reason)) = failed {
-            self.notify_task(&t, format!("⚠️ Launch failed for #{}: {reason}", t.id));
+            self.notify_task(
+                &t,
+                NotifyKind::LaunchFailed,
+                format!("⚠️ Launch failed for #{}: {reason}", t.id),
+            );
         }
-        Ok(Some(RunOutcome { notified: notify }))
+        Ok(Some(RunOutcome {
+            notified: popups > 0,
+        }))
     }
 
     /// Ticks until `shutdown`; check runs and launches started by a tick are

@@ -9,7 +9,8 @@ use chrono::{DateTime, Utc};
 
 impl Service {
     /// Records the items in one transaction: Quiet stays unseen, Urgent and
-    /// Normal are written already seen, Off is skipped.
+    /// Normal are written already seen, Off is skipped, and so is an item
+    /// whose task was deleted meanwhile.
     pub fn record_notifications(&self, items: &[Notification]) -> Result<()> {
         let now = self.clock.now();
         self.store.tx(|tx| {
