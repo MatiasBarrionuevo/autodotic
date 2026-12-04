@@ -9,6 +9,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
 pub const QUICK_ADD: &str = "quick-add";
+pub const OPEN_ACTIVITY: &str = "open-activity";
 const MAIN_WINDOW: &str = "main";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +17,16 @@ pub struct TrayCounts {
     /// Open or in-progress tasks due before `end_of_today` (overdue included).
     pub due_today: usize,
     pub to_approve: usize,
+    /// Unseen Activity rows (Quiet notifications).
+    pub new_updates: usize,
+}
+
+fn updates_text(n: usize) -> String {
+    if n == 1 {
+        "1 new update".into()
+    } else {
+        format!("{n} new updates")
+    }
 }
 
 /// Distinct tasks with anything waiting: a pending check and/or open proposals.
@@ -47,6 +58,7 @@ pub fn counts(service: &Service, end_of_today: DateTime<Utc>) -> dotic_core::Res
     Ok(TrayCounts {
         due_today: service.list_tasks(&Actor::Human, filter)?.len(),
         to_approve: to_approve(service)?,
+        new_updates: service.unseen_notification_count()?,
     })
 }
 
@@ -65,6 +77,7 @@ fn end_of_local_today() -> DateTime<Utc> {
 struct TrayItems {
     due: MenuItem<Wry>,
     approve: MenuItem<Wry>,
+    activity: MenuItem<Wry>,
 }
 
 /// macOS: while the window is open the app behaves like a normal app (Dock
@@ -95,13 +108,23 @@ pub fn show_main_window(app: &AppHandle) {
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let due = MenuItem::with_id(app, "due", "0 due today", false, None::<&str>)?;
     let approve = MenuItem::with_id(app, "approve", "0 to approve", false, None::<&str>)?;
+    let activity = MenuItem::with_id(app, "activity", updates_text(0), true, None::<&str>)?;
     let quick = MenuItem::with_id(app, "quick_add", "Quick add…", true, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", "Open AuTo-DoTic", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let sep = || PredefinedMenuItem::separator(app);
     let menu = Menu::with_items(
         app,
-        &[&due, &approve, &sep()?, &quick, &open, &sep()?, &quit],
+        &[
+            &due,
+            &approve,
+            &activity,
+            &sep()?,
+            &quick,
+            &open,
+            &sep()?,
+            &quit,
+        ],
     )?;
 
     let mut tray = TrayIconBuilder::with_id("main")
@@ -112,6 +135,10 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
                 show_main_window(app);
                 let _ = app.emit(QUICK_ADD, ());
             }
+            "activity" => {
+                show_main_window(app);
+                let _ = app.emit(OPEN_ACTIVITY, ());
+            }
             "open" => show_main_window(app),
             "quit" => app.exit(0),
             _ => {}
@@ -120,7 +147,11 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         tray = tray.icon(icon.clone());
     }
     tray.build(app)?;
-    app.manage(TrayItems { due, approve });
+    app.manage(TrayItems {
+        due,
+        approve,
+        activity,
+    });
     Ok(())
 }
 
@@ -136,6 +167,7 @@ pub fn refresh(app: &AppHandle) {
             let _ = items
                 .approve
                 .set_text(format!("{} to approve", c.to_approve));
+            let _ = items.activity.set_text(updates_text(c.new_updates));
         }
         Err(e) => eprintln!("tray counts failed: {e}"),
     }
@@ -204,7 +236,8 @@ mod tests {
             counts(&svc, eod).unwrap(),
             TrayCounts {
                 due_today: 2,
-                to_approve: 1
+                to_approve: 1,
+                new_updates: 0
             }
         );
     }
@@ -248,5 +281,26 @@ mod tests {
         let only = task(&svc, "only", None);
         svc.edit_task(&agent, only, edit("a")).unwrap();
         assert_eq!(counts(&svc, eod).unwrap().to_approve, 2);
+    }
+
+    #[test]
+    fn counts_new_updates_from_unseen_quiet() {
+        use dotic_core::notify::{Level, Notification, NotifyKind};
+        let svc = Service::new(
+            Arc::new(Store::open_in_memory().unwrap()),
+            Arc::new(SystemClock),
+        );
+        let id = task(&svc, "t", None);
+        let n = |level| Notification {
+            title: "t".into(),
+            body: "b".into(),
+            task_id: id,
+            kind: NotifyKind::CheckOk,
+            level,
+        };
+        svc.record_notifications(&[n(Level::Quiet), n(Level::Normal)])
+            .unwrap();
+        let eod = Utc.with_ymd_and_hms(2026, 11, 29, 0, 0, 0).unwrap();
+        assert_eq!(counts(&svc, eod).unwrap().new_updates, 1);
     }
 }

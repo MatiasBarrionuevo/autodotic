@@ -9,6 +9,7 @@ use dotic_core::checks::{Check, CheckDef, CheckRole, CheckRun};
 use dotic_core::launch_mcp;
 use dotic_core::launchers::{LaunchRun, LaunchTrigger, Launcher};
 use dotic_core::lifecycle::PullRequest;
+use dotic_core::notify::{Level, Notification, Notifier, NotifyKind};
 use dotic_core::projects::{Project, TaskWorkspace};
 use dotic_core::prs::{can_merge_prs, parse_blocker_ref, BlockerRef};
 use dotic_core::service::ProjectInput;
@@ -1035,8 +1036,32 @@ pub async fn delete_token(app: AppHandle, state: State<'_, AppState>, id: i64) -
 }
 
 #[tauri::command]
-pub async fn test_notification(app: AppHandle) -> CmdResult<()> {
-    notifier::notify_system(&app, "Test notification: notifications are working.");
+pub async fn test_notification(app: AppHandle, level: Level) -> CmdResult<()> {
+    if !matches!(level, Level::Urgent | Level::Normal) {
+        return Err("Only Urgent and Normal can be tested".into());
+    }
+    // Shown like a real pop-up but never recorded in Activity.
+    notifier::TauriNotifier::new(app).notify(Notification {
+        title: "Test notification".into(),
+        body: "Notifications are working.".into(),
+        task_id: 0,
+        kind: NotifyKind::Reminder,
+        level,
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn list_notifications(
+    state: State<'_, AppState>,
+) -> CmdResult<Vec<dotic_core::model::NotificationRecord>> {
+    state.service.list_notifications(200).map_err(err)
+}
+
+#[tauri::command]
+pub async fn mark_notifications_seen(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
+    state.service.mark_notifications_seen().map_err(err)?;
+    publish_change(&app);
     Ok(())
 }
 

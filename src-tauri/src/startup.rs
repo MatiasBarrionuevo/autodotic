@@ -161,11 +161,22 @@ pub async fn start_core(
             .unwrap_or_else(|p| p.into_inner())
             .effective_poll_minutes()
     });
+    // Read at each delivery: Settings changes apply without a restart.
+    let level_settings = settings.clone();
+    let levels: dotic_core::scheduler::LevelsFn = Arc::new(move || {
+        dotic_core::notify::Levels::from_map(
+            &level_settings
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .notification_levels,
+        )
+    });
     let scheduler_ref = Arc::new(
         Scheduler::new(service.clone(), Arc::new(ShellRunner), notifier)
             .with_workspaces(Arc::new(ShellGit::new()), data_dir.join("worktrees"))
             .with_mcp_port(Arc::new(move || port_for_launches.load(Ordering::SeqCst)))
-            .with_gh(Arc::new(ShellGh::new()), poll_minutes),
+            .with_gh(Arc::new(ShellGh::new()), poll_minutes)
+            .with_levels(levels),
     );
     let scheduler = scheduler_ref.clone().spawn(TICK_INTERVAL);
     let mcp = Arc::new(McpServer::new(service.clone(), store.clone(), port));

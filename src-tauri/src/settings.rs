@@ -1,6 +1,7 @@
 //! User settings, persisted as `settings.json` in the app data dir.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 pub const SETTINGS_FILE: &str = "settings.json";
@@ -18,6 +19,32 @@ pub struct Settings {
     pub pr_poll_minutes: u64,
     /// Prefix of generated branch names (`<owner>/...`); empty until set.
     pub branch_owner: String,
+    /// Notification kind key -> level name. A missing key means the default;
+    /// unknown keys and values are ignored when the levels are read.
+    #[serde(deserialize_with = "lenient_levels")]
+    pub notification_levels: BTreeMap<String, String>,
+}
+
+/// A non-object value gives an empty map and non-string values are dropped,
+/// so a bad hand edit never stops the other settings from loading.
+fn lenient_levels<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, String>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    match value {
+        serde_json::Value::Object(map) => Ok(map
+            .into_iter()
+            .filter_map(|(k, v)| match v {
+                serde_json::Value::String(s) => Some((k, s)),
+                _ => {
+                    eprintln!("settings: ignoring non-text level for {k}");
+                    None
+                }
+            })
+            .collect()),
+        _ => {
+            eprintln!("settings: notification_levels is not an object; ignoring it");
+            Ok(BTreeMap::new())
+        }
+    }
 }
 
 impl Default for Settings {
@@ -27,6 +54,7 @@ impl Default for Settings {
             launch_at_login: true,
             pr_poll_minutes: DEFAULT_PR_POLL_MINUTES,
             branch_owner: String::new(),
+            notification_levels: BTreeMap::new(),
         }
     }
 }
@@ -113,7 +141,8 @@ mod tests {
                 mcp_port: 5000,
                 launch_at_login: true,
                 pr_poll_minutes: 60,
-                branch_owner: String::new()
+                branch_owner: String::new(),
+                notification_levels: Default::default(),
             }
         );
     }
@@ -127,6 +156,7 @@ mod tests {
             launch_at_login: false,
             pr_poll_minutes: 15,
             branch_owner: "mx".into(),
+            notification_levels: [("launch_failed".to_string(), "quiet".to_string())].into(),
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
@@ -207,5 +237,31 @@ mod tests {
             ..Settings::default()
         };
         assert!(c.owner_changed_from(&a) && a.owner_changed_from(&c));
+    }
+
+    #[test]
+    fn settings_bad_levels_fall_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE);
+        std::fs::write(
+            &path,
+            r#"{"pr_poll_minutes": 30, "notification_levels": "loud"}"#,
+        )
+        .unwrap();
+        let s = Settings::load(&path);
+        assert_eq!(s.pr_poll_minutes, 30);
+        assert!(s.notification_levels.is_empty());
+
+        std::fs::write(
+            &path,
+            r#"{"notification_levels": {"launch_failed": "quiet", "x": 3}}"#,
+        )
+        .unwrap();
+        let s = Settings::load(&path);
+        assert_eq!(s.notification_levels.len(), 1);
+        assert_eq!(s.notification_levels["launch_failed"], "quiet");
+
+        std::fs::write(&path, r#"{"mcp_port": 5000}"#).unwrap();
+        assert!(Settings::load(&path).notification_levels.is_empty());
     }
 }

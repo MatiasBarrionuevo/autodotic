@@ -2,7 +2,7 @@
 //! task notification opens the window and emits `"open-task"` with its id.
 
 use crate::tray::show_main_window;
-use dotic_core::notify::{Notification, Notifier};
+use dotic_core::notify::{Level, Notification, Notifier};
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_notification::{ActionPerformed, NotificationExt};
 
@@ -17,16 +17,29 @@ impl TauriNotifier {
     }
 }
 
+/// The pop-up title with its level marker: red for Urgent, blue otherwise.
+pub fn popup_title(level: Level, title: &str) -> String {
+    let marker = if level == Level::Urgent {
+        "🔴"
+    } else {
+        "🔵"
+    };
+    format!("{marker} {title}")
+}
+
 impl Notifier for TauriNotifier {
     fn notify(&self, n: Notification) {
-        let shown = self
+        let mut builder = self
             .0
             .notification()
             .builder()
-            .title(n.title)
+            .title(popup_title(n.level, &n.title))
             .body(n.body)
-            .extra(TASK_ID_KEY, n.task_id)
-            .show();
+            .extra(TASK_ID_KEY, n.task_id);
+        if n.level == Level::Urgent {
+            builder = builder.sound("default");
+        }
+        let shown = builder.show();
         if let Err(e) = shown {
             eprintln!("notification failed: {e}");
         }
@@ -35,7 +48,8 @@ impl Notifier for TauriNotifier {
 
 /// A notification not tied to a task (e.g. the MCP server failed to start).
 pub fn notify_system(app: &AppHandle, body: &str) {
-    if let Err(e) = app.notification().builder().body(body).show() {
+    let title = popup_title(Level::Normal, "AuTo-DoTic");
+    if let Err(e) = app.notification().builder().title(title).body(body).show() {
         eprintln!("notification failed: {e}");
     }
 }
@@ -60,5 +74,16 @@ pub fn install_click_handler(app: &AppHandle) {
     });
     if let Err(e) = installed {
         eprintln!("notification click handler failed: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn popup_title_marks_level() {
+        assert_eq!(popup_title(Level::Urgent, "Fix"), "🔴 Fix");
+        assert_eq!(popup_title(Level::Normal, "Fix"), "🔵 Fix");
     }
 }
