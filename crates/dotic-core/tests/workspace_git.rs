@@ -71,73 +71,21 @@ fn fixture(label: &str) -> Fx {
 }
 
 #[tokio::test]
-async fn creates_detached_from_origin_base_and_leaves_main_checkout_untouched() {
-    let fx = fixture("create");
-    let snap = |d: &Path| {
-        (
-            sh(d, &["rev-parse", "--abbrev-ref", "HEAD"]),
-            sh(d, &["rev-parse", "HEAD"]),
-            sh(d, &["status", "--porcelain"]),
-        )
-    };
-    let before = snap(&fx.main);
-    let wt = fx.base.join("wt").join("task-1");
-    let r = ensure_worktree(&git(), &fx.main, &wt, "main")
-        .await
-        .unwrap();
-    assert_eq!(r, "origin/main");
-    assert_eq!(before, snap(&fx.main));
-    assert_eq!(sh(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]), "HEAD");
-    assert_eq!(
-        sh(&wt, &["rev-parse", "HEAD"]),
-        sh(&fx.main, &["rev-parse", "origin/main"])
-    );
-    assert!(is_worktree_of(&git(), &fx.main, &wt).await);
-    assert!(!is_worktree_of(&git(), &fx.main, &fx.base).await);
-}
-
-#[tokio::test]
-async fn falls_back_to_local_base_without_remote_branch() {
-    let fx = fixture("fallback");
-    sh(&fx.main, &["branch", "local-only", "main"]);
-    let wt = fx.base.join("wt").join("task-2");
-    let r = ensure_worktree(&git(), &fx.main, &wt, "local-only")
-        .await
-        .unwrap();
-    assert_eq!(r, "local-only");
-    assert!(wt.join("a.txt").exists());
-}
-
-#[tokio::test]
 async fn worktree_in_path_with_spaces() {
     let fx = fixture("spaces");
     let wt = fx.base.join("a b/it's").join("task-3");
-    ensure_worktree(&git(), &fx.main, &wt, "main")
+    ensure_branch_worktree(&git(), &fx.main, &wt, "main", "dev/w", false)
         .await
         .unwrap();
     assert!(wt.join("a.txt").exists());
     assert!(is_worktree_of(&git(), &fx.main, &wt).await);
-}
-
-#[tokio::test]
-async fn ensure_recreates_missing_worktree() {
-    let fx = fixture("recreate");
-    let wt = fx.base.join("wt").join("task-4");
-    ensure_worktree(&git(), &fx.main, &wt, "main")
-        .await
-        .unwrap();
-    std::fs::remove_dir_all(&wt).unwrap();
-    ensure_worktree(&git(), &fx.main, &wt, "main")
-        .await
-        .unwrap();
-    assert!(wt.join("a.txt").exists());
 }
 
 #[tokio::test]
 async fn unsaved_work_reports_commits_and_changes() {
     let fx = fixture("unsaved");
     let wt = fx.base.join("wt").join("task-5");
-    ensure_worktree(&git(), &fx.main, &wt, "main")
+    ensure_branch_worktree(&git(), &fx.main, &wt, "main", "dev/w", false)
         .await
         .unwrap();
     config_wt(&wt);
@@ -168,7 +116,7 @@ fn config_wt(wt: &Path) {
 async fn remove_refuses_dirty_without_force_and_force_removes() {
     let fx = fixture("remove");
     let wt = fx.base.join("wt").join("task-6");
-    ensure_worktree(&git(), &fx.main, &wt, "main")
+    ensure_branch_worktree(&git(), &fx.main, &wt, "main", "dev/w", false)
         .await
         .unwrap();
     std::fs::write(wt.join("a.txt"), "dirty\n").unwrap();
@@ -235,7 +183,7 @@ async fn validate_repo_canonicalises_and_requires_base() {
 async fn checking_out_main_checkout_branch_in_worktree_fails() {
     let fx = fixture("guard");
     let wt = fx.base.join("wt").join("task-7");
-    ensure_worktree(&git(), &fx.main, &wt, "main")
+    ensure_branch_worktree(&git(), &fx.main, &wt, "main", "dev/w", false)
         .await
         .unwrap();
     let out = Command::new("git")
@@ -282,7 +230,9 @@ async fn bad_base_names_are_refused_everywhere_without_touching_the_repo() {
     {
         let wt = fx.base.join("wt").join(format!("bad-{i}"));
         assert!(
-            ensure_worktree(&git(), &fx.main, &wt, bad).await.is_err(),
+            ensure_branch_worktree(&git(), &fx.main, &wt, bad, "dev/w", false)
+                .await
+                .is_err(),
             "{bad:?}"
         );
         assert!(!wt.exists(), "{bad:?}");
@@ -306,7 +256,7 @@ async fn bad_base_names_are_refused_everywhere_without_touching_the_repo() {
     let wt = fx.base.join("wt").join("ok");
     sh(&fx.main, &["branch", "topic/x", "main"]);
     assert_eq!(
-        ensure_worktree(&git(), &fx.main, &wt, "topic/x")
+        ensure_branch_worktree(&git(), &fx.main, &wt, "topic/x", "dev/w", false)
             .await
             .unwrap(),
         "topic/x"
@@ -317,7 +267,7 @@ async fn bad_base_names_are_refused_everywhere_without_touching_the_repo() {
 async fn unsaved_work_distinguishes_pushed_and_local_only_commits() {
     let fx = fixture("pushed");
     let wt = fx.base.join("wt").join("task-p");
-    ensure_worktree(&git(), &fx.main, &wt, "main")
+    ensure_branch_worktree(&git(), &fx.main, &wt, "main", "dev/w", false)
         .await
         .unwrap();
     config(&wt);
@@ -375,7 +325,7 @@ async fn ensure_keeps_metadata_of_other_missing_worktrees() {
     );
     std::fs::remove_dir_all(&mine).unwrap();
     let wt = fx.base.join("wt").join("task-9");
-    ensure_worktree(&git(), &fx.main, &wt, "main")
+    ensure_branch_worktree(&git(), &fx.main, &wt, "main", "dev/w", false)
         .await
         .unwrap();
     assert!(
@@ -384,7 +334,7 @@ async fn ensure_keeps_metadata_of_other_missing_worktrees() {
     );
     // ... and re-creating our own missing worktree leaves it alone too.
     std::fs::remove_dir_all(&wt).unwrap();
-    ensure_worktree(&git(), &fx.main, &wt, "main")
+    ensure_branch_worktree(&git(), &fx.main, &wt, "main", "dev/w", true)
         .await
         .unwrap();
     assert!(wt.join("a.txt").exists());
@@ -757,12 +707,14 @@ impl Git for FailAdd {
 
 fn nothing(_: &Path, _: &[&str]) {}
 
-/// What git 2.43 does for `worktree add -b` into a non-empty folder: the
-/// branch is created, then the add fails.
+/// The add fails after the branch was created. (Git 2.43's `worktree add
+/// -b` into a non-empty folder creates the branch, then fails; the app now
+/// creates the branch itself with `update-ref` before the add.)
 fn create_branch_only(repo: &Path, args: &[&str]) {
-    let b = args[args.iter().position(|a| *a == "-b").unwrap() + 1];
-    let rev = args.last().unwrap();
-    sh(repo, &["branch", "--no-track", b, rev]);
+    if let Some(i) = args.iter().position(|a| *a == "-b") {
+        let rev = args.last().unwrap();
+        sh(repo, &["branch", "--no-track", args[i + 1], rev]);
+    }
 }
 
 fn has_branch(repo: &Path, b: &str) -> bool {
@@ -1092,4 +1044,108 @@ async fn half_made_detected_and_non_ascii_paths_work_under_a_localized_profile()
         .unwrap();
     assert!(wt.join("a.txt").exists());
     assert!(is_usable_worktree_of(&g, &fx.main, &wt).await);
+}
+
+// ---- Branch creation is atomic; git failures are never "absent" (final review) ----
+
+/// Real git, except that just before the call that would create the branch
+/// (`update-ref` without `-d`, or a `worktree add`), the user makes the same
+/// branch at the base commit by hand.
+struct BranchAppears {
+    inner: ShellGit,
+    branch: &'static str,
+    armed: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl Git for BranchAppears {
+    async fn git(
+        &self,
+        args: &[&str],
+        cwd: Option<&Path>,
+        timeout: std::time::Duration,
+    ) -> dotic_core::checks::RunOutput {
+        let creates = (args.first() == Some(&"update-ref") && !args.contains(&"-d"))
+            || args.starts_with(&["worktree", "add"]);
+        if creates && self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            sh(cwd.unwrap(), &["branch", "--no-track", self.branch, "origin/main"]);
+        }
+        self.inner.git(args, cwd, timeout).await
+    }
+}
+
+#[tokio::test]
+async fn branch_appearing_after_the_checks_is_never_deleted() {
+    let fx = fixture("br-appears");
+    let wt = fx.base.join("wt").join("task-1");
+    let g = BranchAppears {
+        inner: git(),
+        branch: "dev/race",
+        armed: true.into(),
+    };
+    let e = ensure_branch_worktree(&g, &fx.main, &wt, "main", "dev/race", false)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e,
+        "branch dev/race already exists and wasn't made for this task; rename the task's branch"
+    );
+    // Same commit as the one the app would have created it on: still kept.
+    assert!(has_branch(&fx.main, "dev/race"), "the user's branch stays");
+    assert_eq!(
+        sh(&fx.main, &["rev-parse", "dev/race"]),
+        sh(&fx.main, &["rev-parse", "origin/main"])
+    );
+    assert!(!wt.exists());
+    assert!(!is_worktree_of(&git(), &fx.main, &wt).await);
+}
+
+/// Real git, except that looking up `refs/heads/<branch>` fails like a
+/// broken repo or a timeout would (not "absent").
+struct RevParseFails {
+    inner: ShellGit,
+}
+
+#[async_trait::async_trait]
+impl Git for RevParseFails {
+    async fn git(
+        &self,
+        args: &[&str],
+        cwd: Option<&Path>,
+        timeout: std::time::Duration,
+    ) -> dotic_core::checks::RunOutput {
+        if args.first() == Some(&"rev-parse")
+            && args.iter().any(|a| a.starts_with("refs/heads/dev/"))
+        {
+            return dotic_core::checks::RunOutput {
+                exit_code: Some(128),
+                stdout: String::new(),
+                stderr: "fatal: simulated rev-parse failure".into(),
+                timed_out: false,
+                truncated: false,
+            };
+        }
+        self.inner.git(args, cwd, timeout).await
+    }
+}
+
+#[tokio::test]
+async fn failing_branch_lookup_is_an_error_not_absent() {
+    let fx = fixture("br-revparse");
+    let extra = commit_on(&fx.main, "main", "mine");
+    sh(&fx.main, &["branch", "dev/mine", &extra]);
+    let wt = fx.base.join("wt").join("task-1");
+    let g = RevParseFails { inner: git() };
+    let e = ensure_branch_worktree(&g, &fx.main, &wt, "main", "dev/mine", false)
+        .await
+        .unwrap_err();
+    assert_eq!(e, "fatal: simulated rev-parse failure");
+    assert_eq!(sh(&fx.main, &["rev-parse", "dev/mine"]), extra);
+    assert!(!wt.exists());
+    let e = ensure_branch_worktree(&g, &fx.main, &wt, "main", "dev/new", false)
+        .await
+        .unwrap_err();
+    assert_eq!(e, "fatal: simulated rev-parse failure");
+    assert!(!has_branch(&fx.main, "dev/new"));
+    assert!(!wt.exists());
 }

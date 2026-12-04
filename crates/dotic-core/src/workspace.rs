@@ -304,75 +304,6 @@ pub fn worktree_dir(root: &Path, project: &Project, task_id: i64) -> PathBuf {
         .join(format!("task-{task_id}"))
 }
 
-/// Creates (or keeps) a detached worktree at `path` from `origin/<base>`,
-/// else local `<base>`. Returns the ref used.
-pub async fn ensure_worktree(
-    g: &dyn Git,
-    repo: &Path,
-    path: &Path,
-    base: &str,
-) -> Result<String, String> {
-    check_base(g, repo, base).await?;
-    // Best effort: offline or remote-less repos fall back to the local branch.
-    let _ = g
-        .git(&["fetch", "origin", base], Some(repo), FETCH_TIMEOUT)
-        .await;
-    // No `worktree prune` here: it would also drop the records of the user's
-    // own worktrees whose folders are missing for now.
-
-    let remote_ref = format!("origin/{base}");
-    if path.exists() && is_worktree_of(g, repo, path).await {
-        let has_remote = ok(&g
-            .git(
-                &[
-                    "rev-parse",
-                    "--verify",
-                    "--quiet",
-                    &format!("{remote_ref}^{{commit}}"),
-                ],
-                Some(repo),
-                GIT_TIMEOUT,
-            )
-            .await);
-        return Ok(if has_remote {
-            remote_ref
-        } else {
-            base.to_string()
-        });
-    }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
-    }
-    // Our own worktree's folder went missing but git still has it registered:
-    // `add` refuses that path unless forced. With `--detach`, `--force` only
-    // overrides that safeguard, and only for this path.
-    let stale = !path.exists() && is_worktree_of(g, repo, path).await;
-    let add = |rev: &str| {
-        let mut args = vec!["worktree", "add", "--detach"];
-        if stale {
-            args.push("--force");
-        }
-        args.push(s(path));
-        args.push(rev);
-        args.into_iter().map(String::from).collect::<Vec<_>>()
-    };
-    let run = |args: Vec<String>| async move {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        g.git(&args, Some(repo), GIT_TIMEOUT).await
-    };
-    let first = run(add(&remote_ref)).await;
-    if ok(&first) {
-        return Ok(remote_ref);
-    }
-    let second = run(add(base)).await;
-    if ok(&second) {
-        Ok(base.to_string())
-    } else {
-        Err(first_err(&second))
-    }
-}
-
 /// Refuses anything that is not a plain branch name, like [`check_base`].
 async fn check_branch(g: &dyn Git, repo: &Path, branch: &str) -> Result<(), String> {
     check_base(g, repo, branch)
@@ -380,9 +311,10 @@ async fn check_branch(g: &dyn Git, repo: &Path, branch: &str) -> Result<(), Stri
         .map_err(|_| format!("invalid branch name: {branch:?}"))
 }
 
-/// Whether `rev` names a commit.
-async fn has_commit(g: &dyn Git, repo: &Path, rev: &str) -> bool {
-    ok(&g
+/// Whether `rev` names a commit: exit 0 yes, 1 no (`--quiet`), anything
+/// else (a timeout, a broken repo) an error, never "absent".
+async fn has_commit(g: &dyn Git, repo: &Path, rev: &str) -> Result<bool, String> {
+    let o = g
         .git(
             &[
                 "rev-parse",
@@ -393,7 +325,12 @@ async fn has_commit(g: &dyn Git, repo: &Path, rev: &str) -> bool {
             Some(repo),
             GIT_TIMEOUT,
         )
-        .await)
+        .await;
+    match o.exit_code {
+        Some(0) if !o.timed_out => Ok(true),
+        Some(1) if !o.timed_out => Ok(false),
+        _ => Err(first_err(&o)),
+    }
 }
 
 /// The commit `rev` names.
@@ -485,6 +422,10 @@ enum Add {
 /// branch it held counts as made for this task. No other path is ever
 /// unlocked or force-removed.
 ///
+/// A new branch is created with `update-ref <ref> <sha> <zero>`, which
+/// fails if the branch exists, so a branch that appears after the checks is
+/// never taken for ours; only then is the worktree added on it.
+///
 /// A failed `worktree add` is undone: our registration of `path` and its
 /// folder are removed, and a branch this call created is deleted only while
 /// it still points at the commit it was created on. So a retry starts from
@@ -497,6 +438,48 @@ pub async fn ensure_branch_worktree(
     branch: &str,
     ours: bool,
 ) -> Result<String, String> {
+    make_branch_worktree(g, repo, path, base, branch, ours)
+        .await
+        .map(|w| w.start)
+}
+
+/// What [`make_branch_worktree`] did, so a caller that can't record the
+/// worktree can take it back with [`undo_branch_worktree`].
+#[derive(Debug)]
+pub struct BranchWorktree {
+    /// The start point used.
+    pub start: String,
+    /// This call added the worktree (rather than keeping ours).
+    added: bool,
+    /// The branch ref this call created and the commit it was created on.
+    created: Option<(String, String)>,
+}
+
+/// Removes a worktree [`make_branch_worktree`] just added, and the branch
+/// it created while that is still at the commit it was created on. A
+/// worktree it kept (it was already there) is left alone.
+pub async fn undo_branch_worktree(
+    g: &dyn Git,
+    repo: &Path,
+    path: &Path,
+    w: &BranchWorktree,
+) -> Result<(), String> {
+    if !w.added {
+        return Ok(());
+    }
+    let created = w.created.as_ref().map(|(r, sha)| (r.as_str(), sha.as_str()));
+    undo_add(g, repo, path, created).await
+}
+
+/// [`ensure_branch_worktree`], telling what it added and created.
+pub async fn make_branch_worktree(
+    g: &dyn Git,
+    repo: &Path,
+    path: &Path,
+    base: &str,
+    branch: &str,
+    ours: bool,
+) -> Result<BranchWorktree, String> {
     check_base(g, repo, base).await?;
     check_branch(g, repo, branch).await?;
     // Best effort: offline or remote-less repos use what they have locally.
@@ -539,7 +522,11 @@ pub async fn ensure_branch_worktree(
         if registered {
             // Our own folder is already a worktree: keep it only if it's on the branch.
             return if own_holder {
-                Ok(branch.to_string())
+                Ok(BranchWorktree {
+                    start: branch.to_string(),
+                    added: false,
+                    created: None,
+                })
             } else {
                 Err(format!(
                     "{} is already a worktree on another branch; remove it first",
@@ -558,8 +545,8 @@ pub async fn ensure_branch_worktree(
         }
     }
 
-    let has_local = has_commit(g, repo, &local_ref).await;
-    let has_remote = has_commit(g, repo, &remote_ref).await;
+    let has_local = has_commit(g, repo, &local_ref).await?;
+    let has_remote = has_commit(g, repo, &remote_ref).await?;
     if (has_local || has_remote) && !ours {
         return Err(format!(
             "branch {branch} already exists and wasn't made for this task; rename the task's branch"
@@ -595,7 +582,7 @@ pub async fn ensure_branch_worktree(
         }
     } else {
         let base_remote = format!("refs/remotes/origin/{base}");
-        let (rev, start) = if has_commit(g, repo, &base_remote).await {
+        let (rev, start) = if has_commit(g, repo, &base_remote).await? {
             (base_remote, format!("origin/{base}"))
         } else {
             (format!("refs/heads/{base}"), base.to_string())
@@ -640,45 +627,94 @@ pub async fn ensure_branch_worktree(
             .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     }
     let p = s(path).to_string();
-    let mut args: Vec<String> = vec!["worktree".into(), "add".into()];
-    let start = match &add {
-        Add::Local { start } => {
-            args.extend(["--".into(), p, branch.into()]);
-            start.clone()
-        }
-        Add::FastForward { .. } => {
-            args.extend(["--".into(), p, branch.into()]);
-            format!("origin/{branch}")
-        }
+    let (start, created) = match &add {
+        Add::Local { start } => (start.clone(), None),
+        Add::FastForward { .. } => (format!("origin/{branch}"), None),
         Add::New {
-            rev, track, start, ..
+            rev,
+            sha,
+            track,
+            start,
         } => {
-            let track = if *track { "--track" } else { "--no-track" };
-            args.extend([
-                track.into(),
-                "-b".into(),
-                branch.into(),
-                "--".into(),
-                p,
-                rev.clone(),
-            ]);
-            start.clone()
+            create_branch(g, repo, branch, &local_ref, sha).await?;
+            let created = Some((local_ref.as_str(), sha.as_str()));
+            if *track {
+                // Like `worktree add --track -b`: the branch follows
+                // origin/<branch>. Never set for the base.
+                let o = g
+                    .git(
+                        &["branch", &format!("--set-upstream-to={rev}"), branch],
+                        Some(repo),
+                        GIT_TIMEOUT,
+                    )
+                    .await;
+                if !ok(&o) {
+                    let err = first_err(&o);
+                    return Err(match undo_add(g, repo, path, created).await {
+                        Ok(()) => err,
+                        Err(e) => format!("{err} (cleanup failed: {e})"),
+                    });
+                }
+            }
+            (start.clone(), Some((local_ref.clone(), sha.clone())))
         }
     };
-    let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-    let o = g.git(&argv, Some(repo), ADD_TIMEOUT).await;
+    let o = g
+        .git(
+            &["worktree", "add", "--", &p, branch],
+            Some(repo),
+            ADD_TIMEOUT,
+        )
+        .await;
     if ok(&o) {
-        return Ok(start);
+        return Ok(BranchWorktree {
+            start,
+            added: true,
+            created,
+        });
     }
     let err = first_err(&o);
-    let created = match &add {
-        Add::New { sha, .. } => Some((local_ref.as_str(), sha.as_str())),
-        _ => None,
-    };
+    let created = created.as_ref().map(|(r, sha)| (r.as_str(), sha.as_str()));
     match undo_add(g, repo, path, created).await {
         Ok(()) => Err(err),
         Err(e) => Err(format!("{err} (cleanup failed: {e})")),
     }
+}
+
+/// Creates `local_ref` at `sha` only if it doesn't exist (`update-ref` with
+/// the zero id as the old value), so "created by this call" is certain. A
+/// branch that exists by now was made by someone else: refused, untouched.
+async fn create_branch(
+    g: &dyn Git,
+    repo: &Path,
+    branch: &str,
+    local_ref: &str,
+    sha: &str,
+) -> Result<(), String> {
+    let zero = "0".repeat(sha.len());
+    let o = g
+        .git(
+            &[
+                "update-ref",
+                "-m",
+                "auto-dotic: branch for the task's worktree",
+                local_ref,
+                sha,
+                &zero,
+            ],
+            Some(repo),
+            GIT_TIMEOUT,
+        )
+        .await;
+    if ok(&o) {
+        return Ok(());
+    }
+    if has_commit(g, repo, local_ref).await? {
+        return Err(format!(
+            "branch {branch} already exists and wasn't made for this task; rename the task's branch"
+        ));
+    }
+    Err(first_err(&o))
 }
 
 /// Undoes a failed `worktree add` at `path`, which was missing or an empty
@@ -702,7 +738,7 @@ async fn undo_add(
             .map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
     }
     if let Some((r, sha)) = created {
-        if has_commit(g, repo, r).await {
+        if has_commit(g, repo, r).await? {
             let o = g
                 .git(&["update-ref", "-d", r, sha], Some(repo), GIT_TIMEOUT)
                 .await;

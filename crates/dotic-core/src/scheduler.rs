@@ -572,13 +572,35 @@ impl Scheduler {
                     .service
                     .branch_made_for_task(task_id, &branch)
                     .map_err(|e| fail(e.to_string()))?;
-                let base_ref =
-                    workspace::ensure_branch_worktree(git, repo, &path, &base, &branch, ours)
+                let made =
+                    workspace::make_branch_worktree(git, repo, &path, &base, &branch, ours)
                         .await
                         .map_err(fail)?;
-                self.service
-                    .begin_workspace(task_id, plan, &path, &base_ref, Some(&branch))
-                    .map_err(|e| fail(e.to_string()))?
+                // Recording the row locks the branch; it is refused if the
+                // branch was edited since it was stored above. Either way a
+                // worktree without its row is taken back, so no branch is
+                // left that no row says was made for the task.
+                match self.service.begin_workspace(
+                    task_id,
+                    plan,
+                    &path,
+                    &made.start,
+                    Some(&branch),
+                ) {
+                    Ok(ws) => ws,
+                    Err(e) => {
+                        let msg = match e {
+                            Error::Invalid(m) => m,
+                            e => e.to_string(),
+                        };
+                        let msg =
+                            match workspace::undo_branch_worktree(git, repo, &path, &made).await {
+                                Ok(()) => msg,
+                                Err(u) => format!("{msg} (cleanup failed: {u})"),
+                            };
+                        return Err(fail(msg));
+                    }
+                }
             }
         };
         self.service

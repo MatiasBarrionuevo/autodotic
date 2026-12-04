@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 use super::fields::{ensure_branch, generate_branch};
 use super::{load, log, WorkspacePlan};
 
+const BRANCH_MOVED: &str =
+    "the task's branch changed while its worktree was being made; hand it off again";
 const NO_OWNER_HANDOFF: &str = "set your branch prefix in Settings before handing off repo tasks";
 
 /// Logs a workspace action on its task by the app, with the workspace (and
@@ -130,7 +132,8 @@ impl Service {
     /// `workspace_created`). A live row elsewhere or on another branch (the
     /// project was renamed; an old detached worktree was re-made on the
     /// branch) is marked removed first, so it still records which branch
-    /// it was made on (§6.4a).
+    /// it was made on (§6.4a). Refused when `branch` is no longer the task's
+    /// branch (edited while the worktree was being made).
     pub fn begin_workspace(
         &self,
         task_id: i64,
@@ -144,6 +147,13 @@ impl Service {
         let mut replaced = None;
         let ws = self.store.tx(|tx| {
             replaced = None;
+            // The branch was stored before the worktree was made; until
+            // this row exists nothing locks it, so an edit may have moved it.
+            if let Some(b) = branch {
+                if load(tx, task_id)?.branch.as_deref() != Some(b) {
+                    return Err(Error::Invalid(BRANCH_MOVED.into()));
+                }
+            }
             if let Some(mut w) = wdb::live_workspace(tx, task_id, &plan.repo_path)? {
                 if w.path == path && w.branch.as_deref() == branch {
                     if w.setup_ok {

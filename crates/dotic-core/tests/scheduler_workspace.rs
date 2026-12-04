@@ -1183,10 +1183,11 @@ async fn reused_detached_worktree_untouched() {
     let id = task(&env);
     // A worktree made before branches: detached, its row has no branch.
     let dir = wt(&env, id);
-    let git = ShellGit::with_shell("/bin/sh");
-    dotic_core::workspace::ensure_worktree(&git, &env.repo, &dir, "main")
-        .await
-        .unwrap();
+    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    sh(
+        &env.repo,
+        &["worktree", "add", "--detach", dir.to_str().unwrap(), "origin/main"],
+    );
     let plan = WorkspacePlan {
         project_id: env.project.id,
         repo_path: env.repo.to_str().unwrap().into(),
@@ -1294,8 +1295,8 @@ async fn branch_checked_out_in_main_checkout_fails() {
 
 // ---- Failed adds leave nothing half-made (fix round 1) ----
 
-/// Real git, except that the first `worktree add -b` only creates the branch
-/// and then fails (what git 2.43 does when the folder isn't empty).
+/// Real git, except that the first `worktree add` fails after the branch
+/// was created (what git 2.43's `add -b` does when the folder isn't empty).
 struct BranchThenFail {
     inner: ShellGit,
     armed: std::sync::atomic::AtomicBool,
@@ -1307,11 +1308,14 @@ impl Git for BranchThenFail {
         if args.starts_with(&["worktree", "add"])
             && self.armed.swap(false, std::sync::atomic::Ordering::SeqCst)
         {
-            let b = args[args.iter().position(|a| *a == "-b").unwrap() + 1];
-            sh(
-                cwd.unwrap(),
-                &["branch", "--no-track", b, args.last().unwrap()],
-            );
+            // The app creates the branch with `update-ref` before the add;
+            // an add with `-b` would create it itself.
+            if let Some(i) = args.iter().position(|a| *a == "-b") {
+                sh(
+                    cwd.unwrap(),
+                    &["branch", "--no-track", args[i + 1], args.last().unwrap()],
+                );
+            }
             return out(128, "fatal: simulated failure after creating the branch");
         }
         self.inner.git(args, cwd, timeout).await
@@ -1395,23 +1399,47 @@ async fn re_made_worktree_on_another_branch_keeps_the_old_rows_branch() {
         setup_timeout_secs: 600,
     };
     let dir = wt(&env, id);
+    // An old detached worktree's row, re-made on the task's branch.
+    let old = env
+        .svc
+        .begin_workspace(id, &plan, &dir, "origin/main", None)
+        .unwrap();
     let a = env
         .svc
-        .begin_workspace(id, &plan, &dir, "origin/main", Some("dev/a"))
+        .begin_workspace(id, &plan, &dir, "origin/main", Some("dev/fix-it"))
         .unwrap();
+    assert_ne!(a.id, old.id);
     let same = env
         .svc
-        .begin_workspace(id, &plan, &dir, "origin/main", Some("dev/a"))
+        .begin_workspace(id, &plan, &dir, "origin/main", Some("dev/fix-it"))
         .unwrap();
     assert_eq!(same.id, a.id, "same path and branch: same row");
+    // Removed, renamed, made again on the new branch.
+    env.svc.remove_workspace_manually(&Actor::Human, a.id).unwrap();
+    env.svc
+        .update_task(
+            &Actor::Human,
+            id,
+            TaskPatch {
+                branch: Some(Some("dev/b".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
     let b = env
         .svc
         .begin_workspace(id, &plan, &dir, "origin/main", Some("dev/b"))
         .unwrap();
     assert_ne!(b.id, a.id);
     assert_eq!(live(&env, id).unwrap().id, b.id);
-    assert!(env.svc.branch_made_for_task(id, "dev/a").unwrap());
+    assert!(env.svc.branch_made_for_task(id, "dev/fix-it").unwrap());
     assert!(env.svc.branch_made_for_task(id, "dev/b").unwrap());
+    // A branch that isn't the task's is refused (edited meanwhile).
+    let r = env
+        .svc
+        .begin_workspace(id, &plan, &dir, "origin/main", Some("dev/c"));
+    assert!(matches!(r, Err(Error::Invalid(_))), "{r:?}");
+    assert_eq!(live(&env, id).unwrap().id, b.id);
 }
 
 // ---- Killed adds: worktrees left locked "initializing" (fix round 2) ----
@@ -1502,4 +1530,120 @@ async fn rebuilt_worktree_of_a_live_row_runs_setup_again() {
         ]
     );
     assert!(live(&env, id).unwrap().setup_ok);
+}
+
+// ---- Final review fixes ----
+
+fn set_status(env: &Env, id: i64, status: Status) {
+    env.svc
+        .update_task(
+            &Actor::Human,
+            id,
+            TaskPatch {
+                status: Some(status),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn redo_after_cancel_keeps_each_task_on_its_own_branch() {
+    let env = setup("br-redo", None, FakeRunner::with_exit_codes(&[0, 0, 0]));
+    let a = task(&env);
+    assert_eq!(
+        env.sched.launch(ticket(&env, a)).await,
+        LaunchOutcome::Incomplete
+    );
+    // A's agent pushed its work.
+    let dir_a = wt(&env, a);
+    config(&dir_a);
+    sh(&dir_a, &["commit", "--allow-empty", "-m", "A's work"]);
+    sh(&dir_a, &["push", "origin", "dev/fix-it"]);
+    let work = sh(&dir_a, &["rev-parse", "HEAD"]);
+    set_status(&env, a, Status::Cancelled);
+    tick(&env).await;
+    assert!(live(&env, a).is_none(), "cleaned up");
+
+    // The same work filed again: it doesn't take A's branch.
+    let b = task(&env);
+    let b_branch = format!("dev/fix-it-{b}");
+    assert_eq!(get(&env, b).branch.as_deref(), Some(b_branch.as_str()));
+    assert_eq!(
+        env.sched.launch(ticket(&env, b)).await,
+        LaunchOutcome::Incomplete
+    );
+    assert_eq!(
+        sh(&wt(&env, b), &["symbolic-ref", "HEAD"]),
+        format!("refs/heads/{b_branch}")
+    );
+
+    // A reopened keeps its branch and its pushed work.
+    set_status(&env, a, Status::Open);
+    assert_eq!(get(&env, a).branch.as_deref(), Some("dev/fix-it"));
+    assert_eq!(
+        env.sched.launch(ticket(&env, a)).await,
+        LaunchOutcome::Incomplete
+    );
+    assert_eq!(sh(&dir_a, &["symbolic-ref", "HEAD"]), "refs/heads/dev/fix-it");
+    assert_eq!(sh(&dir_a, &["rev-parse", "HEAD"]), work);
+}
+
+fn is_worktree_add(args: &[&str]) -> bool {
+    args.starts_with(&["worktree", "add"])
+}
+
+#[tokio::test]
+async fn branch_edited_while_the_worktree_is_made_fails_the_launch_cleanly() {
+    let gate = GatedGit::new(is_worktree_add);
+    let env = setup_git(
+        "br-edit-window",
+        None,
+        FakeRunner::with_exit_codes(&[0, 0]),
+        gate.clone(),
+    );
+    let id = task(&env);
+    gate.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    let sched = env.sched.clone();
+    let t = ticket(&env, id);
+    let launch = tokio::spawn(async move { sched.launch(t).await });
+    gate.paused.notified().await;
+    // The branch was stored for the hand-off, but no workspace row locks it yet.
+    env.svc
+        .update_task(
+            &Actor::Human,
+            id,
+            TaskPatch {
+                branch: Some(Some("dev/other".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    gate.resume.notify_one();
+    let copy = "the task's branch changed while its worktree was being made; hand it off again";
+    assert_eq!(launch.await.unwrap(), LaunchOutcome::Failed(copy.into()));
+    failed_note(&env, id, copy);
+    assert!(live(&env, id).is_none());
+    assert!(!wt(&env, id).exists(), "our worktree was undone");
+    assert!(!sh(&env.repo, &["worktree", "list"]).contains(wt(&env, id).to_str().unwrap()));
+    assert!(
+        !git_ok(
+            &env.repo,
+            &["rev-parse", "--verify", "--quiet", "refs/heads/dev/fix-it"]
+        ),
+        "the branch this launch made is gone"
+    );
+    assert!(env.runner.commands().is_empty());
+    assert_eq!(get(&env, id).branch.as_deref(), Some("dev/other"));
+
+    // The next hand-off uses the edited branch.
+    assert_eq!(
+        env.sched.launch(ticket(&env, id)).await,
+        LaunchOutcome::Incomplete
+    );
+    assert_eq!(
+        sh(&wt(&env, id), &["symbolic-ref", "HEAD"]),
+        "refs/heads/dev/other"
+    );
+    assert_eq!(live(&env, id).unwrap().branch.as_deref(), Some("dev/other"));
 }
