@@ -23,9 +23,9 @@ use std::sync::Arc;
 /// How long a claim lasts without activity from the claiming agent.
 pub const CLAIM_LEASE: Duration = Duration::hours(2);
 
-/// `(max activity id, max check run id, finished launch runs)`: see
-/// [`Service::data_fingerprint`].
-pub type DataFingerprint = (i64, i64, i64);
+/// `(max activity id, max check run id, finished launch runs, max
+/// notification id, unseen notifications)`: see [`Service::data_fingerprint`].
+pub type DataFingerprint = (i64, i64, i64, i64, usize);
 
 /// Upper bound on runs returned by one `get_check_runs` call.
 pub const MAX_CHECK_RUNS: usize = 200;
@@ -41,6 +41,7 @@ pub use projects::ProjectInput;
 #[allow(unused_imports)]
 pub(crate) use projects::{canonical, project_for_task};
 mod lifecycle;
+mod notifications;
 #[allow(unused_imports)]
 pub(crate) use lifecycle::{is_blocked, on_status_change, settle_review};
 pub use lifecycle::{BlockerView, CompleteOutcome, OriginResolver, TaskListEntry};
@@ -668,6 +669,8 @@ impl Service {
                 db::max_activity_id(tx)?,
                 cdb::max_run_id(tx)?,
                 ldb::finished_run_count(tx)?,
+                crate::store::notifications::max_id(tx)?,
+                crate::store::notifications::unseen_count(tx)?,
             ))
         })
     }
@@ -825,6 +828,7 @@ impl Service {
             crate::store::lifecycle::push_notice(
                 tx,
                 t.id,
+                crate::notify::NotifyKind::DoneByCheck,
                 &format!("#{} done (check matched)", t.id),
                 now,
             )?;

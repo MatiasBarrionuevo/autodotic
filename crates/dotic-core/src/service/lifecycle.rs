@@ -7,6 +7,7 @@ use super::proposals::{propose, ProposalView};
 use super::{load, EditOutcome, Service, TaskPatch};
 use crate::checks::{ApprovalState, CheckRole, NotifyMode};
 use crate::lifecycle::{Blocker, BlockerKind, PrState, PullRequest};
+use crate::notify::NotifyKind;
 use crate::perms::{authorize, Action};
 use crate::proposals::{blockers_removed, requested_changes_blockers};
 use crate::prs::{canonical_pr, parse_blocker_ref, short_pr, BlockerRef, GhPr};
@@ -436,7 +437,13 @@ pub(crate) fn on_status_change(
                 )?;
                 let dep = load(tx, dep_id)?;
                 if !terminal(dep.status) && !is_blocked(tx, dep_id)? && !handoff_armed(tx, &dep)? {
-                    ldb::push_notice(tx, dep_id, &format!("#{dep_id} is unblocked"), now)?;
+                    ldb::push_notice(
+                        tx,
+                        dep_id,
+                        NotifyKind::Unblocked,
+                        &format!("#{dep_id} is unblocked"),
+                        now,
+                    )?;
                 }
             }
         }
@@ -444,7 +451,7 @@ pub(crate) fn on_status_change(
             for dep_id in ldb::tasks_blocked_by_task(tx, after.id)? {
                 if !terminal(load(tx, dep_id)?.status) {
                     let body = format!("#{dep_id}'s blocker #{} was cancelled", after.id);
-                    ldb::push_notice(tx, dep_id, &body, now)?;
+                    ldb::push_notice(tx, dep_id, NotifyKind::BlockerAbandoned, &body, now)?;
                 }
             }
         }
@@ -492,6 +499,7 @@ pub(super) fn enter_review(
         None => ldb::push_notice(
             tx,
             t.id,
+            NotifyKind::ReadyForReview,
             &format!("#{} is ready for your review", t.id),
             now,
         ),
@@ -562,17 +570,23 @@ pub(crate) fn settle_review(
     let pr = ldb::get_pr(tx, url)?;
     let state = pr.as_ref().map_or(PrState::Unknown, |p| p.state);
     let id = task.id;
-    let (status, action, notice) = match state {
+    let (status, action, kind, notice) = match state {
         PrState::Merged if !merge_counts(task, pr.as_ref().and_then(|p| p.merged_at)) => {
             let body =
                 format!("#{id}'s PR was merged before it was linked; check it and mark done");
-            return ldb::push_notice(tx, id, &body, now);
+            return ldb::push_notice(tx, id, NotifyKind::PrNeedsLook, &body, now);
         }
-        PrState::Merged => (Status::Done, "pr_merged", format!("#{id} done (PR merged)")),
+        PrState::Merged => (
+            Status::Done,
+            "pr_merged",
+            NotifyKind::PrMerged,
+            format!("#{id} done (PR merged)"),
+        ),
         PrState::Closed if !polled => return Ok(()),
         PrState::Closed => (
             Status::Open,
             "pr_closed",
+            NotifyKind::PrClosed,
             format!("#{id}'s PR was closed without merging; back to Open"),
         ),
         PrState::Unknown | PrState::Open => return Ok(()),
@@ -594,7 +608,7 @@ pub(crate) fn settle_review(
     on_status_change(tx, &before, task, now)?;
     super::sync_check_pause(tx, &Actor::System, task, now)?;
     *task = super::handoff::disarm_time_on_finish(tx, &Actor::System, task.clone(), now)?;
-    ldb::push_notice(tx, id, &notice, now)
+    ldb::push_notice(tx, id, kind, &notice, now)
 }
 
 /// The UI's status label, lower-cased, for notices.
@@ -626,13 +640,19 @@ fn on_pr_state_change(
                 log(tx, &Actor::System, dep_id, "blocker_cleared", url, now)?;
                 let dep = load(tx, dep_id)?;
                 if !terminal(dep.status) && !is_blocked(tx, dep_id)? && !handoff_armed(tx, &dep)? {
-                    ldb::push_notice(tx, dep_id, &format!("#{dep_id} is unblocked"), now)?;
+                    ldb::push_notice(
+                        tx,
+                        dep_id,
+                        NotifyKind::Unblocked,
+                        &format!("#{dep_id} is unblocked"),
+                        now,
+                    )?;
                 }
             }
             PrState::Closed => {
                 if !terminal(load(tx, dep_id)?.status) {
                     let body = format!("#{dep_id}'s blocker PR {s} was closed without merging");
-                    ldb::push_notice(tx, dep_id, &body, now)?;
+                    ldb::push_notice(tx, dep_id, NotifyKind::BlockerAbandoned, &body, now)?;
                 }
             }
             PrState::Unknown | PrState::Open => {}
@@ -648,11 +668,11 @@ fn on_pr_state_change(
                     "#{id}'s PR merged but the task is still {}",
                     status_label(status)
                 );
-                ldb::push_notice(tx, id, &body, now)?;
+                ldb::push_notice(tx, id, NotifyKind::PrNeedsLook, &body, now)?;
             }
             (_, PrState::Closed) => {
                 let body = format!("#{id}'s PR was closed without merging");
-                ldb::push_notice(tx, id, &body, now)?;
+                ldb::push_notice(tx, id, NotifyKind::PrNeedsLook, &body, now)?;
             }
             _ => {}
         }
@@ -683,12 +703,12 @@ fn is_bare_number(s: &str) -> bool {
 impl Service {
     /// Queued lifecycle notices (oldest first) with their task, each
     /// returned once. A notice whose task no longer exists is dropped.
-    pub fn take_lifecycle_notices(&self) -> Result<Vec<(Task, String)>> {
+    pub fn take_lifecycle_notices(&self) -> Result<Vec<(Task, NotifyKind, String)>> {
         self.store.tx(|tx| {
             let mut out = Vec::new();
             for n in ldb::take_notices(tx)? {
                 if let Some(task) = db::get_task(tx, n.task_id)? {
-                    out.push((task, n.body));
+                    out.push((task, n.kind, n.body));
                 }
             }
             Ok(out)
@@ -921,7 +941,7 @@ impl Service {
                         if let Some(id) = first_referencing_task(tx, url)? {
                             let line = e.lines().next().unwrap_or_default();
                             let body = format!("Can't check PR {}: {line}", short_pr(url));
-                            ldb::push_notice(tx, id, &body, now)?;
+                            ldb::push_notice(tx, id, NotifyKind::PrCheckFailed, &body, now)?;
                             pr.error_notified = true;
                         }
                     }

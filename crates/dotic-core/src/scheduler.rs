@@ -1051,11 +1051,11 @@ impl Scheduler {
             Ok(items) => {
                 let notes = items
                     .into_iter()
-                    .map(|(task, body)| Notification {
+                    .map(|(task, kind, body)| Notification {
                         title: task.title,
                         body,
                         task_id: task.id,
-                        kind: NotifyKind::PrNeedsLook,
+                        kind,
                         level: Level::Normal,
                     })
                     .collect();

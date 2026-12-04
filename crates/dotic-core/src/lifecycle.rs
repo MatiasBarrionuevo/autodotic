@@ -49,6 +49,7 @@ pub struct PullRequest {
 pub struct LifecycleNotice {
     pub id: i64,
     pub task_id: i64,
+    pub kind: crate::notify::NotifyKind,
     pub body: String,
     pub created_at: DateTime<Utc>,
 }

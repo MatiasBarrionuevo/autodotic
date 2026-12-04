@@ -1,6 +1,7 @@
 use chrono::{TimeZone, Utc};
 use dotic_core::checks::{def_hash, CheckDef};
 use dotic_core::lifecycle::{Blocker, BlockerKind, PrState, PullRequest};
+use dotic_core::notify::NotifyKind;
 use dotic_core::store::lifecycle as ldb;
 use dotic_core::store::tasks as tdb;
 use dotic_core::{Actor, AgentPolicy, HandoffInfo, Status, Store, Task};
@@ -165,8 +166,8 @@ fn notices_take_deletes() {
     let s = store();
     s.tx(|tx| {
         let t1 = tdb::insert_task(tx, &task("a"))?;
-        ldb::push_notice(tx, t1, "one", now())?;
-        ldb::push_notice(tx, t1, "two", now())?;
+        ldb::push_notice(tx, t1, NotifyKind::PrNeedsLook, "one", now())?;
+        ldb::push_notice(tx, t1, NotifyKind::PrNeedsLook, "two", now())?;
         let got = ldb::take_notices(tx)?;
         assert_eq!(
             got.iter().map(|n| n.body.as_str()).collect::<Vec<_>>(),

@@ -1,5 +1,5 @@
 use chrono::{DateTime, TimeZone, Utc};
-use dotic_core::notify::RecordingNotifier;
+use dotic_core::notify::{NotifyKind, RecordingNotifier};
 use dotic_core::scheduler::{FakeRunner, Scheduler};
 use dotic_core::service::*;
 use dotic_core::store::lifecycle as ldb;
@@ -60,7 +60,7 @@ fn task(env: &Env, title: &str) -> i64 {
 
 fn push(env: &Env, id: i64, body: &str) {
     env.store
-        .tx(|tx| ldb::push_notice(tx, id, body, t0()))
+        .tx(|tx| ldb::push_notice(tx, id, NotifyKind::PrNeedsLook, body, t0()))
         .unwrap();
 }
 

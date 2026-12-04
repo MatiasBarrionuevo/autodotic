@@ -148,3 +148,17 @@ pub struct TaskFilter {
     pub claimed_by: Option<String>,
     pub due_before: Option<DateTime<Utc>>,
 }
+
+/// One row of the Activity list: a notification that was delivered or
+/// (Quiet) only recorded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NotificationRecord {
+    pub id: i64,
+    pub task_id: Option<i64>,
+    pub kind: crate::notify::NotifyKind,
+    pub level: crate::notify::Level,
+    pub title: String,
+    pub body: String,
+    pub created_at: DateTime<Utc>,
+    pub seen: bool,
+}

@@ -3,6 +3,7 @@
 use super::tasks::{actor_str, opt_ts, parse_actor, parse_ts, ts};
 use crate::error::{Error, Result};
 use crate::lifecycle::{Blocker, BlockerKind, LifecycleNotice, PrState, PullRequest};
+use crate::notify::NotifyKind;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, OptionalExtension, Row, Transaction};
 
@@ -177,25 +178,33 @@ pub fn tasks_linking_pr(tx: &Transaction, pr_url: &str) -> Result<Vec<i64>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-pub fn push_notice(tx: &Transaction, task_id: i64, body: &str, now: DateTime<Utc>) -> Result<()> {
+pub fn push_notice(
+    tx: &Transaction,
+    task_id: i64,
+    kind: NotifyKind,
+    body: &str,
+    now: DateTime<Utc>,
+) -> Result<()> {
     tx.execute(
-        "INSERT INTO lifecycle_notices (task_id, body, created_at) VALUES (?1,?2,?3)",
-        params![task_id, body, ts(&now)],
+        "INSERT INTO lifecycle_notices (task_id, kind, body, created_at) VALUES (?1,?2,?3,?4)",
+        params![task_id, kind.key(), body, ts(&now)],
     )?;
     Ok(())
 }
 
 /// Returns all queued notices, oldest first, and deletes them.
 pub fn take_notices(tx: &Transaction) -> Result<Vec<LifecycleNotice>> {
-    let mut stmt =
-        tx.prepare("SELECT id, task_id, body, created_at FROM lifecycle_notices ORDER BY id")?;
+    let mut stmt = tx
+        .prepare("SELECT id, task_id, kind, body, created_at FROM lifecycle_notices ORDER BY id")?;
     let rows = stmt.query_map([], |r| {
         Ok((|| -> Result<LifecycleNotice> {
             Ok(LifecycleNotice {
                 id: r.get(0)?,
                 task_id: r.get(1)?,
-                body: r.get(2)?,
-                created_at: parse_ts(&r.get::<_, String>(3)?)?,
+                // An unknown kind (never written by this app) still gets delivered.
+                kind: NotifyKind::parse(&r.get::<_, String>(2)?).unwrap_or(NotifyKind::PrNeedsLook),
+                body: r.get(3)?,
+                created_at: parse_ts(&r.get::<_, String>(4)?)?,
             })
         })())
     })?;
