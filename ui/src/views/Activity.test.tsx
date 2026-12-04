@@ -43,6 +43,38 @@ describe("Activity", () => {
     render(<Activity version={0} onOpenTask={() => {}} onSeen={onSeen} />);
     await waitFor(() => expect(onSeen).toHaveBeenCalledTimes(1));
     expect(mocked.markNotificationsSeen).toHaveBeenCalledTimes(1);
+    expect(mocked.markNotificationsSeen.mock.invocationCallOrder[0]).toBeLessThan(
+      onSeen.mock.invocationCallOrder[0],
+    );
+    expect(screen.getByRole("listitem").firstElementChild).toHaveClass("unseen");
+  });
+
+  it("marks_again_when_unseen_row_arrives_while_open", async () => {
+    mocked.listNotifications.mockResolvedValueOnce([mkNotification({ id: 1, seen: true })]);
+    const onSeen = vi.fn();
+    const { rerender } = render(<Activity version={0} onOpenTask={() => {}} onSeen={onSeen} />);
+    await screen.findByRole("listitem");
+    expect(mocked.markNotificationsSeen).not.toHaveBeenCalled();
+    expect(onSeen).not.toHaveBeenCalled();
+
+    mocked.listNotifications.mockResolvedValueOnce([
+      mkNotification({ id: 2, seen: false }),
+      mkNotification({ id: 1, seen: true }),
+    ]);
+    rerender(<Activity version={1} onOpenTask={() => {}} onSeen={onSeen} />);
+    await waitFor(() => expect(onSeen).toHaveBeenCalledTimes(1));
+    expect(mocked.markNotificationsSeen).toHaveBeenCalledTimes(1);
+
+    // A reload with nothing unseen does not mark again.
+    mocked.listNotifications.mockResolvedValueOnce([
+      mkNotification({ id: 2, seen: true }),
+      mkNotification({ id: 1, seen: true }),
+    ]);
+    rerender(<Activity version={2} onOpenTask={() => {}} onSeen={onSeen} />);
+    await waitFor(() => expect(mocked.listNotifications).toHaveBeenCalledTimes(3));
+    await screen.findAllByRole("listitem");
+    expect(mocked.markNotificationsSeen).toHaveBeenCalledTimes(1);
+    expect(onSeen).toHaveBeenCalledTimes(1);
   });
 
   it("row_opens_task", async () => {

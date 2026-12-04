@@ -15,7 +15,6 @@ export default function Activity({ version, onOpenTask, onSeen }: Props) {
   const [error, setError] = useState<string | null>(null);
   // Rows that were unseen when shown stay bold until the view is left.
   const unseen = useRef(new Set<number>());
-  const marked = useRef(false);
 
   const load = useCallback(async () => {
     try {
@@ -23,8 +22,9 @@ export default function Activity({ version, onOpenTask, onSeen }: Props) {
       for (const n of list) if (!n.seen) unseen.current.add(n.id);
       setItems(list);
       setError(null);
-      if (!marked.current) {
-        marked.current = true;
+      // Mark on every load that shows an unseen row, including ones that arrive
+      // while the view is open; a load with none leaves the count alone.
+      if (list.some((n) => !n.seen)) {
         await api.markNotificationsSeen();
         onSeen();
       }
