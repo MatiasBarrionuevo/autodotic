@@ -3,8 +3,9 @@
 
 const MAX_SLUG = 50;
 
-/** Owner characters: `[a-z0-9][a-z0-9._-]*`. */
-export const validOwner = (s: string): boolean => /^[a-z0-9][a-z0-9._-]*$/.test(s);
+/** Owner characters: `[a-z0-9][a-z0-9._-]*`, with no `..` and no trailing `.` or `.lock` (git refuses those). */
+export const validOwner = (s: string): boolean =>
+  /^[a-z0-9][a-z0-9._-]*$/.test(s) && !s.includes("..") && !s.endsWith(".") && !s.endsWith(".lock");
 
 // Letters NFD can't decompose that the core's transliteration maps to ASCII.
 const SPECIAL: Record<string, string> = {

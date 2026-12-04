@@ -174,4 +174,12 @@ describe("Settings", () => {
     expect(screen.getByRole("button", { name: "Save prefix" })).toBeDisabled();
     expect(screen.queryByText(/Bad Owner\//)).not.toBeInTheDocument();
   });
+
+  it("branch_prefix_git_would_reject_is_refused", async () => {
+    const user = userEvent.setup();
+    render(<Settings version={0} onChanged={() => {}} />);
+    await user.type(await screen.findByLabelText("Branch prefix"), "mb.lock");
+    expect(screen.getByText(/can't contain "\.\."/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save prefix" })).toBeDisabled();
+  });
 });

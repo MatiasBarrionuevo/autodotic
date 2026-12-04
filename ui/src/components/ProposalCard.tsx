@@ -33,9 +33,9 @@ const LABELS: Record<ProposalField, string> = {
   blockers_removed: "blockers",
   pr_url: "PR",
   review_required: "review",
-  ticket: "Ticket",
-  branch: "Branch",
-  out_of_scope: "Out of scope",
+  ticket: "ticket",
+  branch: "branch",
+  out_of_scope: "out of scope",
 };
 
 /** A blocker ref (`#30` or a PR URL) as shown on a row. */

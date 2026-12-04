@@ -35,6 +35,7 @@ describe("branch", () => {
 
   it("validates owners", () => {
     for (const ok of ["mbarrionuevo", "m.b-x_1"]) expect(validOwner(ok)).toBe(true);
-    for (const bad of ["", "-x", "M", "a/b"]) expect(validOwner(bad)).toBe(false);
+    for (const bad of ["", "-x", "M", "a/b", "mb..x", "mb.lock", "mb.", "x.lock"]) expect(validOwner(bad)).toBe(false);
+    expect(validOwner("m.lockx")).toBe(true);
   });
 });

@@ -43,7 +43,7 @@ impl Settings {
         }
         if !self.branch_owner.is_empty() && !dotic_core::branch::valid_owner(&self.branch_owner) {
             return Err(
-                "Branch prefix may only use lowercase letters, digits, '.', '_' and '-', and must start with a letter or digit"
+                "Branch prefix may only use lowercase letters, digits, '.', '_' and '-', must start with a letter or digit, and can't contain '..' or end in '.' or '.lock'"
                     .into(),
             );
         }
@@ -178,6 +178,9 @@ mod tests {
             ..Settings::default()
         };
         assert!(with("M/x").validate().is_err());
+        for bad in ["mb..x", "mb.lock", "mb."] {
+            assert!(with(bad).validate().is_err(), "{bad}");
+        }
         assert!(with("mx").validate().is_ok());
     }
 

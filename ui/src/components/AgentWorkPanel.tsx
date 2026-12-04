@@ -32,6 +32,17 @@ const isRunning = (r: LaunchRun) => r.output === null && !r.interrupted;
 /** Backend validation errors arrive as "invalid: <message>". */
 const clean = (e: unknown) => String(e).replace(/^invalid: /, "");
 
+/**
+ * A reused worktree keeps the branch it was made on, while the launch
+ * prompt says the agent is on the task's branch: say when they differ.
+ */
+function branchNote(w: TaskWorkspaceDto, task: Task): string | null {
+  const fix = "remove it to start on the task's branch";
+  if (w.branch === null) return `Detached worktree from before task branches; ${fix}`;
+  if (task.branch && w.branch !== task.branch) return `On ${w.branch}, not the task's branch ${task.branch}; ${fix}`;
+  return null;
+}
+
 export default function AgentWorkPanel({ task, projects, onOpenProjects, reloadKey }: Props) {
   const [workspaces, setWorkspaces] = useState<TaskWorkspaceDto[]>([]);
   const [runs, setRuns] = useState<LaunchRun[]>([]);
@@ -175,6 +186,7 @@ export default function AgentWorkPanel({ task, projects, onOpenProjects, reloadK
                   ) : (
                     <button onClick={() => void remove(w.id, false)}>Remove</button>
                   )}
+                  {branchNote(w, task) && <div className="aw-kept">{branchNote(w, task)}</div>}
                   {w.keep_reason && <div className="aw-kept">kept: {w.keep_reason}</div>}
                   {w.unsaved && w.unsaved !== w.keep_reason && (
                     <div className="aw-kept">unsaved: {w.unsaved}</div>

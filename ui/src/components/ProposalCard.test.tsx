@@ -98,11 +98,11 @@ describe("ProposalCard", () => {
       },
     });
     render(<ProposalCard task={task} proposal={proposal} hasCheck={false} onApprove={() => {}} onReject={() => {}} />);
-    expect(screen.getByText("Ticket")).toBeInTheDocument();
+    expect(screen.getByText("ticket")).toBeInTheDocument();
     expect(screen.getByText("PDS-1")).toBeInTheDocument();
-    expect(screen.getByText("Branch")).toBeInTheDocument();
+    expect(screen.getByText("branch")).toBeInTheDocument();
     expect(screen.getByText("me/PDS-1_new")).toBeInTheDocument();
-    expect(screen.getByText("Out of scope")).toBeInTheDocument();
+    expect(screen.getByText("out of scope")).toBeInTheDocument();
     expect(screen.getByText("+ the billing module")).toBeInTheDocument();
   });
 });

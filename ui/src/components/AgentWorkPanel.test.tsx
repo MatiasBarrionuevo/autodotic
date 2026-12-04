@@ -178,5 +178,29 @@ describe("AgentWorkPanel", () => {
     mocked.taskWorkspaces.mockResolvedValue([mkWorkspace({ id: 3, task_id: 7, branch: "me/PDS-1_fix-login" })]);
     renderPanel();
     expect(await screen.findByText("me/PDS-1_fix-login")).toBeInTheDocument();
+    expect(screen.queryByText(/remove it to start on the task's branch/)).not.toBeInTheDocument();
+  });
+
+  it("notes_a_detached_workspace_from_before_task_branches", async () => {
+    mocked.taskWorkspaces.mockResolvedValue([mkWorkspace({ id: 3, task_id: 7, branch: null })]);
+    renderPanel(mkTask({ id: 7, title: "t", project: "London", branch: "me/fix-login" }));
+    expect(
+      await screen.findByText("Detached worktree from before task branches; remove it to start on the task's branch"),
+    ).toBeInTheDocument();
+  });
+
+  it("notes_a_workspace_on_another_branch_than_the_task", async () => {
+    mocked.taskWorkspaces.mockResolvedValue([mkWorkspace({ id: 3, task_id: 7, branch: "me/old-name" })]);
+    renderPanel(mkTask({ id: 7, title: "t", project: "London", branch: "me/new-name" }));
+    expect(
+      await screen.findByText("On me/old-name, not the task's branch me/new-name; remove it to start on the task's branch"),
+    ).toBeInTheDocument();
+  });
+
+  it("no_note_when_the_workspace_is_on_the_task_branch", async () => {
+    mocked.taskWorkspaces.mockResolvedValue([mkWorkspace({ id: 3, task_id: 7, branch: "me/fix-login" })]);
+    renderPanel(mkTask({ id: 7, title: "t", project: "London", branch: "me/fix-login" }));
+    expect(await screen.findByText("me/fix-login")).toBeInTheDocument();
+    expect(screen.queryByText(/remove it to start on the task's branch/)).not.toBeInTheDocument();
   });
 });

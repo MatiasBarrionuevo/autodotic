@@ -32,9 +32,11 @@ fn is_latin(c: char) -> bool {
     (c as u32) < 0x250 || ('\u{1E00}'..='\u{1EFF}').contains(&c)
 }
 
-/// Owner characters: `[a-z0-9][a-z0-9._-]*`.
+/// Owner characters: `[a-z0-9][a-z0-9._-]*`, and nothing `git
+/// check-ref-format` rejects in a path component: no `..`, no trailing `.`
+/// or `.lock`.
 pub fn valid_owner(s: &str) -> bool {
-    owner_re().is_match(s)
+    owner_re().is_match(s) && !s.contains("..") && !s.ends_with('.') && !s.ends_with(".lock")
 }
 
 /// Slug with the ticket prefix stripped, before the length cut.
@@ -147,7 +149,9 @@ mod tests {
     fn owner_validation() {
         assert!(valid_owner("mbarrionuevo"));
         assert!(valid_owner("m.b-x_1"));
-        for bad in ["", "-x", "M", "a/b"] {
+        assert!(valid_owner("m.lockx"));
+        // What `git check-ref-format` rejects in a path component.
+        for bad in ["", "-x", "M", "a/b", "mb..x", "mb.lock", "mb.", "a.b..", "x.lock"] {
             assert!(!valid_owner(bad), "{bad}");
         }
     }
