@@ -322,6 +322,8 @@ export interface CreatedTokenDto {
   plaintext: string;
 }
 
+export type Level = "urgent" | "normal" | "quiet" | "off";
+
 export interface Settings {
   mcp_port: number;
   launch_at_login: boolean;
@@ -329,6 +331,8 @@ export interface Settings {
   pr_poll_minutes: number;
   /** Branch prefix: `[a-z0-9][a-z0-9._-]*`, or empty when unset. */
   branch_owner: string;
+  /** Per-kind overrides only; a missing key means the kind's default. */
+  notification_levels: Record<string, Level>;
 }
 
 // ---- command inputs -----------------------------------------------------

@@ -30,7 +30,7 @@ const detail = (task: Task): TaskDetailDto => ({
 
 function setup(task: Task, owner = "mbarrionuevo") {
   mocked.getTask.mockResolvedValue(detail(task));
-  mocked.getSettings.mockResolvedValue({ mcp_port: 1, launch_at_login: false, pr_poll_minutes: 60, branch_owner: owner });
+  mocked.getSettings.mockResolvedValue({ mcp_port: 1, launch_at_login: false, pr_poll_minutes: 60, branch_owner: owner, notification_levels: {} });
   render(<TaskDetail taskId={task.id} version={0} />);
 }
 

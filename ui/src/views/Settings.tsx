@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import * as api from "../api";
 import ConfirmButton from "../components/ConfirmButton";
+import NotificationLevels from "../components/NotificationLevels";
 import { generate, validOwner } from "../branch";
 import { formatDateTime } from "../dates";
 import type { Settings as SettingsT, TokenDto } from "../types";
@@ -117,11 +118,18 @@ export default function Settings({ version, onChanged, onOpenProjects }: Props) 
         <p className="muted">Example: <span className="mono">{generate(ownerValue, "PDS-1", "Fix login error", 1)}</span></p>
       )}
 
+      <h3>Notifications</h3>
+      <NotificationLevels value={settings.notification_levels ?? {}}
+        onChange={(next) => void save({ ...settings, notification_levels: next })} />
       <p>
-        <button onClick={async () => {
-          try { await api.testNotification(); } catch (e) { setError(String(e)); }
-        }}>Send test notification</button>{" "}
-        <span className="muted">Nothing shows up? See "Notifications" in the README.</span>
+        {(["urgent", "normal"] as const).map((level) => (
+          <button key={level} onClick={async () => {
+            try { await api.testNotification(level); } catch (e) { setError(String(e)); }
+          }}>{level === "urgent" ? "Test Urgent" : "Test Normal"}</button>
+        ))}
+      </p>
+      <p className="muted">
+        Whether pop-ups stay on screen is set in macOS: System Settings → Notifications → AuTo-DoTic (Terminal while running `pnpm tauri dev`). Alerts stay until dismissed; Banners disappear.
       </p>
 
       <h3>Agent tokens</h3>

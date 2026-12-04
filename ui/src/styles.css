@@ -434,3 +434,9 @@ pre.diff .diff-del { text-decoration: none; }
 .chip.blocked { background: var(--agent-tint); color: var(--agent); }
 .role-chip { font-weight: 600; }
 .handoff-waiting { margin: 4px 0 0; color: var(--agent); }
+
+.notify-levels { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.notify-levels h4 { font-size: 12px; font-weight: 650; margin-top: 8px; color: var(--ink-2); }
+.notify-row { display: flex; gap: 10px; align-items: center; }
+.notify-row .notify-kind { flex: 1; min-width: 0; }
+.notify-levels button { align-self: flex-start; margin-top: 6px; }

@@ -22,7 +22,7 @@ beforeEach(() => {
   vi.restoreAllMocks();
   // Like Tauri's macOS webview: confirm() never shows and answers "Cancel".
   vi.spyOn(window, "confirm").mockReturnValue(false);
-  mocked.getSettings.mockResolvedValue({ mcp_port: 47821, launch_at_login: true, pr_poll_minutes: 60, branch_owner: "" });
+  mocked.getSettings.mockResolvedValue({ mcp_port: 47821, launch_at_login: true, pr_poll_minutes: 60, branch_owner: "", notification_levels: {} });
   mocked.listTokens.mockResolvedValue([]);
 });
 
@@ -68,7 +68,7 @@ describe("Settings", () => {
     await user.type(port, "50000");
     expect(screen.getByTestId("snippet").textContent).toContain(":47821/");
     await user.click(screen.getByRole("button", { name: "Save port" }));
-    await waitFor(() => expect(mocked.setSettings).toHaveBeenCalledWith({ mcp_port: 50000, launch_at_login: true, pr_poll_minutes: 60, branch_owner: "" }));
+    await waitFor(() => expect(mocked.setSettings).toHaveBeenCalledWith({ mcp_port: 50000, launch_at_login: true, pr_poll_minutes: 60, branch_owner: "", notification_levels: {} }));
     await waitFor(() => expect(screen.getByTestId("snippet").textContent).toContain(":50000/"));
   });
 
@@ -85,7 +85,7 @@ describe("Settings", () => {
     mocked.setSettings.mockResolvedValue();
     render(<Settings version={0} onChanged={() => {}} />);
     await user.click(await screen.findByLabelText("Launch at login"));
-    await waitFor(() => expect(mocked.setSettings).toHaveBeenCalledWith({ mcp_port: 47821, launch_at_login: false, pr_poll_minutes: 60, branch_owner: "" }));
+    await waitFor(() => expect(mocked.setSettings).toHaveBeenCalledWith({ mcp_port: 47821, launch_at_login: false, pr_poll_minutes: 60, branch_owner: "", notification_levels: {} }));
   });
 
   it("lists_tokens_and_revokes", async () => {
@@ -123,12 +123,25 @@ describe("Settings", () => {
     expect(mocked.deleteToken).not.toHaveBeenCalled();
   });
 
-  it("test_notification_button_calls_api", async () => {
+  it("test_buttons_send_level", async () => {
     const user = userEvent.setup();
     mocked.testNotification.mockResolvedValue();
     render(<Settings version={0} onChanged={() => {}} />);
-    await user.click(await screen.findByRole("button", { name: "Send test notification" }));
-    await waitFor(() => expect(mocked.testNotification).toHaveBeenCalled());
+    await user.click(await screen.findByRole("button", { name: "Test Urgent" }));
+    await waitFor(() => expect(mocked.testNotification).toHaveBeenCalledWith("urgent"));
+    await user.click(screen.getByRole("button", { name: "Test Normal" }));
+    await waitFor(() => expect(mocked.testNotification).toHaveBeenCalledWith("normal"));
+  });
+
+  it("saving_includes_notification_levels", async () => {
+    const user = userEvent.setup();
+    mocked.setSettings.mockResolvedValue();
+    render(<Settings version={0} onChanged={() => {}} />);
+    await user.selectOptions(await screen.findByRole("combobox", { name: "Reminder" }), "quiet");
+    await waitFor(() => expect(mocked.setSettings).toHaveBeenCalledWith({
+      mcp_port: 47821, launch_at_login: true, pr_poll_minutes: 60, branch_owner: "",
+      notification_levels: { reminder: "quiet" },
+    }));
   });
 
   it("settings_pr_poll_bounds", async () => {
@@ -147,7 +160,7 @@ describe("Settings", () => {
     await user.clear(input);
     await user.type(input, "5");
     await user.click(save);
-    await waitFor(() => expect(mocked.setSettings).toHaveBeenCalledWith({ mcp_port: 47821, launch_at_login: true, pr_poll_minutes: 5, branch_owner: "" }));
+    await waitFor(() => expect(mocked.setSettings).toHaveBeenCalledWith({ mcp_port: 47821, launch_at_login: true, pr_poll_minutes: 5, branch_owner: "", notification_levels: {} }));
     await user.clear(input);
     await user.type(input, "1440");
     expect(save).toBeEnabled();
@@ -162,7 +175,7 @@ describe("Settings", () => {
     expect(screen.getByText("mbarrionuevo/PDS-1_fix-login-error")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Save prefix" }));
     await waitFor(() => expect(mocked.setSettings).toHaveBeenCalledWith({
-      mcp_port: 47821, launch_at_login: true, pr_poll_minutes: 60, branch_owner: "mbarrionuevo",
+      mcp_port: 47821, launch_at_login: true, pr_poll_minutes: 60, branch_owner: "mbarrionuevo", notification_levels: {},
     }));
   });
 

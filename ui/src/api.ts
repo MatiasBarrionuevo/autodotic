@@ -115,7 +115,8 @@ export const listTokens = () => invoke<TokenDto[]>("list_tokens");
 export const createToken = (name: string) => invoke<CreatedTokenDto>("create_token", { name });
 export const revokeToken = (id: number) => invoke<void>("revoke_token", { id });
 export const deleteToken = (id: number) => invoke<void>("delete_token", { id });
-export const testNotification = () => invoke<void>("test_notification");
+export const testNotification = (level: "urgent" | "normal") =>
+  invoke<void>("test_notification", { level });
 export const getSettings = () => invoke<Settings>("get_settings");
 export const setSettings = (settings: Settings) => invoke<void>("set_settings", { settings });
 

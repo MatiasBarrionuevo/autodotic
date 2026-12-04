@@ -96,7 +96,7 @@ beforeEach(() => {
   mocked.listProjects.mockResolvedValue([]);
   mocked.taskWorkspaces.mockResolvedValue([]);
   mocked.similarTasks.mockResolvedValue([]);
-  mocked.getSettings.mockResolvedValue({ mcp_port: 47821, launch_at_login: true, pr_poll_minutes: 60, branch_owner: "" });
+  mocked.getSettings.mockResolvedValue({ mcp_port: 47821, launch_at_login: true, pr_poll_minutes: 60, branch_owner: "", notification_levels: {} });
   // Like Tauri's macOS webview: confirm() never shows and answers "Cancel".
   vi.spyOn(window, "confirm").mockReturnValue(false);
   vi.useFakeTimers({ toFake: ["Date"], now: NOW });
@@ -554,7 +554,7 @@ describe("App wiring", () => {
 
   it("settings_and_approvals_views_render", async () => {
     const user = userEvent.setup();
-    mocked.getSettings.mockResolvedValue({ mcp_port: 47821, launch_at_login: true, pr_poll_minutes: 60, branch_owner: "" });
+    mocked.getSettings.mockResolvedValue({ mcp_port: 47821, launch_at_login: true, pr_poll_minutes: 60, branch_owner: "", notification_levels: {} });
     mocked.listTokens.mockResolvedValue([]);
     render(<App />);
     await user.click(screen.getByRole("button", { name: "Settings" }));
