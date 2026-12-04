@@ -1021,7 +1021,15 @@ mod origin_tests {
         use std::os::unix::ffi::OsStrExt;
         let d = tempfile::tempdir().unwrap();
         let repo = d.path().join(std::ffi::OsStr::from_bytes(b"r\xff"));
-        std::fs::create_dir(&repo).unwrap();
+        if let Err(e) = std::fs::create_dir(&repo) {
+            // Some file systems (macOS APFS) refuse names that aren't valid
+            // UTF-8, so such a repo path can't exist there: nothing to test.
+            if e.raw_os_error() == Some(libc::EILSEQ) {
+                eprintln!("skipped: the file system refuses non-UTF-8 names");
+                return;
+            }
+            panic!("create_dir failed: {e}");
+        }
         git(&repo, &["init", "-q"]);
         git(&repo, &["remote", "add", "origin", "https://example.com/o/r.git"]);
         assert_eq!(
