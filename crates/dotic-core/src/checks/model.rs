@@ -126,6 +126,17 @@ pub struct RunOutput {
     pub truncated: bool,
 }
 
+/// What a "Test" of a check definition found. Nothing is recorded.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TestOutcome {
+    pub output: RunOutput,
+    pub duration_ms: u64,
+    /// One result per condition, in order.
+    pub conditions: Vec<bool>,
+    /// The conditions combined (true when there are none), as a real run.
+    pub matched: bool,
+}
+
 /// Which gate of the task lifecycle a check guards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

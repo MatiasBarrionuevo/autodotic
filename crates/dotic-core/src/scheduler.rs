@@ -5,7 +5,7 @@
 //! expiry or other checks.
 
 use crate::checks::runner::{run_command, run_command_tracked, ProcessGroups};
-use crate::checks::{evaluate, Check, NotifyMode, RunOutput};
+use crate::checks::{evaluate, evaluate_each, Check, CheckDef, CheckRole, NotifyMode, RunOutput, TestOutcome};
 use crate::launch_mcp::{remove_config, write_config};
 use crate::launchers::LaunchTrigger;
 use crate::notify::{Level, Levels, Notification, Notifier, NotifyKind};
@@ -1197,6 +1197,35 @@ impl Scheduler {
     /// definition, which makes it `Pending`). `None` means it was skipped.
     /// A check whose previous run is still going is skipped (one concurrent
     /// run per check) and keeps its schedule.
+    /// "Test": runs `def` as a real run would (same runner, working
+    /// directory, timeout and conditions) and reports what it found. Touches
+    /// no store: nothing is recorded, notified, handed off or completed.
+    /// The schedule is ignored. Human-only; the app is the only caller.
+    pub async fn test_def(&self, role: CheckRole, def: &CheckDef) -> Result<TestOutcome> {
+        crate::checks::validate(def, role)?;
+        let Some(cmd) = def.command.as_deref() else {
+            return Err(Error::Invalid("this check has no command to test".into()));
+        };
+        let started = tokio::time::Instant::now();
+        let output = self
+            .runner
+            .run(
+                cmd,
+                def.working_dir.as_deref().map(Path::new),
+                Duration::from_secs(def.timeout_secs),
+            )
+            .await;
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let conditions = evaluate_each(&def.conditions, &output);
+        let matched = evaluate(&def.conditions, def.combinator, &output);
+        Ok(TestOutcome {
+            output,
+            duration_ms,
+            conditions,
+            matched,
+        })
+    }
+
     pub async fn run_check(&self, check_id: i64) -> Result<Option<RunOutcome>> {
         {
             let mut running = self.running.lock().unwrap_or_else(|p| p.into_inner());

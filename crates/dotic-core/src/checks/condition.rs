@@ -7,12 +7,17 @@ pub fn evaluate(conds: &[Condition], comb: Combinator, out: &RunOutput) -> bool 
     if conds.is_empty() {
         return true;
     }
-    let haystack = format!("{}{}", out.stdout, out.stderr);
-    let mut results = conds.iter().map(|c| eval_one(c, out, &haystack));
+    let results = evaluate_each(conds, out);
     match comb {
-        Combinator::All => results.all(|r| r),
-        Combinator::Any => results.any(|r| r),
+        Combinator::All => results.iter().all(|r| *r),
+        Combinator::Any => results.iter().any(|r| *r),
     }
+}
+
+/// Each condition's own result, in order (what `evaluate` combines).
+pub fn evaluate_each(conds: &[Condition], out: &RunOutput) -> Vec<bool> {
+    let haystack = format!("{}{}", out.stdout, out.stderr);
+    conds.iter().map(|c| eval_one(c, out, &haystack)).collect()
 }
 
 fn eval_one(cond: &Condition, out: &RunOutput, haystack: &str) -> bool {
