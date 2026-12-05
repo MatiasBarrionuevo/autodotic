@@ -454,3 +454,11 @@ button.activity-row:hover { background: var(--hover); }
 .activity-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .activity-body { color: var(--muted); font-weight: 400; overflow-wrap: anywhere; }
 .activity-time { flex: none; font-size: 12px; color: var(--muted); font-weight: 400; }
+
+/* Check "Test" result */
+.check-test { margin-top: 0.5rem; }
+.test-result { margin-top: 0.5rem; padding: 0.5rem 0.75rem; border: 1px solid var(--line); border-radius: 6px; }
+.test-result .ok { color: var(--ok); }
+.test-result .bad { color: var(--late); }
+.test-result pre { max-height: 16rem; overflow: auto; white-space: pre-wrap; }
+.test-conditions { list-style: none; padding-left: 0; margin: 0.25rem 0; }

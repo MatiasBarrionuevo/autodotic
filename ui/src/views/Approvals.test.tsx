@@ -15,6 +15,7 @@ vi.mock("../api", () => ({
   rejectCheck: vi.fn(),
   setCheck: vi.fn(),
   listLaunchers: vi.fn(),
+  testCheck: vi.fn(),
 }));
 const mocked = vi.mocked(api);
 
@@ -29,6 +30,16 @@ beforeEach(() => {
 });
 
 describe("Approvals", () => {
+  it("test_next_to_approve", async () => {
+    const user = userEvent.setup();
+    mocked.testCheck.mockReturnValue(new Promise(() => {}));
+    render(<Approvals version={0} onOpenTask={() => {}} onChanged={() => {}} />);
+    await screen.findByTestId("check-command");
+    await user.click(screen.getByRole("button", { name: "Test" }));
+    expect(mocked.testCheck).toHaveBeenCalledWith(check.role, check.def);
+    expect(mocked.approveCheck).not.toHaveBeenCalled();
+  });
+
   it("approvals_shows_exact_command_and_proposer", async () => {
     render(<Approvals version={0} onOpenTask={() => {}} onChanged={() => {}} />);
     const cmd = await screen.findByTestId("check-command");

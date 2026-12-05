@@ -382,6 +382,12 @@ End-to-end check with a real agent (not automated):
     nothing appears in Activity.
 35. Quit the app, put `"notification_levels": {"launch_failed": "loud", "foo": "urgent"}`
     in `settings.json` and start it: the app starts and those entries use their defaults.
+36. Edit a check, change its command without saving and press Test: the output,
+    exit code and a ✓/✗ per condition appear; the check's run history is unchanged.
+37. On an agent's pending check (Approvals or the task page), press Test next to
+    Approve: it runs once and the check stays pending.
+38. Test a hand-off or "complete the task" check whose command matches: "Would
+    match" shows, nothing launches and the task stays open.
 
 ## Layout
 

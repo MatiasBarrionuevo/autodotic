@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "../api";
 import { actorName } from "../components/ActivityList";
 import CheckEditor from "../components/CheckEditor";
+import CheckTest from "../components/CheckTest";
 import CheckDetails, { handoffResolved } from "../components/CheckDetails";
 import ProposalCard from "../components/ProposalCard";
 import type { LauncherDto, PendingCheckDto, PendingProposalDto } from "../types";
@@ -181,6 +182,7 @@ export default function Approvals({ version, onOpenTask, onChanged }: Props) {
               <button onClick={() => setEditing(check.id)}>Edit</button>
               <button onClick={() => void act(() => api.rejectCheck(check.id))}>Reject</button>
               </div>
+              <CheckTest role={check.role} def={check.def} />
             </>
           )}
         </article>

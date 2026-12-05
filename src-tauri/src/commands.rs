@@ -5,7 +5,7 @@ use crate::settings::Settings;
 use crate::startup::McpServer;
 use crate::{notifier, tray};
 use chrono::{DateTime, Utc};
-use dotic_core::checks::{Check, CheckDef, CheckRole, CheckRun};
+use dotic_core::checks::{Check, CheckDef, CheckRole, CheckRun, TestOutcome};
 use dotic_core::launch_mcp;
 use dotic_core::launchers::{LaunchRun, LaunchTrigger, Launcher};
 use dotic_core::lifecycle::PullRequest;
@@ -586,6 +586,18 @@ pub async fn delete_check(app: AppHandle, state: State<'_, AppState>, id: i64) -
     state.service.delete_check(&HUMAN, id).map_err(err)?;
     publish_change(&app);
     Ok(())
+}
+
+/// "Test": runs the given definition (the editor's unsaved form, or a
+/// pending check) and reports what it found. Changes nothing, so there is
+/// nothing to publish. Human-only: no MCP tool calls this.
+#[tauri::command]
+pub async fn test_check(
+    state: State<'_, AppState>,
+    role: CheckRole,
+    def: CheckDef,
+) -> CmdResult<TestOutcome> {
+    state.scheduler.test_def(role, &def).await.map_err(err)
 }
 
 #[tauri::command]

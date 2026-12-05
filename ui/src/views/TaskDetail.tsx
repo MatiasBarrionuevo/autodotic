@@ -5,6 +5,7 @@ import ActivityList, { actorName } from "../components/ActivityList";
 import BlockersEditor from "../components/BlockersEditor";
 import CheckEditor, { chipClass, chipLabel, isStopped } from "../components/CheckEditor";
 import CheckDetails, { handoffResolved } from "../components/CheckDetails";
+import CheckTest from "../components/CheckTest";
 import ConfirmButton from "../components/ConfirmButton";
 import CheckRuns from "../components/CheckRuns";
 import AgentWorkPanel from "../components/AgentWorkPanel";
@@ -463,6 +464,7 @@ function CheckSection({ role, taskId, check, launchers, version, paused, onChang
                   </button>
                 )}
               </div>
+              {check.approval !== "approved" && <CheckTest role={check.role} def={check.def} />}
             </>
           )}
           <div className="actions">

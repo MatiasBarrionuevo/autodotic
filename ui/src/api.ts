@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
   CheckDef,
+  TestOutcome,
   CheckRole,
   CheckDto,
   CheckRun,
@@ -71,6 +72,8 @@ export const approveCheck = (id: number, expectedHash: string) =>
 export const rejectCheck = (id: number) => invoke<CheckDto>("reject_check", { id });
 export const deleteCheck = (id: number) => invoke<void>("delete_check", { id });
 export const runNow = (id: number) => invoke<void>("run_now", { id });
+/** Runs a definition without saving or recording anything. */
+export const testCheck = (role: CheckRole, def: CheckDef) => invoke<TestOutcome>("test_check", { role, def });
 export const getCheckRuns = (id: number, limit: number) =>
   invoke<CheckRun[]>("get_check_runs", { id, limit });
 export const listLaunchers = () => invoke<LauncherDto[]>("list_launchers");

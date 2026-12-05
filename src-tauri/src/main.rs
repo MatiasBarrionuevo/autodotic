@@ -95,6 +95,7 @@ fn main() {
             commands::reject_check,
             commands::delete_check,
             commands::run_now,
+            commands::test_check,
             commands::list_projects,
             commands::create_project,
             commands::update_project,

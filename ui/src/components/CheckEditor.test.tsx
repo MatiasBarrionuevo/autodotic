@@ -5,7 +5,7 @@ import * as api from "../api";
 import { mkCheck, mkLauncher } from "../fixtures";
 import CheckEditor from "./CheckEditor";
 
-vi.mock("../api", () => ({ setCheck: vi.fn(), runNow: vi.fn(), listLaunchers: vi.fn() }));
+vi.mock("../api", () => ({ setCheck: vi.fn(), runNow: vi.fn(), listLaunchers: vi.fn(), testCheck: vi.fn() }));
 const mocked = vi.mocked(api);
 
 beforeEach(() => {
@@ -14,6 +14,17 @@ beforeEach(() => {
 });
 
 describe("CheckEditor", () => {
+  it("test_sends_unsaved_form", async () => {
+    const user = userEvent.setup();
+    mocked.testCheck.mockReturnValue(new Promise(() => {}));
+    render(<CheckEditor taskId={1} role="done" check={mkCheck()} onSaved={() => {}} />);
+    await user.clear(screen.getByLabelText("Command"));
+    await user.type(screen.getByLabelText("Command"), "echo new");
+    await user.click(screen.getByRole("button", { name: "Test" }));
+    expect(mocked.testCheck).toHaveBeenCalledWith("done", expect.objectContaining({ command: "echo new" }));
+    expect(mocked.setCheck).not.toHaveBeenCalled();
+  });
+
   it("rejects_interval_below_60s_without_calling_server", async () => {
     const user = userEvent.setup();
     render(<CheckEditor taskId={1} role="done" check={mkCheck()} onSaved={() => {}} />);

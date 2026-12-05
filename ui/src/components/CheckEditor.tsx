@@ -4,6 +4,7 @@ import { fromLocalInput, toLocalInput } from "../dates";
 import type { CheckDef, CheckDto, CheckRole, CmpOp, Combinator, Condition, LauncherDto, NotifyMode } from "../types";
 import { OP_LABEL } from "./checkText";
 import CommandText, { hasHiddenChars } from "./hiddenChars";
+import CheckTest from "./CheckTest";
 
 interface Props {
   taskId: number;
@@ -368,6 +369,8 @@ function CheckForm({
       {error && <p className="error" role="alert">{error}</p>}
       <button type="submit" disabled={busy || stale}>Save</button>
       {onCancel && <button type="button" onClick={onCancel}>Cancel</button>}
+      {/* Runs the form as it is now, unsaved; changes nothing. */}
+      <CheckTest role={role} def={build()} />
     </form>
   );
 }

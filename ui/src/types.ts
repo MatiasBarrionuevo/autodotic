@@ -244,6 +244,15 @@ export interface RunOutput {
   truncated: boolean;
 }
 
+/** What a "Test" of a check found; nothing is recorded. */
+export interface TestOutcome {
+  output: RunOutput;
+  duration_ms: number;
+  /** One result per condition, in order. */
+  conditions: boolean[];
+  matched: boolean;
+}
+
 export interface CheckRun {
   id: number;
   check_id: number;
