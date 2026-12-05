@@ -17,12 +17,15 @@ interface Props {
   launchers: LauncherDto[];
   /** The task's project; its launchers and the General ones are offered. */
   projectId?: number | null;
+  /** The task's project name, to say where its launchers are set up. */
+  projectName?: string | null;
+  /** Opens the Projects view, where launchers are set up. */
+  onOpenProjects?: () => void;
   /** Called after a successful change so the parent reloads. */
   onChanged?: () => void;
 }
 
-const NO_LAUNCHER = "Add a launcher in Settings";
-const NOTHING_TO_WAIT_FOR = "nothing to wait for, use Hand off now";
+const NOTHING_TO_WAIT_FOR = "Add a blocker or a ready check above first, or hand off now.";
 
 /** `#30 (in progress)` or `PR o/r#2173 (open, checked 12 min ago)`. */
 function waitingOn(b: BlockerView, pr: PrInfo | null): string {
@@ -47,7 +50,9 @@ function armedCheckLauncher(check: CheckDto | null): number | null {
   return id;
 }
 
-export default function HandoffPanel({ task, check, blockers = [], pr = null, launchers, projectId = null, onChanged }: Props) {
+export default function HandoffPanel({
+  task, check, blockers = [], pr = null, launchers, projectId = null, projectName = null, onOpenProjects, onChanged,
+}: Props) {
   const enabled = launchers.filter(
     (l) => l.enabled && (l.project_id === null || l.project_id === projectId),
   );
@@ -145,7 +150,7 @@ export default function HandoffPanel({ task, check, blockers = [], pr = null, la
   }
 
   const picker = (label: string, value: string, set: (v: string) => void) => (
-    <select aria-label={label} value={value} disabled={!hasLaunchers}
+    <select aria-label={label} value={value}
       onChange={(e) => set(e.target.value)}>
       {enabled.map((l) => (
         <option key={l.id} value={l.id}>{l.name}</option>
@@ -153,20 +158,26 @@ export default function HandoffPanel({ task, check, blockers = [], pr = null, la
     </select>
   );
 
+  const inReview = task.status === "awaiting_review";
   return (
     <div className="handoff-panel">
-      <h3>Hand off to an agent</h3>
-      <p className="panel-hint">
-        Makes the task Agent-ok and starts an agent with one of your launchers, now or at a set time.
-      </p>
       {error && <p className="error">{error}</p>}
-      {!hasLaunchers && <p className="muted">{NO_LAUNCHER}</p>}
+      {!hasLaunchers && live && (
+        <p className="handoff-empty">
+          {projectName
+            ? <>No launcher is set up for <strong>{projectName}</strong> or for General yet.</>
+            : <>No General launcher is set up yet. Tasks without a project can only use General launchers.</>}{" "}
+          {onOpenProjects && <button className="link" onClick={onOpenProjects}>Set one up in Projects</button>}
+        </p>
+      )}
+      {inReview && <p className="muted">Hand-offs wait while the task is awaiting review.</p>}
+      {!live && !inReview && <p className="muted">Nothing to hand off: the task is {task.status === "done" ? "done" : "cancelled"}.</p>}
 
-      {live && task.agent_policy === "human_only" && (
+      {live && hasLaunchers && task.agent_policy === "human_only" && (
         <div className="handoff-row handoff-flip">
           <span className="row-label">Now</span>
           <label className="inline">
-            <input type="checkbox" checked={willLaunch} disabled={!hasLaunchers}
+            <input type="checkbox" checked={willLaunch}
               onChange={(e) => setLaunchAgent(e.target.checked)} />
             launch agent
           </label>{" "}
@@ -178,8 +189,24 @@ export default function HandoffPanel({ task, check, blockers = [], pr = null, la
               </button>}
         </div>
       )}
+      {live && !hasLaunchers && task.agent_policy === "human_only" && (
+        <div className="handoff-row handoff-flip">
+          <span className="row-label">Now</span>
+          <button onClick={() => void act(() => api.updateTask(task.id, { agent_policy: "agent_ok" }))}>
+            Make agent-ok
+          </button>
+          <span className="muted">Agents you start yourself can then claim it.</span>
+        </div>
+      )}
+      {live && hasLaunchers && task.agent_policy === "agent_ok" && !task.claim && !wantsRun && (
+        <div className="handoff-row handoff-start">
+          <span className="row-label">Now</span>
+          {picker("Launcher to start now", flipId, setFlipLauncher)}{" "}
+          {confirmable("Start agent", () => api.handOffNow(task.id, Number(flipId)))}
+        </div>
+      )}
 
-      {!live ? null : state === "scheduled" ? (
+      {!live || !hasLaunchers ? null : state === "scheduled" ? (
         <p className="handoff-status">
           Hands off at {task.handoff.at ? formatDateTime(task.handoff.at) : "?"} to{" "}
           <strong>{nameOf(task.handoff.launcher_id)}</strong>{" "}
@@ -190,7 +217,7 @@ export default function HandoffPanel({ task, check, blockers = [], pr = null, la
           <span className="row-label">Later</span>
           <label className="inline">
             <span className="sr-only">Hand off at</span>
-            <input ref={atRef} type="datetime-local" disabled={!hasLaunchers}
+            <input ref={atRef} type="datetime-local"
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   e.preventDefault();
@@ -199,24 +226,28 @@ export default function HandoffPanel({ task, check, blockers = [], pr = null, la
               }} />
           </label>{" "}
           {picker("Launcher for hand-off", atId, setAtLauncher)}{" "}
-          <button disabled={!hasLaunchers} onClick={saveAt}>Save hand-off</button>
+          <button onClick={saveAt}>Save hand-off</button>
           {hint && <span className="error"> {hint}</span>}
         </div>
       )}
 
-      {live && (
+      {live && hasLaunchers && (
         <div className="handoff-row handoff-ready">
           <span className="row-label">{readyLabel}</span>{" "}
-          <select aria-label="Launcher for when ready" value={readyId}
-            disabled={!hasLaunchers || nothingToWait} onChange={(e) => setReadyLauncher(e.target.value)}>
-            {enabled.map((l) => (
-              <option key={l.id} value={l.id}>{l.name}</option>
-            ))}
-          </select>{" "}
-          <button disabled={!hasLaunchers || nothingToWait || readyId === ""} onClick={saveReady}>
-            {armedCheckId !== null ? "Change launcher" : "Hand off when ready"}
-          </button>
-          {nothingToWait && <span className="muted"> {NOTHING_TO_WAIT_FOR}</span>}
+          {nothingToWait ? (
+            <span className="muted">{NOTHING_TO_WAIT_FOR}</span>
+          ) : (
+            <>
+              <select aria-label="Launcher for when ready" value={readyId} onChange={(e) => setReadyLauncher(e.target.value)}>
+                {enabled.map((l) => (
+                  <option key={l.id} value={l.id}>{l.name}</option>
+                ))}
+              </select>{" "}
+              <button disabled={readyId === ""} onClick={saveReady}>
+                {armedCheckId !== null ? "Change launcher" : "Hand off when ready"}
+              </button>
+            </>
+          )}
           {waiting.length > 0 && (
             <p className="handoff-waiting">
               Waiting on {waiting.map((b) => waitingOn(b, pr)).join(", ")}
@@ -228,10 +259,10 @@ export default function HandoffPanel({ task, check, blockers = [], pr = null, la
       {live && armedCheckId !== null && (
         <p>
           {check?.approval === "pending"
-            ? `⏳ hand-off proposed — awaiting your approval (${nameOf(armedCheckId)})`
+            ? `Hand-off proposed, waiting for your approval (${nameOf(armedCheckId)})`
             : check?.paused
-              ? `⏸ hand-off paused (${nameOf(armedCheckId)})`
-              : `⏳ hands off when check matches (${nameOf(armedCheckId)})`}{" "}
+              ? `Hand-off paused (${nameOf(armedCheckId)})`
+              : `Hands off when the ready check matches (${nameOf(armedCheckId)})`}{" "}
           <button onClick={() => void act(() => api.cancelHandoff(task.id))}>Cancel hand-off</button>
         </p>
       )}
@@ -242,7 +273,7 @@ export default function HandoffPanel({ task, check, blockers = [], pr = null, la
             {state === "fired" && "Handed off"}
             {state === "failed" && "Launch failed"}
             {state === "incomplete" && "Agent finished without completing the task"}
-            {task.handoff.handed_off_at && ` · ${formatDateTime(task.handoff.handed_off_at)}`}
+            {task.handoff.handed_off_at && `, ${formatDateTime(task.handoff.handed_off_at)}`}
           </p>
           {live && (state === "failed" || state === "incomplete") && (
             confirmable("Launch again", () => api.handOffNow(task.id, task.handoff.launcher_id))

@@ -10,8 +10,10 @@ import SearchBox from "./components/SearchBox";
 import { isSearchQuery, searchTasks } from "./search";
 import type { PendingCheckDto, PendingProposalDto, SimilarTask, Task, TaskListItem } from "./types";
 import TaskDetail from "./views/TaskDetail";
-import TaskList, { filterTasks, TAB_HINT, TABS, type PendingInfo, type Tab } from "./views/TaskList";
+import TaskList, { filterTasks, shownOrder, TAB_HINT, TABS, type PendingInfo, type Tab } from "./views/TaskList";
 import "./styles.css";
+
+const MOD = typeof navigator !== "undefined" && /mac/i.test(navigator.platform) ? "⌘" : "Ctrl";
 
 type View = "tasks" | "approvals" | "activity" | "projects" | "settings";
 
@@ -126,6 +128,47 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // Single-key shortcuts while not typing: N adds a task, ↑/↓ (or K/J) move
+  // through the list. Cmd/Ctrl+Enter marks the open task done from anywhere.
+  const keys = useRef({ view, tab, query, tasks, selectedId, jumpOpen });
+  keys.current = { view, tab, query, tasks, selectedId, jumpOpen };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const k = keys.current;
+      if (k.jumpOpen || k.view !== "tasks") return;
+      const mac = /mac/i.test(navigator.platform);
+      const mod = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (mod && e.key === "Enter" && !e.altKey && !e.shiftKey) {
+        const t = k.tasks.find((x) => x.id === k.selectedId);
+        if (!t || t.status === "cancelled") return;
+        e.preventDefault();
+        void toggleDone(t);
+        return;
+      }
+      const el = e.target as HTMLElement | null;
+      if (e.metaKey || e.ctrlKey || e.altKey || el?.closest("input, textarea, select, [contenteditable]")) return;
+      if (e.key === "n" || e.key === "N") {
+        e.preventDefault();
+        quickAddRef.current?.focus();
+        return;
+      }
+      const down = e.key === "ArrowDown" || e.key === "j";
+      const up = e.key === "ArrowUp" || e.key === "k";
+      if (!down && !up) return;
+      const order = shownOrder(k.tasks, k.tab, k.query);
+      if (order.length === 0) return;
+      e.preventDefault();
+      const i = order.findIndex((t) => t.id === k.selectedId);
+      const next = i === -1 ? (down ? 0 : order.length - 1) : Math.min(order.length - 1, Math.max(0, i + (down ? 1 : -1)));
+      setSelectedId(order[next].id);
+      document.querySelector(`[data-task-row="${order[next].id}"]`)?.scrollIntoView?.({ block: "nearest" });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // toggleDone only reads state through its arguments and refresh.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   async function toggleDone(t: Task) {
     try {
       await api.updateTask(t.id, { status: t.status === "done" ? "open" : "done" });
@@ -162,7 +205,7 @@ export default function App() {
           <span className="rail-count" aria-label={`${approvalCount} waiting`}>{approvalCount || ""}</span>
         </button>
         <button
-          className={`rail-item approvals-item${unseenCount > 0 ? " has-pending" : ""}`}
+          className={`rail-item updates-item${unseenCount > 0 ? " has-updates" : ""}`}
           aria-current={view === "activity" ? "page" : undefined}
           onClick={() => { setQuery(""); setView("activity"); }}
         >
@@ -194,6 +237,13 @@ export default function App() {
           <p><span className="swatch human-only" aria-hidden="true" />Human-only</p>
           <p><span className="swatch agent-ok" aria-hidden="true" />Agent-ok</p>
         </div>
+        <dl className="shortcuts" aria-label="Keyboard shortcuts">
+          <div><dt><kbd>N</kbd></dt><dd>New task</dd></div>
+          <div><dt><kbd>↑</kbd><kbd>↓</kbd></dt><dd>Move</dd></div>
+          <div><dt><kbd>{MOD}</kbd><kbd>↩</kbd></dt><dd>Mark done</dd></div>
+          <div><dt><kbd>{MOD}</kbd><kbd>K</kbd></dt><dd>Jump to task</dd></div>
+          <div><dt><kbd>Esc</kbd></dt><dd>Close task</dd></div>
+        </dl>
         <button
           className="rail-item settings-item"
           aria-current={view === "projects" ? "page" : undefined}
@@ -215,11 +265,13 @@ export default function App() {
         {view === "tasks" && (
           <main className={selectedId === null ? "tasks-view" : "tasks-view has-detail"}>
             <div className="list-pane">
-              <header className="view-head">
-                <h2>{searching ? "Search" : tab}</h2>
-                {!searching && <p className="view-hint">{TAB_HINT[tab]}</p>}
+              <header className="view-head with-search">
+                <div className="view-head-row">
+                  <h2>{searching ? "Search" : tab}</h2>
+                  <SearchBox value={query} onChange={setQuery} />
+                </div>
+                <p className="view-hint">{searching ? "Every task, any status, by title or #id." : TAB_HINT[tab]}</p>
               </header>
-              <SearchBox value={query} onChange={setQuery} />
               <QuickAdd ref={quickAddRef} onCreated={(t) => {
                 setAdded(t ?? null);
                 void lookupSimilar(t);

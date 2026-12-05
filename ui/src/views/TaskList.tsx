@@ -1,5 +1,4 @@
 import { endOfLocalDay, formatDateTime, formatRelative, formatShort, isOverdue } from "../dates";
-import { actorName } from "../components/ActivityList";
 import { searchTasks } from "../search";
 import { shortPr } from "../pr";
 import { STATUS_LABEL } from "../status";
@@ -72,6 +71,15 @@ function groupByDue(tasks: TaskListItem[], now: Date): Group[] {
     { name: "No due date", items: tasks.filter((t) => t.due_at === null) },
   ];
   return groups.filter((g) => g.items.length > 0);
+}
+
+/** Tasks in the order the list shows them (for ↑/↓). */
+export function shownOrder(tasks: TaskListItem[], tab: Tab, query: string, now: Date = new Date()): TaskListItem[] {
+  const results = searchTasks(tasks, query);
+  if (results !== null) return results;
+  const visible = filterTasks(tasks, tab, now);
+  if (tab === "Done" || tab === "Cancelled") return visible;
+  return groupByDue(visible, now).flatMap((g) => g.items);
 }
 
 interface Props {
@@ -156,15 +164,17 @@ function Row({ task: t, pending, selected, onSelect, onToggleDone, now, showStat
       .map((b) => (b.blocker.kind === "pr" ? `PR ${b.label}` : b.label));
     notes.push(<span key="bl" className="agent">{by.length > 0 ? `Blocked by ${by.join(", ")}` : "Blocked"}</span>);
   }
-  if (t.status === "awaiting_review" && !t.pr_url) {
-    notes.push(<span key="rv" className="needs-you">Ready for your review</span>);
-  }
   if (t.pr_url) {
     const st = t.pr ? (t.pr.state === "open" && t.pr.is_draft ? "draft" : t.pr.state) : "unknown";
+    const pr = `PR ${shortPr(t.pr_url)}${st !== "unknown" ? ` (${st})` : ""}`;
     notes.push(
-      <span key="pr">PR {shortPr(t.pr_url)}{st !== "unknown" && ` · ${st}`}</span>,
+      t.status === "awaiting_review"
+        ? <span key="rv" className="needs-you">Ready for your review, {pr}</span>
+        : <span key="pr">{pr}</span>,
     );
     if (t.pr?.last_error) notes.push(<span key="pre" className="pr-error">PR check failing</span>);
+  } else if (t.status === "awaiting_review") {
+    notes.push(<span key="rv" className="needs-you">Ready for your review</span>);
   }
   if (t.claim) {
     notes.push(
@@ -176,18 +186,22 @@ function Row({ task: t, pending, selected, onSelect, onToggleDone, now, showStat
     notes.push(<span key="ip">In progress</span>);
   }
   if (t.handoff.state === "scheduled" && t.handoff.at) {
-    notes.push(<span key="ho" className="agent">Hand-off to an agent: {formatShort(t.handoff.at, now)}</span>);
+    notes.push(<span key="ho" className="agent">Hands off to an agent {formatShort(t.handoff.at, now).replace(/^(Today|Tomorrow|Yesterday)/, (m) => m.toLowerCase())}</span>);
   }
-  if (t.created_by !== "human") notes.push(<span key="by">Added by {actorName(t.created_by)}</span>);
-  if (t.has_check) notes.push(<span key="ck" title="Has a check">Has a check</span>);
-  if (t.ticket) notes.push(<span key="tk" className="ticket">{t.ticket}</span>);
-  if (t.project) notes.push(<span key="pj">{t.project}</span>);
+  const tags = [t.ticket, t.project].filter(Boolean) as string[];
+  if (tags.length > 0) {
+    notes.push(
+      <span key="tags" className="row-tags">
+        {tags.map((x) => <span key={x} className="tag">{x}</span>)}
+      </span>,
+    );
+  }
 
   const cls = ["row", t.agent_policy === "agent_ok" ? "agent-ok" : "human-only", selected && "selected", done && "done"]
     .filter(Boolean)
     .join(" ");
   return (
-    <li className={cls}>
+    <li className={cls} data-task-row={t.id}>
       <input
         type="checkbox"
         className="done-box"

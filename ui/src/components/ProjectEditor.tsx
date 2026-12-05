@@ -105,51 +105,68 @@ export default function ProjectEditor({ project, initialName = "", launchers = [
       <label>
         Project name
         <input aria-label="Project name" value={name} onChange={(e) => edit(setName)(e.target.value)} />
+        <span className="field-hint">The same text as the Project field on tasks.</span>
       </label>
-      <label>
-        Repo path
-        <input aria-label="Repo path" className="mono" placeholder="/absolute/path/to/repo (optional)"
-          value={repo} onChange={(e) => edit(setRepo)(e.target.value)} />
-      </label>
-      <label>
-        Base branch
-        <input aria-label="Base branch" placeholder="remote default" value={base}
-          onChange={(e) => edit(setBase)(e.target.value)} />
-      </label>
-      <label>
-        Extra folders (one per line)
-        <textarea aria-label="Extra folders" className="mono" rows={2} value={dirs}
-          onChange={(e) => edit(setDirs)(e.target.value)} />
-      </label>
-      <label>
-        Setup command
-        <input aria-label="Setup command" className="mono" placeholder="e.g. pnpm install --frozen-lockfile"
-          value={setup} onChange={(e) => edit(setSetup)(e.target.value)} />
-      </label>
-      <label>
-        Setup timeout (seconds)
-        <input aria-label="Setup timeout (seconds)" inputMode="numeric" placeholder="600" value={timeout}
-          onChange={(e) => edit(setTimeout_)(e.target.value)} />
-      </label>
-      {project && (
+      <fieldset>
+        <legend>Repository</legend>
+        <p className="field-hint">Optional. With a repo, each hand-off works in its own worktree, never in your checkout.</p>
         <label>
-          Default launcher
-          <select aria-label="Default launcher" value={def} onChange={(e) => edit(setDef)(e.target.value)}>
-            <option value="">Use the app default</option>
-            {launchers.map((l) => (
-              <option key={l.id} value={l.id}>{l.name}</option>
-            ))}
-          </select>
+          Repo path
+          <input aria-label="Repo path" className="mono" placeholder="/absolute/path/to/repo (optional)"
+            value={repo} onChange={(e) => edit(setRepo)(e.target.value)} />
         </label>
-      )}
-      <label className="check-row">
-        <input type="checkbox" checked={reviewShown} onChange={(e) => {
-          dirty.current = true;
-          setSaved(false);
-          setReview(e.target.checked);
-        }} />
-        Review agent work by default
-      </label>
+        <label>
+          Base branch
+          <input aria-label="Base branch" placeholder="remote default" value={base}
+            onChange={(e) => edit(setBase)(e.target.value)} />
+        </label>
+        <label>
+          Extra folders (one per line)
+          <textarea aria-label="Extra folders" className="mono" rows={2} value={dirs}
+            onChange={(e) => edit(setDirs)(e.target.value)} />
+          <span className="field-hint">Passed to the agent with --add-dir, for example a shared node_modules.</span>
+        </label>
+      </fieldset>
+      <fieldset>
+        <legend>Workspace setup</legend>
+        <p className="field-hint">Runs once in each new worktree before the agent starts.</p>
+        <div className="field-pair">
+          <label className="grow">
+            Setup command
+            <input aria-label="Setup command" className="mono" placeholder="e.g. pnpm install --frozen-lockfile"
+              value={setup} onChange={(e) => edit(setSetup)(e.target.value)} />
+          </label>
+          <label className="narrow">
+            Setup timeout (seconds)
+            <input aria-label="Setup timeout (seconds)" inputMode="numeric" placeholder="600" value={timeout}
+              onChange={(e) => edit(setTimeout_)(e.target.value)} />
+          </label>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>Agents</legend>
+        {project && (
+          <label>
+            Default launcher
+            <select aria-label="Default launcher" value={def} onChange={(e) => edit(setDef)(e.target.value)}>
+              <option value="">Use the app default</option>
+              {launchers.map((l) => (
+                <option key={l.id} value={l.id}>{l.name}</option>
+              ))}
+            </select>
+            <span className="field-hint">Preselected when you hand off one of this project's tasks.</span>
+          </label>
+        )}
+        <label className="check-row">
+          <input type="checkbox" checked={reviewShown} onChange={(e) => {
+            dirty.current = true;
+            setSaved(false);
+            setReview(e.target.checked);
+          }} />
+          Review agent work by default
+        </label>
+        <p className="field-hint">New tasks in this project start with "Review before done" on.</p>
+      </fieldset>
       {error && <p className="error">{error}</p>}
       {saved && <p role="status" className="muted">Saved.</p>}
       <div className="project-actions">

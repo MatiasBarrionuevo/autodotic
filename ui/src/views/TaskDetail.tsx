@@ -13,6 +13,7 @@ import HandoffPanel from "../components/HandoffPanel";
 import ProposalCard from "../components/ProposalCard";
 import { shortPr } from "../pr";
 import { generate } from "../branch";
+import { nextStep } from "../nextStep";
 import { formatDateTime, formatRelative, formatShort, fromLocalInput, toLocalInput } from "../dates";
 import type { AgentPolicy, CheckDto, CheckRole, LauncherDto, PrInfo, Project, Task, TaskDetailDto, TaskPatch, TaskWorkspaceDto } from "../types";
 
@@ -46,6 +47,10 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
   const [workspaces, setWorkspaces] = useState<TaskWorkspaceDto[]>([]);
   // A proposal approve/reject is in flight (guards double clicks).
   const [busy, setBusy] = useState(false);
+  // Optional fields the user asked to see while still empty.
+  const [shown, setShown] = useState<Set<OptionalField>>(new Set());
+  // Automation starts open when the task has any; then it follows the user.
+  const [autoOpen, setAutoOpen] = useState<boolean | null>(null);
 
   // Only the most recent load may touch state, so a slow response for a
   // previously selected task can't render under the current selection.
@@ -191,11 +196,17 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
   // waiting is what it does (the Hand off panel says on what).
   const whenReady = ready !== null && ready.def.command === null && ready.def.notify_mode === "on_match_handoff";
   const readyPaused = whenReady && !inReview ? null : checksPaused;
+  const autoOpenNow = autoOpen ?? hasAutomation(detail, workspaces.length > 0);
+  const step = nextStep(detail, launchers);
+  const projectRow = task.project ? projects.find((p) => p.name === task.project) : undefined;
+  const reveal = (f: OptionalField) => setShown((s) => new Set(s).add(f));
+  const visible = (f: OptionalField) => shown.has(f) || hasValue(task, f);
+  const hidden = OPTIONAL_FIELDS.filter((f) => !visible(f));
+  const autoSummary = automationSummary(detail, workspaces.length > 0);
   return (
     <section aria-label="Task detail" className="detail">
       <div className="detail-top">
         <span className="task-id">#{task.id}</span>
-        <span className={`status-chip ${task.status}`}>{STATUS_LABEL[task.status]}</span>
         <span className="muted">
           {task.created_by === "human" ? "Added by you" : <>Added by <span className="agent-name">{actorName(task.created_by)}</span></>}
           {" "}{formatShort(task.created_at)}
@@ -205,6 +216,27 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
         )}
       </div>
       {error && <p className="error" role="alert">{error}</p>}
+
+      {/* key remounts the fields when the stored value changes underneath */}
+      <label className="title-input">
+        <span className="sr-only">Title</span>
+        <textarea key={`title-${task.updated_at}`} defaultValue={task.title} rows={1} spellCheck={false}
+          ref={autoGrow} onInput={(e) => autoGrow(e.currentTarget)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              e.currentTarget.blur();
+            }
+          }}
+          onBlur={(e) => {
+            const v = e.target.value.replace(/\s*\n\s*/g, " ");
+            if (v.trim() && v !== task.title) void save({ title: v.trim() });
+          }} />
+      </label>
+
+      {step && (
+        <p className={`next-step ${step.tone}`} role="status" aria-label="Next step">{step.text}</p>
+      )}
 
       {proposals.length > 0 && (
         <div className="proposal-banner">
@@ -227,49 +259,31 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
         </div>
       )}
 
-      {/* key remounts the fields when the stored value changes underneath */}
-      <label className="title-input">
-        <span className="sr-only">Title</span>
-        <textarea key={`title-${task.updated_at}`} defaultValue={task.title} rows={1} spellCheck={false}
-          ref={autoGrow} onInput={(e) => autoGrow(e.currentTarget)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              e.currentTarget.blur();
-            }
-          }}
-          onBlur={(e) => {
-            const v = e.target.value.replace(/\s*\n\s*/g, " ");
-            if (v.trim() && v !== task.title) void save({ title: v.trim() });
-          }} />
-      </label>
+      <div className="lifecycle">
+        <StatusSteps status={task.status} />
+        {task.status !== "cancelled" && (
+          <div className="primary-actions">
+            {task.status === "done" ? (
+              <button onClick={() => void save({ status: "open" })}>Mark not done</button>
+            ) : (
+              <button className="primary" onClick={() => void save({ status: "done" })}>Mark done</button>
+            )}
+            {live && <button onClick={() => void save({ status: "awaiting_review" })}>Send to review</button>}
+            {task.status === "awaiting_review" && (
+              <button onClick={() => void save({ status: "open" })}>Back to open</button>
+            )}
+            <label className="review-toggle" title="When an agent finishes, the task waits in Review for you instead of closing.">
+              <input type="checkbox" checked={task.review_required} disabled={!active}
+                onChange={(e) => void save({ review_required: e.target.checked })} />
+              Review before done
+            </label>
+          </div>
+        )}
+      </div>
 
-      {task.status !== "cancelled" && (
-        <div className="primary-actions">
-          {task.status === "done" ? (
-            <button onClick={() => void save({ status: "open" })}>Mark not done</button>
-          ) : (
-            <button className="primary" onClick={() => void save({ status: "done" })}>Mark done</button>
-          )}
-          {live && <button onClick={() => void save({ status: "awaiting_review" })}>Awaiting review</button>}
-          {task.status === "awaiting_review" && (
-            <button onClick={() => void save({ status: "open" })}>Back to open</button>
-          )}
-        </div>
-      )}
-
-      <PolicyControl policy={task.agent_policy} disabled={!live} onChange={(agent_policy) => save({ agent_policy })} />
-      <label className="review-toggle">
-        <input type="checkbox" checked={task.review_required} disabled={!active}
-          onChange={(e) => void save({ review_required: e.target.checked })} />
-        Review before done
-      </label>
-      {task.claim && (
-        <p className="claim">
-          <span className="agent-name">{task.claim.agent}</span> is working on it. Its claim ends{" "}
-          {formatRelative(task.claim.lease_expires_at)} ({formatDateTime(task.claim.lease_expires_at)}).
-        </p>
-      )}
+      <PolicyControl policy={task.agent_policy} disabled={!live}
+        disabledReason={live ? null : `Fixed while the task is ${STATUS_LABEL[task.status].toLowerCase()}.`}
+        onChange={(agent_policy) => save({ agent_policy })} />
 
       <div className="fields">
         <label className="notes-field">
@@ -277,70 +291,113 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
           <textarea key={`notes-${task.updated_at}`} defaultValue={task.notes} placeholder="Add notes"
             onBlur={(e) => e.target.value !== task.notes && save({ notes: e.target.value })} />
         </label>
-        <label className="notes-field">
-          <span>Out of scope</span>
-          <textarea key={`oos-${task.updated_at}`} defaultValue={task.out_of_scope}
-            placeholder="What must not be touched"
-            onBlur={(e) => e.target.value !== task.out_of_scope && save({ out_of_scope: e.target.value })} />
-        </label>
         <DateField key={`due-${task.updated_at}`} label="Due" iso={task.due_at}
           onCommit={(due_at) => save({ due_at })} />
         <DateField key={`remind-${task.updated_at}`} label="Remind" iso={task.remind_at}
           onCommit={(remind_at) => save({ remind_at })} />
-        <PrField key={`pr-${task.updated_at}`} url={task.pr_url} pr={detail.pr}
-          onCommit={(pr_url) => save({ pr_url })} onCheck={(u) => void checkPr(u)} />
-        <TextField key={`project-${task.updated_at}`} label="Project" value={task.project ?? ""}
-          onCommit={(v) => v.trim() !== (task.project ?? "") && save({ project: v.trim() || null })} />
-        <ErrorField key={`ticket-${task.updated_at}`} label="Ticket" value={task.ticket ?? ""}
-          placeholder="PDS-123"
-          onCommit={(v) => {
-            const t = v.trim();
-            return t === (task.ticket ?? "") ? null : saveField({ ticket: t || null });
-          }} />
-        {/* The key includes the lock so the field remounts (read-only, with its note) when a workspace appears or goes. */}
-        <ErrorField key={`branch-${task.updated_at}-${workspaces.length > 0}`} label="Branch" value={task.branch ?? ""}
-          readOnly={workspaces.length > 0}
-          note={workspaces.length > 0 ? "In use by the workspace" : undefined}
-          placeholder={owner ? generate(owner, task.ticket, task.title, task.id) : "Set your branch prefix in Settings"}
-          onCommit={(v) => {
-            const b = v.trim();
-            return b === (task.branch ?? "") ? null : saveField({ branch: b || null });
-          }} />
-        <TextField key={`tags-${task.updated_at}`} label="Tags (comma separated)" value={task.tags.join(", ")}
-          onCommit={(v) => v !== task.tags.join(", ") && save({ tags: parseTags(v) })} />
+        {visible("project") && (
+          <TextField key={`project-${task.updated_at}`} label="Project" value={task.project ?? ""}
+            autoFocus={shown.has("project") && !task.project}
+            onCommit={(v) => v.trim() !== (task.project ?? "") && save({ project: v.trim() || null })} />
+        )}
+        {visible("pr") && (
+          <PrField key={`pr-${task.updated_at}`} url={task.pr_url} pr={detail.pr}
+            autoFocus={shown.has("pr") && !task.pr_url}
+            onCommit={(pr_url) => save({ pr_url })} onCheck={(u) => void checkPr(u)} />
+        )}
+        {visible("ticket") && (
+          <>
+            <ErrorField key={`ticket-${task.updated_at}`} label="Ticket" value={task.ticket ?? ""}
+              placeholder="PDS-123" autoFocus={shown.has("ticket") && !task.ticket && !task.branch}
+              onCommit={(v) => {
+                const t = v.trim();
+                return t === (task.ticket ?? "") ? null : saveField({ ticket: t || null });
+              }} />
+            {/* The key includes the lock so the field remounts (read-only, with its note) when a workspace appears or goes. */}
+            <ErrorField key={`branch-${task.updated_at}-${workspaces.length > 0}`} label="Branch" value={task.branch ?? ""}
+              readOnly={workspaces.length > 0}
+              note={workspaces.length > 0
+                ? "In use by the workspace, so it can't change now."
+                : !owner
+                  ? "Set your branch prefix in Settings to name branches."
+                  : task.branch === null || task.branch_generated
+                    ? "Named from the ticket and title. Type to name it yourself."
+                    : undefined}
+              placeholder={owner ? generate(owner, task.ticket, task.title, task.id) : ""}
+              onCommit={(v) => {
+                const b = v.trim();
+                return b === (task.branch ?? "") ? null : saveField({ branch: b || null });
+              }} />
+          </>
+        )}
+        {visible("tags") && (
+          <TextField key={`tags-${task.updated_at}`} label="Tags (comma separated)" value={task.tags.join(", ")}
+            autoFocus={shown.has("tags") && task.tags.length === 0}
+            onCommit={(v) => v !== task.tags.join(", ") && save({ tags: parseTags(v) })} />
+        )}
+        {visible("out_of_scope") && (
+          <label className="notes-field">
+            <span>Out of scope</span>
+            <textarea key={`oos-${task.updated_at}`} defaultValue={task.out_of_scope}
+              placeholder="What an agent must not touch" autoFocus={shown.has("out_of_scope") && !task.out_of_scope}
+              onBlur={(e) => e.target.value !== task.out_of_scope && save({ out_of_scope: e.target.value })} />
+          </label>
+        )}
+        {hidden.length > 0 && (
+          <div className="add-fields" role="group" aria-label="Add a field">
+            {hidden.map((f) => (
+              <button key={f} type="button" className="add-chip" onClick={() => reveal(f)}>
+                + {FIELD_LABEL[f]}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      <section className="panel" aria-labelledby={`ready-h-${taskId}`}>
-        <header className="panel-head">
-          <h3 id={`ready-h-${taskId}`}>Ready when</h3>
-          {detail.blocked && <span className="chip blocked">Blocked</span>}
-        </header>
+      <details className="panel automation" open={autoOpenNow}
+        onToggle={(e) => setAutoOpen((e.currentTarget as HTMLDetailsElement).open)}>
+        <summary>
+          <h3>Automation</h3>
+          <span className="auto-summary">{autoSummary}</span>
+        </summary>
         <p className="panel-hint">
-          What has to be true before an agent should pick this up: tasks and PRs that must finish, and an optional check.
+          Lets an agent pick the task up once it's ready, and closes it when a check passes. Each step is optional.
         </p>
-        <BlockersEditor taskId={taskId} blockers={detail.blockers} tasks={tasks}
-          disabled={!active} onChanged={() => { void load(); onChanged?.(); }} />
-        <CheckSection role="ready" taskId={taskId} check={ready} launchers={launchers} version={version}
-          paused={readyPaused} onChanged={load} onError={setError} />
-      </section>
-
-      <section className="panel" aria-labelledby={`done-h-${taskId}`}>
-        <header className="panel-head">
-          <h3 id={`done-h-${taskId}`}>Done when</h3>
-        </header>
-        <p className="panel-hint">Runs a command on a schedule; it can notify you or complete the task when its output matches.</p>
-        <CheckSection role="done" taskId={taskId} check={done} launchers={launchers} version={version}
-          paused={checksPaused} onChanged={load} onError={setError} />
-      </section>
-
-      <section className="panel">
-        <HandoffPanel task={task} check={ready} blockers={detail.blockers} pr={detail.pr} launchers={launchers ?? []}
-          projectId={task.project ? (projects.find((p) => p.name === task.project)?.id ?? null) : null}
-          onChanged={() => void load()} />
-      </section>
-
-      <AgentWorkPanel task={task} projects={projects} onOpenProjects={onOpenProjects}
-        reloadKey={`${version}|${task.updated_at}|${task.status}|${task.handoff.state}|${task.handoff.handed_off_at}`} />
+        <ol className="auto-steps">
+          <li>
+            <section aria-labelledby={`ready-h-${taskId}`}>
+              <header className="panel-head">
+                <h4 id={`ready-h-${taskId}`}>Ready when</h4>
+                {detail.blocked && <span className="chip blocked">Blocked</span>}
+              </header>
+              <p className="panel-hint">Tasks and PRs that must finish first, and an optional check.</p>
+              <BlockersEditor taskId={taskId} blockers={detail.blockers} tasks={tasks}
+                disabled={!active} onChanged={() => { void load(); onChanged?.(); }} />
+              <CheckSection role="ready" taskId={taskId} check={ready} launchers={launchers} version={version}
+                paused={readyPaused} onChanged={load} onError={setError} />
+            </section>
+          </li>
+          <li>
+            <section aria-labelledby={`handoff-h-${taskId}`}>
+              <header className="panel-head"><h4 id={`handoff-h-${taskId}`}>Hand off to an agent</h4></header>
+              <p className="panel-hint">Makes the task Agent-ok and starts an agent with one of the project's launchers.</p>
+              <HandoffPanel task={task} check={ready} blockers={detail.blockers} pr={detail.pr} launchers={launchers ?? []}
+                projectId={projectRow?.id ?? null} projectName={task.project}
+                onOpenProjects={onOpenProjects} onChanged={() => void load()} />
+            </section>
+          </li>
+          <li>
+            <section aria-labelledby={`done-h-${taskId}`}>
+              <header className="panel-head"><h4 id={`done-h-${taskId}`}>Done when</h4></header>
+              <p className="panel-hint">A command on a schedule that notifies you or completes the task when its output matches.</p>
+              <CheckSection role="done" taskId={taskId} check={done} launchers={launchers} version={version}
+                paused={checksPaused} onChanged={load} onError={setError} />
+            </section>
+          </li>
+        </ol>
+        <AgentWorkPanel task={task} projects={projects} onOpenProjects={onOpenProjects}
+          reloadKey={`${version}|${task.updated_at}|${task.status}|${task.handoff.state}|${task.handoff.handed_off_at}`} />
+      </details>
 
       <section className="panel" aria-labelledby={`comments-h-${taskId}`}>
         <h3 id={`comments-h-${taskId}`}>Comments</h3>
@@ -378,6 +435,74 @@ export default function TaskDetail({ taskId, version, onDeleted, onClose, onChan
         />
       </div>
     </section>
+  );
+}
+
+/** Fields shown only once they have a value or the user asks for them. */
+type OptionalField = "project" | "pr" | "ticket" | "tags" | "out_of_scope";
+const OPTIONAL_FIELDS: OptionalField[] = ["project", "pr", "ticket", "tags", "out_of_scope"];
+const FIELD_LABEL: Record<OptionalField, string> = {
+  project: "Project",
+  pr: "PR",
+  ticket: "Ticket and branch",
+  tags: "Tags",
+  out_of_scope: "Out of scope",
+};
+
+function hasValue(t: Task, f: OptionalField): boolean {
+  switch (f) {
+    case "project": return !!t.project;
+    case "pr": return !!t.pr_url;
+    case "ticket": return !!t.ticket || !!t.branch;
+    case "tags": return t.tags.length > 0;
+    case "out_of_scope": return t.out_of_scope.trim() !== "";
+  }
+}
+
+/** True when the task has any automation worth showing open. */
+function hasAutomation(d: TaskDetailDto, liveWorkspace: boolean): boolean {
+  const t = d.task;
+  return d.blockers.length > 0 || d.checks.ready !== null || d.checks.done !== null
+    || t.handoff.state !== "none" || t.claim !== null || liveWorkspace;
+}
+
+/** One line for the collapsed Automation header. */
+function automationSummary(d: TaskDetailDto, liveWorkspace: boolean): string {
+  const parts: string[] = [];
+  const waiting = d.blockers.filter((b) => !b.cleared);
+  if (waiting.length > 0) parts.push(`Blocked by ${waiting.map((b) => (b.blocker.kind === "pr" ? `PR ${b.label}` : b.label)).join(", ")}`);
+  const r = d.checks.ready;
+  if (r) parts.push(r.approval === "pending" ? "Ready check to approve" : "Ready check");
+  if (d.task.handoff.state === "scheduled") parts.push("Hand-off scheduled");
+  if (d.task.handoff.state === "failed") parts.push("Launch failed");
+  const dn = d.checks.done;
+  if (dn) parts.push(dn.approval === "pending" ? "Done check to approve" : "Done check");
+  if (liveWorkspace) parts.push("Workspace");
+  return parts.length > 0 ? parts.join(", ") : "Not set up";
+}
+
+const STEPS: { status: Task["status"]; label: string }[] = [
+  { status: "open", label: "Open" },
+  { status: "in_progress", label: "In progress" },
+  { status: "awaiting_review", label: "Review" },
+  { status: "done", label: "Done" },
+];
+
+/** Where the task is in its life, left to right. Cancelled sits outside the line. */
+function StatusSteps({ status }: { status: Task["status"] }) {
+  if (status === "cancelled") {
+    return <p className="status-steps cancelled"><span className="step current">Cancelled</span></p>;
+  }
+  const at = STEPS.findIndex((s) => s.status === status);
+  return (
+    <ol className="status-steps" aria-label="Status">
+      {STEPS.map((s, i) => (
+        <li key={s.status} className={`step${i < at ? " past" : ""}${i === at ? " current" : ""}`}
+          aria-current={i === at ? "step" : undefined}>
+          {s.label}
+        </li>
+      ))}
+    </ol>
   );
 }
 
@@ -492,9 +617,10 @@ const POLICY_HINT: Record<AgentPolicy, string> = {
 };
 
 /** Who may act on the task. Two radio buttons so the current choice is always visible. */
-function PolicyControl({ policy, disabled, onChange }: {
+function PolicyControl({ policy, disabled, disabledReason, onChange }: {
   policy: AgentPolicy;
   disabled?: boolean;
+  disabledReason?: string | null;
   onChange: (p: AgentPolicy) => void;
 }) {
   const opt = (value: AgentPolicy, label: string) => (
@@ -518,7 +644,7 @@ function PolicyControl({ policy, disabled, onChange }: {
           {opt("agent_ok", "Agent-ok")}
         </div>
       </div>
-      <p className="policy-hint">{POLICY_HINT[policy]}</p>
+      <p className="policy-hint">{POLICY_HINT[policy]}{disabledReason ? ` ${disabledReason}` : ""}</p>
     </div>
   );
 }
@@ -530,7 +656,8 @@ function autoGrow(el: HTMLTextAreaElement | null) {
   el.style.height = `${el.scrollHeight}px`;
 }
 
-function PrField({ url, pr, onCommit, onCheck }: {
+function PrField({ url, pr, onCommit, onCheck, autoFocus }: {
+  autoFocus?: boolean;
   url: string | null;
   pr: PrInfo | null;
   onCommit: (v: string | null) => void;
@@ -541,7 +668,7 @@ function PrField({ url, pr, onCommit, onCheck }: {
     <div className="pr-field">
       <label>
         <span>PR</span>
-        <input defaultValue={url ?? ""} placeholder="owner/repo#123 or a GitHub PR link" spellCheck={false}
+        <input defaultValue={url ?? ""} placeholder="owner/repo#123 or a GitHub PR link" spellCheck={false} autoFocus={autoFocus}
           onBlur={(e) => {
             const v = e.target.value.trim();
             if (v !== (url ?? "")) onCommit(v || null);
@@ -563,11 +690,16 @@ function PrField({ url, pr, onCommit, onCheck }: {
   );
 }
 
-function TextField({ label, value, onCommit }: { label: string; value: string; onCommit: (v: string) => void }) {
+function TextField({ label, value, onCommit, autoFocus }: {
+  label: string;
+  value: string;
+  onCommit: (v: string) => void;
+  autoFocus?: boolean;
+}) {
   return (
     <label>
       <span>{label}</span>
-      <input defaultValue={value} onBlur={(e) => onCommit(e.target.value)}
+      <input defaultValue={value} autoFocus={autoFocus} onBlur={(e) => onCommit(e.target.value)}
         onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
     </label>
   );
@@ -578,7 +710,8 @@ function TextField({ label, value, onCommit }: { label: string; value: string; o
  * text stays. `onCommit` resolves to the error message, or null. Uncontrolled,
  * like the date fields. Read-only with a `note` while something holds the value.
  */
-function ErrorField({ label, value, placeholder, readOnly, note, onCommit }: {
+function ErrorField({ label, value, placeholder, readOnly, note, onCommit, autoFocus }: {
+  autoFocus?: boolean;
   label: string;
   value: string;
   placeholder?: string;
@@ -595,7 +728,7 @@ function ErrorField({ label, value, placeholder, readOnly, note, onCommit }: {
     <div className="error-field">
       <label>
         <span>{label}</span>
-        <input defaultValue={value} placeholder={placeholder} readOnly={readOnly} spellCheck={false}
+        <input defaultValue={value} placeholder={placeholder} readOnly={readOnly} spellCheck={false} autoFocus={autoFocus}
           onBlur={(e) => !readOnly && void commit(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
       </label>
@@ -647,8 +780,38 @@ function DateField({ label, iso, onCommit }: { label: string; iso: string | null
         <button aria-label={`Clear ${label}`} onClick={() => onCommit(null)}>Clear</button>
       )}
       {hint && <span className="error">{hint}</span>}
+      {!iso && <div className="presets" role="group" aria-label={`${label} presets`}>
+        {datePresets().map((p) => (
+          <button key={p.label} type="button" className="preset" aria-label={`${label} ${p.label}`}
+            onClick={() => {
+              if (ref.current) ref.current.value = toLocalInput(p.at.toISOString());
+              setHint(null);
+              onCommit(p.at.toISOString());
+            }}>
+            {p.label}
+          </button>
+        ))}
+      </div>}
     </div>
   );
+}
+
+/** One-click times for date fields: later today, tomorrow morning, next Monday morning. */
+export function datePresets(now: Date = new Date()): { label: string; at: Date }[] {
+  const at = (days: number, hour: number) => {
+    const d = new Date(now);
+    d.setDate(d.getDate() + days);
+    d.setHours(hour, 0, 0, 0);
+    return d;
+  };
+  const hour = (d: Date) => d.toLocaleTimeString(undefined, { hour: "numeric" });
+  const out: { label: string; at: Date }[] = [];
+  const push = (day: string, d: Date) => out.push({ label: `${day} ${hour(d)}`, at: d });
+  if (now.getHours() < 17) push("Today", at(0, 17));
+  push("Tomorrow", at(1, 9));
+  const toMonday = ((8 - now.getDay()) % 7) || 7;
+  if (toMonday > 1) push("Monday", at(toMonday, 9));
+  return out;
 }
 
 function CommentForm({ onAdd }: { onAdd: (text: string) => Promise<void> }) {

@@ -100,7 +100,7 @@ describe("HandoffPanel", () => {
       def: { ...mkCheck().def, notify_mode: "on_match_handoff", handoff_launcher_id: 2 },
     });
     render(<HandoffPanel task={humanTask} check={check} launchers={launchers} />);
-    expect(screen.getByText("⏳ hands off when check matches (codex)")).toBeInTheDocument();
+    expect(screen.getByText("Hands off when the ready check matches (codex)")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Cancel hand-off" }));
     await waitFor(() => expect(mocked.cancelHandoff).toHaveBeenCalledWith(5));
   });
@@ -111,8 +111,8 @@ describe("HandoffPanel", () => {
       def: { ...mkCheck().def, notify_mode: "on_match_handoff", handoff_launcher_id: 2 },
     });
     render(<HandoffPanel task={humanTask} check={check} launchers={launchers} />);
-    expect(screen.getByText("⏳ hand-off proposed — awaiting your approval (codex)")).toBeInTheDocument();
-    expect(screen.queryByText(/hands off when check matches/)).not.toBeInTheDocument();
+    expect(screen.getByText("Hand-off proposed, waiting for your approval (codex)")).toBeInTheDocument();
+    expect(screen.queryByText(/Hands off when the ready check matches/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Cancel hand-off" })).toBeInTheDocument();
   });
 
@@ -131,10 +131,10 @@ describe("HandoffPanel", () => {
       <HandoffPanel task={humanTask} launchers={launchers}
         check={mkCheck({ approval: "approved", def, stopped_reason: "handed_off" })} />,
     );
-    expect(screen.queryByText(/hands off when check matches/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Hands off when the ready check matches/)).not.toBeInTheDocument();
     unmount();
     render(<HandoffPanel task={humanTask} launchers={launchers} check={mkCheck({ approval: "rejected", def })} />);
-    expect(screen.queryByText(/hands off when check matches/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Hands off when the ready check matches/)).not.toBeInTheDocument();
   });
 
   it("shows Launch again after a failed launch", async () => {
@@ -175,13 +175,26 @@ describe("HandoffPanel", () => {
     expect(screen.queryByRole("button", { name: "Launch again" })).not.toBeInTheDocument();
   });
 
-  it("disables hand-off controls when no launcher is enabled", () => {
-    render(<HandoffPanel task={humanTask} check={null} launchers={[mkLauncher({ enabled: false })]} />);
-    expect(screen.getAllByText("Add a launcher in Settings").length).toBeGreaterThan(0);
-    expect(screen.getByRole("checkbox", { name: "launch agent" })).toBeDisabled();
-    expect(screen.getByLabelText("Hand off at")).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Save hand-off" })).toBeDisabled();
-    expect(screen.getByLabelText("Launcher for hand-off")).toBeDisabled();
+  it("without an enabled launcher it says where to set one up instead of showing dead controls", async () => {
+    const onOpenProjects = vi.fn();
+    render(<HandoffPanel task={humanTask} check={null} launchers={[mkLauncher({ enabled: false })]}
+      projectName="london" onOpenProjects={onOpenProjects} />);
+    expect(screen.getByText(/No launcher is set up for/)).toHaveTextContent("No launcher is set up for london or for General yet.");
+    expect(screen.queryByLabelText("Hand off at")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Launcher for hand-off")).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "launch agent" })).not.toBeInTheDocument();
+    // Making it agent-ok still works without a launcher.
+    expect(screen.getByRole("button", { name: "Make agent-ok" })).toBeEnabled();
+    await userEvent.click(screen.getByRole("button", { name: "Set one up in Projects" }));
+    expect(onOpenProjects).toHaveBeenCalled();
+  });
+
+  it("an agent-ok task can start an agent now", async () => {
+    mocked.handOffNow.mockResolvedValue(humanTask);
+    render(<HandoffPanel task={{ ...humanTask, agent_policy: "agent_ok" }} check={null} launchers={launchers} />);
+    await userEvent.click(screen.getByRole("button", { name: "Start agent" }));
+    // codex is the default launcher.
+    await waitFor(() => expect(mocked.handOffNow).toHaveBeenCalledWith(5, 2));
   });
 
   it("lists only enabled launchers", () => {
@@ -280,8 +293,8 @@ describe("HandoffPanel", () => {
 
     it("when_ready_disabled_without_blockers", () => {
       render(<HandoffPanel task={humanTask} check={null} launchers={launchers} blockers={[]} />);
-      expect(screen.getByRole("button", { name: "Hand off when ready" })).toBeDisabled();
-      expect(screen.getByText("nothing to wait for, use Hand off now")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Hand off when ready" })).not.toBeInTheDocument();
+      expect(screen.getByText("Add a blocker or a ready check above first, or hand off now.")).toBeInTheDocument();
     });
 
     it("with a ready command it needs no blockers, and edits the check's launcher", async () => {

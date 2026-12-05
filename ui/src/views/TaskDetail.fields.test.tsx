@@ -34,6 +34,11 @@ function setup(task: Task, owner = "mbarrionuevo") {
   render(<TaskDetail taskId={task.id} version={0} />);
 }
 
+/** Ticket and branch are hidden until they have a value or are asked for. */
+async function revealTicket() {
+  await userEvent.click(await screen.findByRole("button", { name: "+ Ticket and branch" }));
+}
+
 beforeEach(() => {
   vi.resetAllMocks();
   mocked.listLaunchers.mockResolvedValue([]);
@@ -44,6 +49,16 @@ beforeEach(() => {
 });
 
 describe("TaskDetail agent fields", () => {
+  it("empty_optional_fields_wait_behind_add_buttons", async () => {
+    setup(mkTask({ id: 3, title: "Book dentist" }));
+    await screen.findByLabelText("Notes");
+    expect(screen.queryByLabelText("Ticket")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Out of scope")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "+ Out of scope" }));
+    expect(screen.getByLabelText("Out of scope")).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "+ Out of scope" })).not.toBeInTheDocument();
+  });
+
   it("empty_branch_shows_the_generated_name_as_placeholder", async () => {
     setup(mkTask({ id: 3, title: "PDS-1: Fix login error", ticket: "PDS-1" }));
     const input = await screen.findByLabelText("Branch");
@@ -52,13 +67,14 @@ describe("TaskDetail agent fields", () => {
 
   it("without_an_owner_the_placeholder_points_to_settings", async () => {
     setup(mkTask({ id: 3, title: "Fix" }), "");
-    const input = await screen.findByLabelText("Branch");
-    expect(input).toHaveAttribute("placeholder", "Set your branch prefix in Settings");
+    await revealTicket();
+    expect(await screen.findByText("Set your branch prefix in Settings to name branches.")).toBeInTheDocument();
   });
 
   it("saves_a_typed_ticket", async () => {
     const user = userEvent.setup();
     setup(mkTask({ id: 3, title: "Fix" }));
+    await revealTicket();
     const input = await screen.findByLabelText("Ticket");
     await user.type(input, "pds-9");
     await user.tab();
@@ -86,6 +102,7 @@ describe("TaskDetail agent fields", () => {
   it("saves_a_written_branch", async () => {
     const user = userEvent.setup();
     setup(mkTask({ id: 3, title: "Fix" }));
+    await revealTicket();
     await user.type(await screen.findByLabelText("Branch"), "mbarrionuevo/my-branch");
     await user.tab();
     await waitFor(() => expect(mocked.updateTask).toHaveBeenCalledWith(3, { branch: "mbarrionuevo/my-branch" }));
@@ -94,7 +111,7 @@ describe("TaskDetail agent fields", () => {
   it("locked_branch_is_read_only_with_a_note", async () => {
     mocked.taskWorkspaces.mockResolvedValue([mkWorkspace({ task_id: 3, branch: "me/fix" })]);
     setup(mkTask({ id: 3, title: "Fix", branch: "me/fix" }));
-    expect(await screen.findByText("In use by the workspace")).toBeInTheDocument();
+    expect(await screen.findByText("In use by the workspace, so it can't change now.")).toBeInTheDocument();
     expect(screen.getByLabelText("Branch")).toHaveAttribute("readonly");
   });
 
@@ -102,6 +119,7 @@ describe("TaskDetail agent fields", () => {
     const user = userEvent.setup();
     mocked.updateTask.mockRejectedValue("invalid: Set your branch prefix in Settings first.");
     setup(mkTask({ id: 3, title: "Fix" }));
+    await revealTicket();
     const input = await screen.findByLabelText("Branch");
     await user.type(input, "x/y");
     await user.tab();

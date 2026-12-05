@@ -36,9 +36,17 @@ describe("Projects", () => {
       mkProject({ id: 2, name: "auto-dotic" }),
     ]);
     render(<Projects version={0} onChanged={() => {}} />);
+    // One project is shown at a time; the list picks which.
     await screen.findByDisplayValue("London");
-    const heads = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
-    expect(heads).toEqual(["General", "London", "auto-dotic", "Not set up"]);
+    const nav = screen.getByRole("navigation", { name: "Projects" });
+    const names = within(nav).getAllByRole("button").map((b) => b.querySelector(".name")?.textContent ?? b.textContent);
+    expect(names).toEqual(["General", "London", "auto-dotic", "+ Add project"]);
+    expect(screen.queryByDisplayValue("auto-dotic")).not.toBeInTheDocument();
+    await userEvent.click(within(nav).getByRole("button", { name: /auto-dotic/ }));
+    expect(await screen.findByDisplayValue("auto-dotic")).toBeInTheDocument();
+    expect(screen.queryByDisplayValue("London")).not.toBeInTheDocument();
+    await userEvent.click(within(nav).getByRole("button", { name: /General/ }));
+    expect(screen.getByRole("heading", { name: "General" })).toBeInTheDocument();
   });
 
   it("set_up_prefills_name", async () => {

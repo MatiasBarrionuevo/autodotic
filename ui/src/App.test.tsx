@@ -211,6 +211,28 @@ describe("tasks UI", () => {
     expect(within(screen.getByRole("region", { name: "No due date" })).getByText("someday")).toBeInTheDocument();
   });
 
+  it("keyboard_n_adds_arrows_move_ctrl_enter_marks_done", async () => {
+    const user = userEvent.setup();
+    const a = task({ id: 1, title: "first" });
+    const b = task({ id: 2, title: "second" });
+    mocked.listTasks.mockResolvedValue([a, b]);
+    mocked.getTask.mockImplementation(async (id: number) => detail(id === 1 ? a : b));
+    mocked.updateTask.mockResolvedValue({ ...a, status: "done" });
+    render(<App />);
+    await screen.findByText("second");
+    await user.keyboard("n");
+    expect(screen.getByLabelText("Quick add")).toHaveFocus();
+    await user.click(document.body);
+    await user.keyboard("{ArrowDown}");
+    expect(await screen.findByRole("region", { name: "Task detail" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByLabelText("Title")).toHaveValue("first"));
+    await user.keyboard("{ArrowDown}");
+    await waitFor(() => expect(screen.getByLabelText("Title")).toHaveValue("second"));
+    await user.click(document.body);
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(mocked.updateTask).toHaveBeenCalledWith(2, { status: "done" }));
+  });
+
   it("escape_closes_the_open_task", async () => {
     const user = userEvent.setup();
     const t = task({ id: 3, title: "Close me" });
@@ -456,16 +478,15 @@ describe("TaskDetail actions", () => {
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   });
 
-  it("list_marks_every_task_with_a_check", async () => {
+  it("rows_leave_out_routine_notes", async () => {
     mocked.listTasks.mockResolvedValue([
-      task({ id: 1, title: "with check", has_check: true }),
-      task({ id: 2, title: "plain" }),
+      task({ id: 1, title: "with check", has_check: true, created_by: { agent: "codex" } }),
     ]);
     render(<App />);
     const row = (await screen.findByText("with check")).closest("li")!;
-    expect(within(row).getByTitle("Has a check")).toBeInTheDocument();
-    const plain = screen.getByText("plain").closest("li")!;
-    expect(within(plain).queryByTitle("Has a check")).not.toBeInTheDocument();
+    // "Has a check" and "Added by" live in the task detail, not on every row.
+    expect(within(row).queryByTitle("Has a check")).not.toBeInTheDocument();
+    expect(within(row).queryByText(/Added by/)).not.toBeInTheDocument();
     expect(mocked.listPendingChecks).toHaveBeenCalled();
   });
 });
@@ -1102,11 +1123,12 @@ describe("review lifecycle UI", () => {
       task({ id: 4, title: "d", status: "awaiting_review", pr_url: PR_URL, pr: prInfo({ last_error: "gh: boom" }) }),
     ]);
     render(<App />);
-    expect(await screen.findAllByText("PR o/r#2173 · open")).toHaveLength(2);
-    expect(screen.getByText("PR o/r#2173 · draft")).toBeInTheDocument();
-    expect(screen.getByText("PR o/r#2173 · merged")).toBeInTheDocument();
+    expect(await screen.findByText("PR o/r#2173 (open)")).toBeInTheDocument();
+    expect(screen.getByText("PR o/r#2173 (draft)")).toBeInTheDocument();
+    expect(screen.getByText("PR o/r#2173 (merged)")).toBeInTheDocument();
     expect(screen.getByText("PR check failing")).toBeInTheDocument();
-    expect(screen.queryByText("Ready for your review")).not.toBeInTheDocument();
+    // A task in review says so, PR or not.
+    expect(screen.getByText("Ready for your review, PR o/r#2173 (open)")).toHaveClass("needs-you");
   });
 
   it("pr_field_check_now_calls_api", async () => {
@@ -1138,7 +1160,8 @@ describe("review lifecycle UI", () => {
     mocked.getTask.mockResolvedValue(detail(task({ id: 1, title: "t" })));
     mocked.updateTask.mockResolvedValue(task({ id: 1, title: "t" }));
     render(<TaskDetail taskId={1} version={0} />);
-    await user.type(await screen.findByLabelText("PR"), "o/r#5{Enter}");
+    await user.click(await screen.findByRole("button", { name: "+ PR" }));
+    await user.type(screen.getByLabelText("PR"), "o/r#5{Enter}");
     await waitFor(() => expect(mocked.updateTask).toHaveBeenCalledWith(1, { pr_url: "o/r#5" }));
   });
 
@@ -1156,7 +1179,9 @@ describe("review lifecycle UI", () => {
     mocked.getTask.mockResolvedValue(detail(task({ id: 1, title: "t" })));
     mocked.updateTask.mockResolvedValue(task({ id: 1, title: "t" }));
     render(<TaskDetail taskId={1} version={0} />);
-    await user.click(await screen.findByRole("button", { name: "Awaiting review" }));
+    expect(await screen.findByRole("list", { name: "Status" })).toHaveTextContent("OpenIn progressReviewDone");
+    expect(screen.getByText("Open", { selector: "[aria-current=step]" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Send to review" }));
     await waitFor(() => expect(mocked.updateTask).toHaveBeenCalledWith(1, { status: "awaiting_review" }));
   });
 });
