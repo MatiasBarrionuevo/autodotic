@@ -26,6 +26,12 @@ describe("CheckEditor", () => {
     expect(mocked.setCheck).not.toHaveBeenCalled();
   });
 
+  it("working_dir_hidden_chars_are_marked", () => {
+    const base = mkCheck();
+    render(<CheckEditor taskId={1} role="done" check={mkCheck({ def: { ...base.def, working_dir: "/tmp/\u202ework" } })} onSaved={() => {}} />);
+    expect(screen.getByTestId("editor-working-dir").textContent).toContain("⟦U+202E⟧");
+  });
+
   it("test_sends_unsaved_form", async () => {
     const user = userEvent.setup();
     mocked.testCheck.mockReturnValue(new Promise(() => {}));

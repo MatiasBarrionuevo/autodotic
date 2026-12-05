@@ -46,18 +46,27 @@ export function visibleSegments(s: string): Segment[] {
   return out;
 }
 
-export function HiddenCharsWarning({ text }: { text: string }) {
+export function HiddenCharsWarning({ text, what = "Command" }: { text: string; what?: string }) {
   if (!hasHiddenChars(text)) return null;
   return (
     <p className="warning" role="alert">
-      Command contains hidden characters
+      {what} contains hidden characters
     </p>
   );
 }
 
 /** A command in a `<pre>` (newlines kept) with hidden chars made visible,
  * plus a warning when there are any. */
-export default function CommandText({ text, testId }: { text: string; testId?: string }) {
+export default function CommandText({
+  text,
+  testId,
+  what,
+}: {
+  text: string;
+  testId?: string;
+  /** What the text is, for the warning ("Command" by default). */
+  what?: string;
+}) {
   return (
     <>
       <pre className="mono command" data-testid={testId}>
@@ -71,7 +80,7 @@ export default function CommandText({ text, testId }: { text: string; testId?: s
           ),
         )}
       </pre>
-      <HiddenCharsWarning text={text} />
+      <HiddenCharsWarning text={text} what={what} />
     </>
   );
 }

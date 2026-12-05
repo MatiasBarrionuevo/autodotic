@@ -99,6 +99,17 @@ describe("CheckTest", () => {
     await waitFor(() => expect(mocked.testCheck).toHaveBeenCalled());
   });
 
+  it("hidden_chars_in_working_dir_confirm", async () => {
+    const user = userEvent.setup();
+    mocked.testCheck.mockResolvedValue(outcome());
+    render(<CheckTest role="done" def={{ ...def, working_dir: "/tmp/\u200bx" }} />);
+    await user.click(screen.getByRole("button", { name: "Test" }));
+    expect(screen.getByText("Run this check? Its working directory has hidden characters.")).toBeInTheDocument();
+    expect(mocked.testCheck).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Run it" }));
+    await waitFor(() => expect(mocked.testCheck).toHaveBeenCalled());
+  });
+
   it("disabled_while_running", async () => {
     const user = userEvent.setup();
     mocked.testCheck.mockReturnValue(new Promise(() => {}));

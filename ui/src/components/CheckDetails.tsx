@@ -1,4 +1,4 @@
-import CommandText from "./hiddenChars";
+import CommandText, { hasHiddenChars } from "./hiddenChars";
 import { describeCondition, describeNotify, describeSchedule } from "./checkText";
 import type { CheckDto, LauncherDto } from "../types";
 
@@ -54,7 +54,15 @@ export default function CheckDetails({
       )}
       <dl>
         <dt>Working directory</dt>
-        <dd>{def.working_dir ?? <em>default</em>}</dd>
+        <dd>
+          {def.working_dir === null ? (
+            <em>default</em>
+          ) : hasHiddenChars(def.working_dir) ? (
+            <CommandText text={def.working_dir} testId="check-working-dir" what="Working directory" />
+          ) : (
+            def.working_dir
+          )}
+        </dd>
         <dt>Schedule</dt>
         <dd>{describeSchedule(def.schedule)}</dd>
         <dt>Conditions ({def.combinator === "all" ? "all must match" : "any may match"})</dt>

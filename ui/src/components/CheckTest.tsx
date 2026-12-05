@@ -41,7 +41,9 @@ export default function CheckTest({ role, def }: Props) {
   }, []);
 
   const noCommand = typeof def !== "string" && def.command === null;
-  const hidden = typeof def !== "string" && def.command !== null && hasHiddenChars(def.command);
+  const hiddenCommand = typeof def !== "string" && def.command !== null && hasHiddenChars(def.command);
+  const hiddenDir = typeof def !== "string" && def.working_dir !== null && hasHiddenChars(def.working_dir);
+  const hidden = hiddenCommand || hiddenDir;
   const currentKey = typeof def === "string" ? null : JSON.stringify(def);
 
   async function run() {
@@ -71,7 +73,11 @@ export default function CheckTest({ role, def }: Props) {
       {hidden && !busy ? (
         <ConfirmButton
           label="Test"
-          question="Run this command with hidden characters?"
+          question={
+            hiddenCommand
+              ? "Run this command with hidden characters?"
+              : "Run this check? Its working directory has hidden characters."
+          }
           confirmLabel="Run it"
           disabled={disabled}
           onConfirm={run}

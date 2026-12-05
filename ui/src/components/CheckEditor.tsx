@@ -246,6 +246,7 @@ function CheckForm({
         Working directory
         <input value={dir} onChange={(e) => setDir(e.target.value)} />
       </label>
+      {hasHiddenChars(dir) && <CommandText text={dir} testId="editor-working-dir" what="Working directory" />}
       <label>
         Schedule
         <select value={kind} onChange={(e) => setKind(e.target.value as SchedKind)}>
