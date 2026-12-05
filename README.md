@@ -184,8 +184,8 @@ Details:
   when it has no ticket. It is generated when left blank; a name you type is
   checked against the convention and git (its ticket may be `PDS-1` or
   `pds-1`). Branches that differ only in case count as the same branch. Older
-  upper-case generated branches are renamed at startup or at hand-off, unless a
-  worktree was already made on them. It is locked while the task's workspace
+  upper-case generated branches are renamed at their next hand-off (or ticket
+  edit), unless a worktree was already made on them. It is locked while the task's workspace
   exists.
 - **Hand-off worktrees** are created on the task's branch. An existing branch
   the app didn't make for this task is refused ("branch X already exists and
@@ -394,7 +394,7 @@ End-to-end check with a real agent (not automated):
     match" shows, nothing launches and the task stays open.
 39. Give a new task the ticket `pds-7`: the ticket shows `PDS-7` and the
     generated branch `…/pds-7_…`. A task generated before this change (never
-    handed off) shows a lowercase branch after a restart.
+    handed off) gets a lowercase branch when you hand it off.
 
 ## Layout
 

@@ -17,7 +17,7 @@ export default function ConfirmButton({ label, question, confirmLabel, onConfirm
   const [asking, setAsking] = useState(false);
   if (!asking) {
     return (
-      <button className={className} disabled={disabled} onClick={() => setAsking(true)}>
+      <button type="button" className={className} disabled={disabled} onClick={() => setAsking(true)}>
         {label}
       </button>
     );
@@ -25,7 +25,7 @@ export default function ConfirmButton({ label, question, confirmLabel, onConfirm
   return (
     <span className="confirm-inline" role="group" aria-label={question}>
       <span>{question}</span>{" "}
-      <button
+      <button type="button"
         className={className}
         disabled={disabled}
         onClick={() => {
@@ -35,7 +35,7 @@ export default function ConfirmButton({ label, question, confirmLabel, onConfirm
       >
         {confirmLabel}
       </button>{" "}
-      <button onClick={() => setAsking(false)}>Keep</button>
+      <button type="button" onClick={() => setAsking(false)}>Keep</button>
     </span>
   );
 }

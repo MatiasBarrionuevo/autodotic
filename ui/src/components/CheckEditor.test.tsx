@@ -14,6 +14,18 @@ beforeEach(() => {
 });
 
 describe("CheckEditor", () => {
+  it("test_with_hidden_chars_never_saves", async () => {
+    const user = userEvent.setup();
+    mocked.testCheck.mockReturnValue(new Promise(() => {}));
+    render(<CheckEditor taskId={1} role="done" check={mkCheck({ def: { ...mkCheck().def, command: "echo\u200b hi" } })} onSaved={() => {}} />);
+    await user.click(screen.getByRole("button", { name: "Test" }));
+    await user.click(screen.getByRole("button", { name: "Keep" }));
+    await user.click(screen.getByRole("button", { name: "Test" }));
+    await user.click(screen.getByRole("button", { name: "Run it" }));
+    await waitFor(() => expect(mocked.testCheck).toHaveBeenCalled());
+    expect(mocked.setCheck).not.toHaveBeenCalled();
+  });
+
   it("test_sends_unsaved_form", async () => {
     const user = userEvent.setup();
     mocked.testCheck.mockReturnValue(new Promise(() => {}));

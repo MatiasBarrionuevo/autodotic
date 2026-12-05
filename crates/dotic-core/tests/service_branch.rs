@@ -877,7 +877,7 @@ fn uppercase_generated_branch_is_regenerated_lowercase() {
     );
     assert_eq!(get(&e, t.id).branch.as_deref(), Some("mbarrionuevo/pds-1_fix-login"));
     assert_eq!(branch_sets(&e, t.id).len(), 1);
-    // And in the sweep the app runs at startup and on an owner change.
+    // And in the sweep the app runs on an owner change.
     let u = e.svc.create_task(&h(), ticketed("Fix logout", "PDS-2")).unwrap();
     force_branch(&e, u.id, "mbarrionuevo/PDS-2_fix-logout");
     assert_eq!(e.svc.on_owner_changed().unwrap(), 1);

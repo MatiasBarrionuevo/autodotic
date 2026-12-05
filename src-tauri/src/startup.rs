@@ -148,11 +148,6 @@ pub async fn start_core(
         .with_branch_owner(branch_owner(settings))
         .with_ref_check(Arc::new(check_ref_format_blocking));
     service.recover_interrupted_launches()?;
-    // Generated branches follow the current rules (e.g. a lowercase ticket
-    // since 2026-12-04); written ones and those in use stay. Never fatal.
-    if let Err(e) = service.on_owner_changed() {
-        eprintln!("regenerating branches at startup failed: {e}");
-    }
     // Config files of runs that never finished hold dead tokens.
     clear_dir(&mcp_dir);
     // Read at each launch: Settings can restart the server on another port.
@@ -231,7 +226,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn start_core_lowercases_old_generated_branches() {
+    async fn start_core_leaves_old_generated_branches_for_later() {
         use dotic_core::service::NewTask;
         use dotic_core::Actor;
         let dir = tempfile::tempdir().unwrap();
@@ -273,8 +268,10 @@ mod tests {
             t.id
         };
         let core = start_core(dir.path(), &s, Arc::new(NoNotifier)).await.unwrap();
+        // Renamed lazily (on a ticket edit or hand-off), never behind an
+        // agent's back at startup: it may already be working on that branch.
         let t = core.service.get_task(&Actor::Human, id).unwrap().task;
-        assert_eq!(t.branch.as_deref(), Some("mb/pds-1_fix-login"));
+        assert_eq!(t.branch.as_deref(), Some("mb/PDS-1_fix-login"));
     }
 
     #[tokio::test]
