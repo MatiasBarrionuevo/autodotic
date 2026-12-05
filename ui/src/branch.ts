@@ -59,8 +59,8 @@ export function slug(title: string, ticket: string | null = null): string {
   return i >= 0 ? full.slice(0, i).replace(/-+$/, "") : full.slice(0, MAX_SLUG);
 }
 
-/** `<owner>/<TICKET>_<slug>` or `<owner>/<slug>`; an empty slug becomes `task-<id>`. */
+/** `<owner>/<ticket>_<slug>` (ticket lowercased) or `<owner>/<slug>`; an empty slug becomes `task-<id>`. */
 export function generate(owner: string, ticket: string | null, title: string, id: number): string {
   const s = slug(title, ticket) || `task-${id}`;
-  return ticket ? `${owner}/${ticket}_${s}` : `${owner}/${s}`;
+  return ticket ? `${owner}/${ticket.toLowerCase()}_${s}` : `${owner}/${s}`;
 }

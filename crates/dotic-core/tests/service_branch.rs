@@ -189,7 +189,7 @@ fn create_generates_branch() {
     assert_eq!(t.ticket.as_deref(), Some("PDS-1"));
     assert_eq!(
         t.branch.as_deref(),
-        Some("mbarrionuevo/PDS-1_fix-login-error")
+        Some("mbarrionuevo/pds-1_fix-login-error")
     );
     assert!(t.branch_generated);
     let stored = get(&e, t.id);
@@ -204,7 +204,7 @@ fn create_generates_branch() {
         .unwrap();
     assert_eq!(
         created.after.as_ref().unwrap()["branch"],
-        "mbarrionuevo/PDS-1_fix-login-error"
+        "mbarrionuevo/pds-1_fix-login-error"
     );
 }
 
@@ -393,7 +393,7 @@ fn ticket_change_regenerates_generated_branch() {
     assert_eq!(t.ticket.as_deref(), Some("PDS-2"));
     assert_eq!(
         t.branch.as_deref(),
-        Some("mbarrionuevo/PDS-2_fix-login-error")
+        Some("mbarrionuevo/pds-2_fix-login-error")
     );
     assert!(t.branch_generated);
     assert_eq!(get(&e, t.id).branch, t.branch);
@@ -402,11 +402,11 @@ fn ticket_change_regenerates_generated_branch() {
     assert_eq!(sets[0].actor, Actor::System);
     assert_eq!(
         sets[0].before.as_ref().unwrap()["branch"],
-        "mbarrionuevo/PDS-1_fix-login-error"
+        "mbarrionuevo/pds-1_fix-login-error"
     );
     assert_eq!(
         sets[0].after.as_ref().unwrap()["branch"],
-        "mbarrionuevo/PDS-2_fix-login-error"
+        "mbarrionuevo/pds-2_fix-login-error"
     );
     // Clearing the ticket drops it from the branch.
     let t = set_ticket(&e, t.id, None).unwrap();
@@ -455,7 +455,7 @@ fn on_owner_changed_regenerates_unlocked_generated() {
     *e.owner.lock().unwrap() = Some("newowner".into());
     assert_eq!(e.svc.on_owner_changed().unwrap(), 1);
     let a2 = get(&e, a.id);
-    assert_eq!(a2.branch.as_deref(), Some("newowner/PDS-1_fix-login-error"));
+    assert_eq!(a2.branch.as_deref(), Some("newowner/pds-1_fix-login-error"));
     assert!(a2.branch_generated);
     let sets = branch_sets(&e, a.id);
     assert_eq!(sets.len(), 1);
@@ -513,7 +513,7 @@ fn branch_locked_while_workspace_live() {
     assert!(m.contains(LOCKED), "{m}");
     assert_eq!(get(&e, t.id).branch, t.branch);
     // Writing the branch it already has is no change, so no refusal.
-    set_branch(&e, t.id, "mbarrionuevo/PDS-1_fix-login-error").unwrap();
+    set_branch(&e, t.id, "mbarrionuevo/pds-1_fix-login-error").unwrap();
     let t2 = set_ticket(&e, t.id, Some("PDS-9")).unwrap();
     assert_eq!(t2.ticket.as_deref(), Some("PDS-9"));
     assert_eq!(t2.branch, t.branch);

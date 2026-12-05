@@ -2054,7 +2054,7 @@ async fn invalid_branch_error_names_owner() {
     assert!(err, "{text}");
     assert!(text.contains("mbarrionuevo/"), "{text}");
     assert!(
-        text.contains("mbarrionuevo/PDS-1_fix-login-error"),
+        text.contains("mbarrionuevo/pds-1_fix-login-error"),
         "{text}"
     );
 }
@@ -2077,7 +2077,7 @@ async fn get_task_returns_fields() {
     assert!(!err, "{text}");
     let t: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(t["task"]["ticket"], "ABC-7");
-    assert_eq!(t["task"]["branch"], "mbarrionuevo/ABC-7_add-retries");
+    assert_eq!(t["task"]["branch"], "mbarrionuevo/abc-7_add-retries");
     assert_eq!(t["task"]["out_of_scope"], "no schema changes");
 }
 
@@ -2134,7 +2134,7 @@ async fn update_clears_ticket_and_branch_on_claimed_agent_ok_task() {
     assert!(!err, "{text}");
     let (_, text) = c.call("get_task", json!({"task_id": id})).await;
     let before: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(before["task"]["branch"], "mbarrionuevo/ABC-7_add-retries");
+    assert_eq!(before["task"]["branch"], "mbarrionuevo/abc-7_add-retries");
     // Write a branch, then clear branch and ticket.
     let (err, text) = c
         .call(

@@ -71,19 +71,19 @@ pub(super) fn check_holder(tx: &Transaction, name: &str, task_id: i64) -> Result
     }
 }
 
-/// The ticket part of a branch (`owner/PDS-1_slug` gives `PDS-1`).
-fn ticket_part(name: &str) -> Option<&str> {
+/// The ticket of a branch, upper-cased: `owner/PDS-1_slug` and
+/// `owner/pds-1_slug` both give `PDS-1` (mixed case like `Pds-1` gives none).
+fn ticket_part(name: &str) -> Option<String> {
     let (t, _) = name.split_once('/')?.1.split_once('_')?;
     branch::normalize_ticket(t)
         .ok()
-        .filter(|n| n == t)
-        .map(|_| t)
+        .filter(|n| n == t || n.to_ascii_lowercase() == t)
 }
 
 /// A generated branch no longer reflects the owner or the task's ticket.
 /// The slug isn't compared: title edits never move a branch.
 fn stale_generated(name: &str, owner: &str, ticket: Option<&str>) -> bool {
-    !name.starts_with(&format!("{owner}/")) || ticket_part(name) != ticket
+    !name.starts_with(&format!("{owner}/")) || ticket_part(name).as_deref() != ticket
 }
 
 /// Generates the branch when the task has none, and regenerates a generated

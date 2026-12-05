@@ -92,24 +92,30 @@ pub fn slug(title: &str, ticket: Option<&str>) -> String {
     }
 }
 
-/// `<owner>/<TICKET>_<slug>` or `<owner>/<slug>`; empty slug becomes `task-<id>`.
+/// `<owner>/<ticket>_<slug>` (the ticket lowercased, e.g. `pds-1`) or
+/// `<owner>/<slug>`; empty slug becomes `task-<id>`.
 pub fn generate(owner: &str, ticket: Option<&str>, title: &str, id: i64) -> String {
     let mut s = slug(title, ticket);
     if s.is_empty() {
         s = format!("task-{id}");
     }
     match ticket {
-        Some(t) => format!("{owner}/{t}_{s}"),
+        Some(t) => format!("{owner}/{}_{s}", t.to_ascii_lowercase()),
         None => format!("{owner}/{s}"),
     }
 }
 
-/// Check `^<owner>/(<TICKET>_)?[a-z0-9]+(-[a-z0-9]+)*$`. With a task ticket the
-/// optional prefix must be exactly that ticket.
+/// Check `^<owner>/(<ticket>_)?[a-z0-9]+(-[a-z0-9]+)*$`, the ticket prefix
+/// all upper- or all lower-case (`PDS-1_` or `pds-1_`, never `Pds-1_`). With
+/// a task ticket the optional prefix must be that ticket.
 pub fn check_pattern(name: &str, owner: &str, ticket: Option<&str>) -> Result<(), String> {
     let prefix = match ticket {
-        Some(t) => regex::escape(t),
-        None => "[A-Z][A-Z0-9]*-[0-9]+".to_string(),
+        Some(t) => format!(
+            "(?:{}|{})",
+            regex::escape(&t.to_ascii_uppercase()),
+            regex::escape(&t.to_ascii_lowercase())
+        ),
+        None => "(?:[A-Z][A-Z0-9]*|[a-z][a-z0-9]*)-[0-9]+".to_string(),
     };
     let re = Regex::new(&format!(
         "^{}/({}_)?[a-z0-9]+(-[a-z0-9]+)*$",
@@ -121,8 +127,11 @@ pub fn check_pattern(name: &str, owner: &str, ticket: Option<&str>) -> Result<()
         return Ok(());
     }
     let with = match ticket {
-        Some(t) => format!("{owner}/{t}_fix-login-error or {owner}/fix-login-error"),
-        None => format!("{owner}/PDS-1_fix-login-error or {owner}/fix-login-error"),
+        Some(t) => format!(
+            "{owner}/{}_fix-login-error or {owner}/fix-login-error",
+            t.to_ascii_lowercase()
+        ),
+        None => format!("{owner}/pds-1_fix-login-error or {owner}/fix-login-error"),
     };
     Err(format!("branch must look like {with}"))
 }
@@ -199,7 +208,7 @@ mod tests {
     fn generate_forms() {
         assert_eq!(
             generate("mbarrionuevo", Some("PDS-1"), "Fix login error", 3),
-            "mbarrionuevo/PDS-1_fix-login-error"
+            "mbarrionuevo/pds-1_fix-login-error"
         );
         assert_eq!(
             generate("mbarrionuevo", None, "Fix login error", 3),
@@ -208,7 +217,7 @@ mod tests {
         assert_eq!(generate("mbarrionuevo", None, "🔥", 7), "mbarrionuevo/task-7");
         assert_eq!(generate("o", None, "修复登录", 5), "o/task-5");
         assert_eq!(slug("修复 login", None), "login");
-        assert_eq!(generate("o", Some("PDS-1"), "🔥", 7), "o/PDS-1_task-7");
+        assert_eq!(generate("o", Some("PDS-1"), "🔥", 7), "o/pds-1_task-7");
     }
 
     #[test]
@@ -217,6 +226,9 @@ mod tests {
         assert!(check_pattern("mbarrionuevo/PDS-1_fix-x", "mbarrionuevo", t).is_ok());
         assert!(check_pattern("mbarrionuevo/fix-x", "mbarrionuevo", t).is_ok());
         assert!(check_pattern("mbarrionuevo/PDS-2_fix-x", "mbarrionuevo", t).is_err());
+        assert!(check_pattern("mbarrionuevo/pds-1_fix-x", "mbarrionuevo", t).is_ok());
+        assert!(check_pattern("mbarrionuevo/Pds-1_fix-x", "mbarrionuevo", t).is_err());
+        assert!(check_pattern("mbarrionuevo/pds-2_fix-x", "mbarrionuevo", t).is_err());
         for bad in [
             "other/fix-x",
             "mbarrionuevo/Fix",
@@ -227,8 +239,12 @@ mod tests {
             assert!(check_pattern(bad, "mbarrionuevo", t).is_err(), "{bad}");
         }
         let e = check_pattern("x", "mbarrionuevo", Some("PDS-1")).unwrap_err();
-        assert!(e.contains("mbarrionuevo/PDS-1_fix-login-error or mbarrionuevo/fix-login-error"));
+        assert!(e.contains("mbarrionuevo/pds-1_fix-login-error or mbarrionuevo/fix-login-error"));
         assert!(check_pattern("o/PDS-9_fix", "o", None).is_ok());
+        assert!(check_pattern("o/pds-9_fix", "o", None).is_ok());
+        assert!(check_pattern("o/Pds-9_fix", "o", None).is_err());
+        let e = check_pattern("x", "o", None).unwrap_err();
+        assert!(e.contains("o/pds-1_fix-login-error"), "{e}");
     }
 
     #[test]

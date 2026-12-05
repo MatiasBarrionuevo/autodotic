@@ -3,11 +3,11 @@ import { generate, slug, validOwner } from "./branch";
 
 describe("branch", () => {
   it("generates the ticket and plain forms", () => {
-    expect(generate("mbarrionuevo", "PDS-1", "Fix login error", 3)).toBe("mbarrionuevo/PDS-1_fix-login-error");
+    expect(generate("mbarrionuevo", "PDS-1", "Fix login error", 3)).toBe("mbarrionuevo/pds-1_fix-login-error");
     expect(generate("mbarrionuevo", null, "Fix login error", 3)).toBe("mbarrionuevo/fix-login-error");
     expect(generate("mbarrionuevo", null, "🔥", 7)).toBe("mbarrionuevo/task-7");
     expect(generate("o", null, "修复登录", 5)).toBe("o/task-5");
-    expect(generate("o", "PDS-1", "🔥", 7)).toBe("o/PDS-1_task-7");
+    expect(generate("o", "PDS-1", "🔥", 7)).toBe("o/pds-1_task-7");
   });
 
   it("strips the task's ticket from the title, any case", () => {
