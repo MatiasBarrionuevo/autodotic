@@ -179,7 +179,7 @@ describe("Settings", () => {
     render(<Settings version={0} onChanged={() => {}} />);
     const input = await screen.findByLabelText("Branch prefix");
     await user.type(input, "mbarrionuevo");
-    expect(screen.getByText("mbarrionuevo/PDS-1_fix-login-error")).toBeInTheDocument();
+    expect(screen.getByText("mbarrionuevo/pds-1_fix-login-error")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Save prefix" }));
     await waitFor(() => expect(mocked.setSettings).toHaveBeenCalledWith({
       mcp_port: 47821, launch_at_login: true, pr_poll_minutes: 60, branch_owner: "mbarrionuevo", notification_levels: {},

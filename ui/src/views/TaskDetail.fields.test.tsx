@@ -47,7 +47,7 @@ describe("TaskDetail agent fields", () => {
   it("empty_branch_shows_the_generated_name_as_placeholder", async () => {
     setup(mkTask({ id: 3, title: "PDS-1: Fix login error", ticket: "PDS-1" }));
     const input = await screen.findByLabelText("Branch");
-    await waitFor(() => expect(input).toHaveAttribute("placeholder", "mbarrionuevo/PDS-1_fix-login-error"));
+    await waitFor(() => expect(input).toHaveAttribute("placeholder", "mbarrionuevo/pds-1_fix-login-error"));
   });
 
   it("without_an_owner_the_placeholder_points_to_settings", async () => {
