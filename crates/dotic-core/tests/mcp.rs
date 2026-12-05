@@ -2189,10 +2189,10 @@ async fn descriptions_mention_branch_generation() {
     };
     let d = desc("create_task");
     assert!(
-        d.contains("when `branch` is omitted one is generated as {owner}/{TICKET}_{slug}"),
+        d.contains("when `branch` is omitted one is generated as {owner}/{ticket}_{slug} with the ticket lowercased"),
         "{d}"
     );
-    assert!(desc("update_task").contains("{owner}/{TICKET}_{slug}"));
+    assert!(desc("update_task").contains("{owner}/{ticket}_{slug} with the ticket lowercased"));
 }
 
 #[tokio::test]

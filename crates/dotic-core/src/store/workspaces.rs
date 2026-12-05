@@ -130,10 +130,24 @@ pub fn task_had_branch(tx: &Transaction, task_id: i64, branch: &str) -> Result<b
 
 /// Whether a workspace of another task, removed or not, was made on `branch`
 /// (that task may be reopened and hand it off again).
+/// Case-insensitive: branches that differ only in case are the same branch.
 pub fn branch_recorded_for_other(tx: &Transaction, branch: &str, task_id: i64) -> Result<bool> {
     Ok(tx
         .query_row(
-            "SELECT 1 FROM task_workspaces WHERE branch = ?1 AND task_id <> ?2 LIMIT 1",
+            "SELECT 1 FROM task_workspaces WHERE branch = ?1 COLLATE NOCASE AND task_id <> ?2 LIMIT 1",
+            params![branch, task_id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// Whether a workspace of this task (removed ones included) was made on
+/// exactly this branch, so the ref exists in git.
+pub fn branch_recorded_for_task(tx: &Transaction, branch: &str, task_id: i64) -> Result<bool> {
+    Ok(tx
+        .query_row(
+            "SELECT 1 FROM task_workspaces WHERE branch = ?1 AND task_id = ?2 LIMIT 1",
             params![branch, task_id],
             |_| Ok(()),
         )

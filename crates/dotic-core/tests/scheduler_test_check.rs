@@ -85,7 +85,11 @@ fn nt(title: &str) -> NewTask {
 
 #[tokio::test]
 async fn test_def_runs_form_command_and_reports_conditions() {
-    let env = setup(FakeRunner::with_outputs(vec![out(Some(0), "build ok\n", false)]));
+    let env = setup(FakeRunner::with_outputs(vec![out(
+        Some(0),
+        "build ok\n",
+        false,
+    )]));
     let conds = vec![
         exit_eq_0(),
         Condition::Contains {
@@ -143,10 +147,7 @@ async fn test_def_has_no_side_effects() {
         .tx(|tx| Ok(cdb::get_check(tx, c.id)?.unwrap()))
         .unwrap();
     assert_eq!(after, before);
-    let runs = env
-        .store
-        .tx(|tx| cdb::list_runs(tx, c.id, 10))
-        .unwrap();
+    let runs = env.store.tx(|tx| cdb::list_runs(tx, c.id, 10)).unwrap();
     assert!(runs.is_empty());
     assert!(env.notes.all().is_empty());
     let task = env.svc.get_task(&Actor::Human, t.id).unwrap().task;
@@ -191,7 +192,10 @@ async fn test_def_reports_timeout() {
     let env = setup(FakeRunner::with_outputs(vec![out(None, "", true)]));
     let r = env
         .sched
-        .test_def(CheckRole::Done, &def(Some("sleep 999"), vec![exit_eq_0()], Combinator::All))
+        .test_def(
+            CheckRole::Done,
+            &def(Some("sleep 999"), vec![exit_eq_0()], Combinator::All),
+        )
         .await
         .unwrap();
     assert_eq!(r.conditions, vec![false]);

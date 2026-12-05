@@ -13,6 +13,7 @@ const LOCKED: &str = "the branch is in use by the task's workspace; remove the w
 
 struct Env {
     svc: Service,
+    store: Arc<Store>,
     owner: Arc<Mutex<Option<String>>>,
     refs: Arc<Mutex<Option<bool>>>,
     /// How many times git was asked.
@@ -26,7 +27,8 @@ fn env_with(owner: Option<&str>) -> Env {
     let refs = Arc::new(Mutex::new(Some(true)));
     let ref_calls = Arc::new(AtomicUsize::new(0));
     let (o, r, c) = (owner.clone(), refs.clone(), ref_calls.clone());
-    let svc = Service::new(Arc::new(Store::open_in_memory().unwrap()), clock)
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let svc = Service::new(store.clone(), clock)
         .with_branch_owner(Arc::new(move || o.lock().unwrap().clone()))
         .with_ref_check(Arc::new(move |_: &str| {
             c.fetch_add(1, Ordering::SeqCst);
@@ -34,6 +36,7 @@ fn env_with(owner: Option<&str>) -> Env {
         }));
     Env {
         svc,
+        store,
         owner,
         refs,
         ref_calls,
@@ -841,4 +844,120 @@ fn written_branch_without_owner_tells_agents_to_omit_it() {
     // The human still gets the Settings hint.
     let m = invalid(set_branch(&e, t.id, "mbarrionuevo/x"));
     assert!(m.contains("Set your branch prefix in Settings first."), "{m}");
+}
+
+/// Puts a branch on a task behind the service's back (as an older version
+/// generated it), keeping `branch_generated` as it is.
+fn force_branch(e: &Env, id: i64, branch: &str) {
+    e.store
+        .tx(|tx| {
+            tx.execute("UPDATE tasks SET branch = ?1 WHERE id = ?2", (branch, id))?;
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn generated_branch_uses_lowercase_ticket() {
+    let e = env();
+    let t = e.svc.create_task(&h(), ticketed("Fix login", "PDS-1")).unwrap();
+    assert_eq!(t.branch.as_deref(), Some("mbarrionuevo/pds-1_fix-login"));
+    assert_eq!(t.ticket.as_deref(), Some("PDS-1"));
+}
+
+#[test]
+fn uppercase_generated_branch_is_regenerated_lowercase() {
+    let e = env();
+    let t = e.svc.create_task(&h(), ticketed("Fix login", "PDS-1")).unwrap();
+    force_branch(&e, t.id, "mbarrionuevo/PDS-1_fix-login");
+    // At hand-off.
+    assert_eq!(
+        e.svc.prepare_branch_for_handoff(t.id).unwrap(),
+        "mbarrionuevo/pds-1_fix-login"
+    );
+    assert_eq!(get(&e, t.id).branch.as_deref(), Some("mbarrionuevo/pds-1_fix-login"));
+    assert_eq!(branch_sets(&e, t.id).len(), 1);
+    // And in the sweep the app runs at startup and on an owner change.
+    let u = e.svc.create_task(&h(), ticketed("Fix logout", "PDS-2")).unwrap();
+    force_branch(&e, u.id, "mbarrionuevo/PDS-2_fix-logout");
+    assert_eq!(e.svc.on_owner_changed().unwrap(), 1);
+    assert_eq!(get(&e, u.id).branch.as_deref(), Some("mbarrionuevo/pds-2_fix-logout"));
+    // Lowercase ones are left alone.
+    assert_eq!(e.svc.on_owner_changed().unwrap(), 0);
+}
+
+#[test]
+fn uppercase_generated_branch_with_workspace_record_is_kept() {
+    let e = env();
+    let t = e.svc.create_task(&h(), ticketed("Fix login", "PDS-1")).unwrap();
+    force_branch(&e, t.id, "mbarrionuevo/PDS-1_fix-login");
+    let ws = made_on(&e, t.id, "a", "mbarrionuevo/PDS-1_fix-login");
+    set_status(&e, t.id, Status::Cancelled).unwrap();
+    e.svc.remove_workspace_manually(&h(), ws).unwrap();
+    set_status(&e, t.id, Status::Open).unwrap();
+    // The ref exists in git: renaming it to pds-1 would collide on macOS.
+    assert_eq!(e.svc.on_owner_changed().unwrap(), 0);
+    assert_eq!(
+        e.svc.prepare_branch_for_handoff(t.id).unwrap(),
+        "mbarrionuevo/PDS-1_fix-login"
+    );
+}
+
+#[test]
+fn written_uppercase_branch_is_kept() {
+    let e = env();
+    let t = e
+        .svc
+        .create_task(&h(), written("x", Some("PDS-1"), "mbarrionuevo/PDS-1_x"))
+        .unwrap();
+    assert_eq!(t.branch.as_deref(), Some("mbarrionuevo/PDS-1_x"));
+    assert_eq!(e.svc.on_owner_changed().unwrap(), 0);
+    assert_eq!(
+        e.svc.prepare_branch_for_handoff(t.id).unwrap(),
+        "mbarrionuevo/PDS-1_x"
+    );
+}
+
+#[test]
+fn branch_holder_ignores_case() {
+    let e = env();
+    let a = e
+        .svc
+        .create_task(&h(), written("a", Some("PDS-1"), "mbarrionuevo/pds-1_fix"))
+        .unwrap();
+    let m = invalid(
+        e.svc
+            .create_task(&h(), written("b", Some("PDS-1"), "mbarrionuevo/PDS-1_fix")),
+    );
+    assert_eq!(m, format!("#{} already uses this branch", a.id));
+}
+
+#[test]
+fn generated_name_skips_case_variant() {
+    let e = env();
+    e.svc
+        .create_task(&h(), written("a", Some("PDS-1"), "mbarrionuevo/PDS-1_fix-login"))
+        .unwrap();
+    let b = e.svc.create_task(&h(), ticketed("Fix login", "PDS-1")).unwrap();
+    assert_eq!(
+        b.branch,
+        Some(format!("mbarrionuevo/pds-1_fix-login-{}", b.id))
+    );
+}
+
+#[test]
+fn generated_name_skips_case_variant_recorded_for_other_task() {
+    let e = env();
+    let a = e
+        .svc
+        .create_task(&h(), written("a", Some("PDS-1"), "mbarrionuevo/PDS-1_fix-login"))
+        .unwrap();
+    let ws = made_on(&e, a.id, "a", "mbarrionuevo/PDS-1_fix-login");
+    set_status(&e, a.id, Status::Cancelled).unwrap();
+    e.svc.remove_workspace_manually(&h(), ws).unwrap();
+    let b = e.svc.create_task(&h(), ticketed("Fix login", "PDS-1")).unwrap();
+    assert_eq!(
+        b.branch,
+        Some(format!("mbarrionuevo/pds-1_fix-login-{}", b.id))
+    );
 }

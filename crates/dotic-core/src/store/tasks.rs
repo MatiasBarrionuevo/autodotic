@@ -260,10 +260,11 @@ pub fn update_task(tx: &Transaction, t: &Task) -> Result<()> {
 }
 
 /// A task other than `except_task` that holds `branch` and isn't cancelled.
+/// Branches that differ only in case are the same branch (macOS refs).
 pub fn branch_holder(tx: &Transaction, branch: &str, except_task: i64) -> Result<Option<i64>> {
     Ok(tx
         .query_row(
-            "SELECT id FROM tasks WHERE branch = ?1 AND id <> ?2 AND status <> 'cancelled' \
+            "SELECT id FROM tasks WHERE branch = ?1 COLLATE NOCASE AND id <> ?2 AND status <> 'cancelled' \
              ORDER BY id LIMIT 1",
             params![branch, except_task],
             |r| r.get(0),

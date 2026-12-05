@@ -148,6 +148,11 @@ pub async fn start_core(
         .with_branch_owner(branch_owner(settings))
         .with_ref_check(Arc::new(check_ref_format_blocking));
     service.recover_interrupted_launches()?;
+    // Generated branches follow the current rules (e.g. a lowercase ticket
+    // since 2026-12-04); written ones and those in use stay. Never fatal.
+    if let Err(e) = service.on_owner_changed() {
+        eprintln!("regenerating branches at startup failed: {e}");
+    }
     // Config files of runs that never finished hold dead tokens.
     clear_dir(&mcp_dir);
     // Read at each launch: Settings can restart the server on another port.
@@ -223,6 +228,53 @@ mod tests {
         );
         s.lock().unwrap().branch_owner = String::new();
         assert_eq!(owner(), None);
+    }
+
+    #[tokio::test]
+    async fn start_core_lowercases_old_generated_branches() {
+        use dotic_core::service::NewTask;
+        use dotic_core::Actor;
+        let dir = tempfile::tempdir().unwrap();
+        let s = settings(0);
+        s.lock().unwrap().branch_owner = "mb".into();
+        // A task whose generated branch an older version made upper-case.
+        let id = {
+            let store = Arc::new(Store::open(&dir.path().join(DB_FILE)).unwrap());
+            let svc = Service::new(store.clone(), Arc::new(SystemClock))
+                .with_branch_owner(branch_owner(&s));
+            let t = svc
+                .create_task(
+                    &Actor::Human,
+                    NewTask {
+                        title: "Fix login".into(),
+                        notes: String::new(),
+                        due_at: None,
+                        remind_at: None,
+                        project: None,
+                        tags: vec![],
+                        source: None,
+                        agent_policy: None,
+                        review_required: None,
+                        ticket: Some("PDS-1".into()),
+                        branch: None,
+                        out_of_scope: String::new(),
+                    },
+                )
+                .unwrap();
+            store
+                .tx(|tx| {
+                    tx.execute(
+                        "UPDATE tasks SET branch = 'mb/PDS-1_fix-login' WHERE id = ?1",
+                        [t.id],
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+            t.id
+        };
+        let core = start_core(dir.path(), &s, Arc::new(NoNotifier)).await.unwrap();
+        let t = core.service.get_task(&Actor::Human, id).unwrap().task;
+        assert_eq!(t.branch.as_deref(), Some("mb/pds-1_fix-login"));
     }
 
     #[tokio::test]

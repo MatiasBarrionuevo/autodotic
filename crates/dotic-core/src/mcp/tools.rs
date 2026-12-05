@@ -144,8 +144,9 @@ pub struct CreateTaskArgs {
     /// Issue-tracker key such as `ABC-123` (trimmed, upper-cased).
     #[serde(default)]
     pub ticket: Option<String>,
-    /// Git branch for the work, `{owner}/{TICKET}_{slug}`. Leave it out and
-    /// one is generated from the ticket and title.
+    /// Git branch for the work, `{owner}/{ticket}_{slug}` with the ticket
+    /// lowercased (e.g. `mbarrionuevo/pds-1_fix-login`). Leave it out and one
+    /// is generated from the ticket and title.
     #[serde(default)]
     pub branch: Option<String>,
     /// What the agent working on this task must not touch.
@@ -203,7 +204,8 @@ pub struct UpdateTaskArgs {
     /// Issue-tracker key; `""` clears it.
     #[serde(default)]
     pub ticket: Option<String>,
-    /// Git branch; it must follow `{owner}/{TICKET}_{slug}` (or
+    /// Git branch; it must follow `{owner}/{ticket}_{slug}`, the ticket
+    /// lowercased (e.g. `mbarrionuevo/pds-1_fix-login`) (or
     /// `{owner}/{slug}` without a ticket). `""` clears it and a new one is
     /// generated.
     #[serde(default)]
@@ -710,7 +712,7 @@ impl DoticTools {
     }
 
     #[tool(
-        description = "Create a task, e.g. a follow-up you could not finish; it is refused (\"NOT created:\", not an error) when it looks like an existing task: check the listed tasks, then retry with `checked_duplicates` set to their ids if it is different work. `ticket` (e.g. ABC-123), `branch` and `out_of_scope` are optional; when `branch` is omitted one is generated as {owner}/{TICKET}_{slug} (no ticket: {owner}/{slug}); a given branch must follow {owner}/{TICKET}_{slug} (or {owner}/{slug} without a ticket); tasks you create are always human-only until a human marks them agent-ok. If finishing it can be verified by a command (CI green, PR merged, deploy reachable, file exists), pass `check` too (same shape as propose_check's; `role` picks its ready or done slot): it lands pending human approval and the human is notified when it holds. `blocked_by_add` lists tasks (\"#30\") or PRs (\"owner/repo#12\") it waits for; `pr_url` links a PR; `review_required` asks for the human's review before it counts as done. To hand the task to an agent once the check holds, also pass handoff_launcher (a name from list_launchers); a hand-off check lands pending too and nothing launches until a human approves it."
+        description = "Create a task, e.g. a follow-up you could not finish; it is refused (\"NOT created:\", not an error) when it looks like an existing task: check the listed tasks, then retry with `checked_duplicates` set to their ids if it is different work. `ticket` (e.g. ABC-123), `branch` and `out_of_scope` are optional; when `branch` is omitted one is generated as {owner}/{ticket}_{slug} with the ticket lowercased, e.g. mbarrionuevo/pds-1_fix-login (no ticket: {owner}/{slug}); a given branch must follow {owner}/{ticket}_{slug} (or {owner}/{slug} without a ticket); tasks you create are always human-only until a human marks them agent-ok. If finishing it can be verified by a command (CI green, PR merged, deploy reachable, file exists), pass `check` too (same shape as propose_check's; `role` picks its ready or done slot): it lands pending human approval and the human is notified when it holds. `blocked_by_add` lists tasks (\"#30\") or PRs (\"owner/repo#12\") it waits for; `pr_url` links a PR; `review_required` asks for the human's review before it counts as done. To hand the task to an agent once the check holds, also pass handoff_launcher (a name from list_launchers); a hand-off check lands pending too and nothing launches until a human approves it."
     )]
     async fn create_task(
         &self,
@@ -776,7 +778,7 @@ impl DoticTools {
     }
 
     #[tool(
-        description = "Edit a task, including ticket, branch (\"\" clears it; a cleared or generated branch follows {owner}/{TICKET}_{slug}; a given branch must follow {owner}/{TICKET}_{slug}, or {owner}/{slug} without a ticket) and out_of_scope. On a human-only task this creates or updates a proposal the human must approve; nothing changes until then. On an agent-ok task you need an active claim. agent_policy can only be tightened to human_only; status accepts \"open\" (propose reopening a done human-only task) and \"awaiting_review\" (hand finished work to the human). pr_url links a PR (\"owner/repo#12\" or its URL; a bare number uses the project's repo), null unlinks; replacing or clearing a linked PR, or turning review_required off, needs the human (proposed on a human-only task). blocked_by_add / blocked_by_remove take tasks (\"#30\") or PRs (\"owner/repo#12\"); adding applies directly, removing is proposed on a human-only task. Fields are applied first, then removals, then additions; if a step fails the earlier ones stay applied."
+        description = "Edit a task, including ticket, branch (\"\" clears it; a cleared or generated branch follows {owner}/{ticket}_{slug} with the ticket lowercased, e.g. mbarrionuevo/pds-1_fix-login; a given branch must follow {owner}/{ticket}_{slug}, or {owner}/{slug} without a ticket) and out_of_scope. On a human-only task this creates or updates a proposal the human must approve; nothing changes until then. On an agent-ok task you need an active claim. agent_policy can only be tightened to human_only; status accepts \"open\" (propose reopening a done human-only task) and \"awaiting_review\" (hand finished work to the human). pr_url links a PR (\"owner/repo#12\" or its URL; a bare number uses the project's repo), null unlinks; replacing or clearing a linked PR, or turning review_required off, needs the human (proposed on a human-only task). blocked_by_add / blocked_by_remove take tasks (\"#30\") or PRs (\"owner/repo#12\"); adding applies directly, removing is proposed on a human-only task. Fields are applied first, then removals, then additions; if a step fails the earlier ones stay applied."
     )]
     async fn update_task(
         &self,

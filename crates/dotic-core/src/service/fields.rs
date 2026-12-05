@@ -80,10 +80,27 @@ fn ticket_part(name: &str) -> Option<String> {
         .filter(|n| n == t || n.to_ascii_lowercase() == t)
 }
 
-/// A generated branch no longer reflects the owner or the task's ticket.
-/// The slug isn't compared: title edits never move a branch.
-fn stale_generated(name: &str, owner: &str, ticket: Option<&str>) -> bool {
-    !name.starts_with(&format!("{owner}/")) || ticket_part(name).as_deref() != ticket
+/// A generated branch no longer reflects the owner or the task's ticket, or
+/// carries an upper-case ticket from before tickets were lowercased (unless
+/// a workspace was made on it: the ref exists, and on macOS a lowercase name
+/// would collide with it). The slug isn't compared: title edits never move a
+/// branch.
+fn stale_generated(
+    tx: &Transaction,
+    name: &str,
+    owner: &str,
+    ticket: Option<&str>,
+    task_id: i64,
+) -> Result<bool> {
+    if !name.starts_with(&format!("{owner}/")) || ticket_part(name).as_deref() != ticket {
+        return Ok(true);
+    }
+    let upper_ticket = ticket.is_some_and(|_| {
+        name.split_once('/')
+            .and_then(|(_, rest)| rest.split_once('_'))
+            .is_some_and(|(t, _)| t != t.to_ascii_lowercase())
+    });
+    Ok(upper_ticket && !wdb::branch_recorded_for_task(tx, name, task_id)?)
 }
 
 /// Generates the branch when the task has none, and regenerates a generated
@@ -93,7 +110,7 @@ fn stale_generated(name: &str, owner: &str, ticket: Option<&str>) -> bool {
 pub(crate) fn ensure_branch(tx: &Transaction, t: &mut Task, owner: &str) -> Result<()> {
     match &t.branch {
         None => {}
-        Some(b) if t.branch_generated && stale_generated(b, owner, t.ticket.as_deref()) => {}
+        Some(b) if t.branch_generated && stale_generated(tx, b, owner, t.ticket.as_deref(), t.id)? => {}
         Some(_) => return Ok(()),
     }
     if branch_locked(tx, t.id)? {

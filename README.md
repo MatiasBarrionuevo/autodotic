@@ -179,10 +179,14 @@ Details:
 - **Branch prefix**: Settings → "Branch prefix" is empty by default. Until it is
   set, a repo hand-off fails with "#N: set your branch prefix in Settings before
   handing off repo tasks".
-- **Task branch**: each task has a branch, `{prefix}/{TICKET}_{slug}` or
-  `{prefix}/{slug}` when it has no ticket. It is generated when left blank; a
-  name you type is checked against the convention and git. It is locked while
-  the task's workspace exists.
+- **Task branch**: each task has a branch, `{prefix}/{ticket}_{slug}` with the
+  ticket lowercased (e.g. `mbarrionuevo/pds-1_fix-login`), or `{prefix}/{slug}`
+  when it has no ticket. It is generated when left blank; a name you type is
+  checked against the convention and git (its ticket may be `PDS-1` or
+  `pds-1`). Branches that differ only in case count as the same branch. Older
+  upper-case generated branches are renamed at startup or at hand-off, unless a
+  worktree was already made on them. It is locked while the task's workspace
+  exists.
 - **Hand-off worktrees** are created on the task's branch. An existing branch
   the app didn't make for this task is refused ("branch X already exists and
   wasn't made for this task; rename the task's branch"). The app's own git
@@ -388,6 +392,9 @@ End-to-end check with a real agent (not automated):
     Approve: it runs once and the check stays pending.
 38. Test a hand-off or "complete the task" check whose command matches: "Would
     match" shows, nothing launches and the task stays open.
+39. Give a new task the ticket `pds-7`: the ticket shows `PDS-7` and the
+    generated branch `…/pds-7_…`. A task generated before this change (never
+    handed off) shows a lowercase branch after a restart.
 
 ## Layout
 
