@@ -95,25 +95,41 @@ async fn no_orphans_after_normal_exit() {
 
 #[tokio::test]
 async fn cancellable_run_kills_group_on_cancel() {
+    // Cancel only once the command has printed: a login shell (`$SHELL -lc`)
+    // can take longer than any fixed delay to start (bash on CI runners).
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("started");
     let cancel = CancellationToken::new();
     let trigger = cancel.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    let watched = marker.clone();
+    let fired = tokio::spawn(async move {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !watched.exists() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let at = Instant::now();
         trigger.cancel();
+        at
     });
-    let start = Instant::now();
     let (out, interrupted) = run_command_cancellable(
-        "echo started; sleep 30.789 & sleep 30.789",
+        &format!(
+            "echo started; touch '{}'; sleep 30.789 & sleep 30.789",
+            marker.display()
+        ),
         None,
         Duration::from_secs(60),
         cancel,
     )
     .await;
+    let cancelled_at = fired.await.unwrap();
     assert!(interrupted);
     assert!(!out.timed_out);
     assert_eq!(out.exit_code, None);
     assert_eq!(out.stdout, "started\n", "output so far is kept");
-    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(
+        cancelled_at.elapsed() < Duration::from_secs(2),
+        "the group is killed promptly after cancel"
+    );
     tokio::time::sleep(Duration::from_millis(200)).await;
     let found = std::process::Command::new("pgrep")
         .args(["-f", "sleep 30.789"])
