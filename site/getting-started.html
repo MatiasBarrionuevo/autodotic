@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Getting started — AuTo-DoTic</title>
+  <meta name="description" content="Install AuTo-DoTic, connect Claude Code over MCP and hand off your first task, in about five minutes.">
+  <link rel="icon" href="img/icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="wrap">
+    <header class="top">
+      <a class="brand" href="./"><img src="img/icon.png" alt="" width="32" height="32"> AuTo-DoTic</a>
+      <nav>
+        <a href="./#install">Install</a>
+        <a href="https://github.com/MatiasBarrionuevo/autodotic">GitHub</a>
+      </nav>
+    </header>
+
+    <main class="narrow">
+      <h1>Getting started</h1>
+      <p>From download to your first agent hand-off in about five minutes. Each step ends with what you should see.</p>
+
+      <ol class="steps">
+        <li>
+          <h3>Install</h3>
+          <p>Download the build for your system and follow the <a href="./#install">install notes</a>. The build isn't signed by Apple yet, so on macOS the first open needs one Terminal command (or <strong>Open Anyway</strong> in Privacy &amp; Security).</p>
+          <p class="see"><strong>You should see:</strong> AuTo-DoTic in Applications (macOS), or the AppImage / installed package (Linux).</p>
+        </li>
+        <li>
+          <h3>Open it</h3>
+          <p>AuTo-DoTic lives in the menu bar (macOS) or the tray (Linux). The window starts hidden: click the icon and choose <strong>Open AuTo-DoTic</strong>. Closing the window only hides it; quit from the icon's menu. It starts at login by default.</p>
+          <p>No tray icon on Linux? Open AuTo-DoTic again from your launcher and the window comes back.</p>
+          <p class="see"><strong>You should see:</strong> the icon's menu with "0 due today", "0 to approve", "Quick add…", and an empty task list in the window.</p>
+        </li>
+        <li>
+          <h3>Create a token for your agent</h3>
+          <p>In <strong>Settings → Agent tokens</strong>, enter a name (for example <code>claude-code</code>) and press <strong>Create token</strong>. Copy it now: it is shown only once.</p>
+          <p class="see"><strong>You should see:</strong> "Copy this token now; it will not be shown again." and the token in the list.</p>
+        </li>
+        <li>
+          <h3>Connect Claude Code</h3>
+          <pre><code>claude mcp add --transport http auto-dotic http://127.0.0.1:47821/mcp \
+  --header "Authorization: Bearer &lt;token&gt;"</code></pre>
+          <p>The server only listens on 127.0.0.1 (port 47821 by default, changeable in Settings) and every request needs the token.</p>
+          <p class="see"><strong>You should see:</strong> ask Claude "add a task to my to-do list to try AuTo-DoTic" and it appears in the list, marked human-only.</p>
+        </li>
+        <li>
+          <h3>Set your branch prefix</h3>
+          <p>In <strong>Settings → Branch prefix</strong>, enter your handle in lowercase (for example <code>alex</code>) and press <strong>Save prefix</strong>. Task branches are named <code>{prefix}/{ticket}_{slug}</code>; a hand-off into a repo is refused until this is set.</p>
+          <p class="see"><strong>You should see:</strong> an example branch name under the field, like <code>alex/pds-1_fix-login-error</code>.</p>
+        </li>
+        <li>
+          <h3>Add a project with a repo</h3>
+          <p>In <strong>Projects → + Add project</strong>, add the repo's path and its base branch (for example <code>main</code>). Optionally add a setup command such as <code>pnpm install --frozen-lockfile</code>; it runs in each new worktree before the agent starts.</p>
+          <p class="see"><strong>You should see:</strong> the project with its repo. Hand-offs for its tasks run in their own git worktree, so your checkout is never touched.</p>
+        </li>
+        <li>
+          <h3>Enable a launcher</h3>
+          <p>A launcher is the shell command that starts the agent. Three starters live under <strong>Projects → General</strong>, all disabled: <code>read-only</code>, <code>code</code> and <code>code + tests</code>. Read a launcher's <code>--allowedTools</code> before you enable it: that is what the agent will be allowed to do.</p>
+          <p class="see"><strong>You should see:</strong> the launcher shown as enabled.</p>
+        </li>
+        <li>
+          <h3>Hand off your first task</h3>
+          <p>Open a task in your project. Tick <strong>launch agent</strong>, pick the launcher and press <strong>Make agent-ok</strong>.</p>
+          <p class="see"><strong>You should see:</strong> the <strong>Agent work</strong> panel showing the run. When it ends, <strong>Read</strong> shows the transcript, and if the agent linked a PR the task waits in "Ready for your review".</p>
+        </li>
+      </ol>
+
+      <section class="panel">
+        <h2>Good to know</h2>
+        <ul>
+          <li>Tasks are human-only by default, even ones an agent creates. On those, an agent's edits become proposals you approve.</li>
+          <li>A check's command never runs until you approve it.</li>
+          <li><strong>Continue in Terminal</strong> (resume an agent's session) is macOS-only for now; <strong>Read</strong> works everywhere.</li>
+          <li>All the rules are in the <a href="https://github.com/MatiasBarrionuevo/autodotic#readme">README</a>.</li>
+        </ul>
+      </section>
+
+      <section class="panel">
+        <h2>Stuck, or have an idea?</h2>
+        <p><a href="https://github.com/MatiasBarrionuevo/autodotic/issues/new?template=feedback.yml">Leave feedback on GitHub</a> — what you tried, what you expected, what happened.</p>
+      </section>
+    </main>
+
+    <footer>
+      AuTo-DoTic · MIT license · <a href="https://github.com/MatiasBarrionuevo/autodotic">Source on GitHub</a>
+    </footer>
+  </div>
+</body>
+</html>
