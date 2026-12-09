@@ -15,7 +15,7 @@ Feedback is very welcome: [open a feedback issue](https://github.com/MatiasBarri
 ## Build from source
 
 - Rust (stable)
-- Node 22+ and pnpm
+- Node 26 (see `.node-version`) and pnpm
 - macOS: Xcode Command Line Tools (`xcode-select --install`)
 - Linux: `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf`
 

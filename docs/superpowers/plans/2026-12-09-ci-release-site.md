@@ -6,7 +6,7 @@
 
 **Architecture:** Three GitHub Actions workflows (`ci.yml`, `release.yml` with `tauri-action`, `pages.yml`), a tiny tested shell script for the tag/version check, a hand-written static site in `site/` whose only logic (picking download links from the GitHub API) lives in one tested ES module, and a small app change (single-instance plugin + macOS `RunEvent::Reopen`) that calls the existing `tray::show_main_window`.
 
-**Tech Stack:** GitHub Actions, `tauri-apps/tauri-action`, `tauri-plugin-single-instance` 2, Rust/Tauri 2, pnpm 12.23.0, Node 22, plain HTML/CSS/ES modules, `node --test`.
+**Tech Stack:** GitHub Actions, `tauri-apps/tauri-action`, `tauri-plugin-single-instance` 2, Rust/Tauri 2, pnpm 12.23.0, Node 26 (`.node-version`), plain HTML/CSS/ES modules, `node --test`.
 
 **Spec:** `docs/superpowers/specs/2026-12-08-ci-release-site-design.md`
 
