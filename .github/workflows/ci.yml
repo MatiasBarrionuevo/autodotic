@@ -30,6 +30,8 @@ jobs:
         run: pnpm --dir ui build
       - name: UI tests
         run: pnpm --dir ui test
+      - name: Site tests
+        run: node --test 'site/*.test.mjs'
       - name: Release tag check tests
         run: sh scripts/check-tag-version.test.sh
 

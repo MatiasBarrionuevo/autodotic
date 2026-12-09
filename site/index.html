@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AuTo-DoTic — a menu-bar to-do list you share with your AI agents</title>
+  <meta name="description" content="Your side tasks and your agents' leftovers in one place. Agents propose; you approve. Everything stays on your machine. For macOS and Linux.">
+  <link rel="icon" href="img/icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="wrap">
+    <header class="top">
+      <a class="brand" href="./"><img src="img/icon.png" alt="" width="32" height="32"> AuTo-DoTic</a>
+      <nav>
+        <a href="getting-started.html">Getting started</a>
+        <a href="#install">Install</a>
+        <a href="https://github.com/MatiasBarrionuevo/autodotic">GitHub</a>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <h1>A menu-bar to-do list <span class="you">you</span> share with your <span class="agent">AI agents</span></h1>
+      <p class="lead">Your side tasks and your agents' leftovers in one place. Agents propose; you approve. Everything stays on your machine.</p>
+      <div class="downloads">
+        <a class="btn primary" id="dl-mac" href="https://github.com/MatiasBarrionuevo/autodotic/releases">Download for macOS</a>
+        <a class="btn" id="dl-appimage" href="https://github.com/MatiasBarrionuevo/autodotic/releases">Linux AppImage</a>
+        <a class="btn" id="dl-deb" href="https://github.com/MatiasBarrionuevo/autodotic/releases">Linux .deb</a>
+      </div>
+      <p class="meta"><span class="version" id="dl-version" hidden></span>Free and open source (MIT) · macOS and Linux · <a href="getting-started.html">Getting started in 5 minutes</a></p>
+    </section>
+
+    <main class="features">
+      <article class="feature">
+        <div class="text">
+          <span class="tag you">Tasks</span>
+          <h2>One list for you and your agents</h2>
+          <p>Quick-add from the menu bar, due times and reminders, tickets and notes. Each task says whether it's human-only or agent-ok, so you always know what an agent may pick up.</p>
+        </div>
+        <img class="shot" src="img/tasks.png" alt="The task list with a task's detail open" width="1600" height="1067" loading="lazy">
+      </article>
+
+      <article class="feature">
+        <div class="text">
+          <span class="tag agent">Agents over MCP</span>
+          <h2>Your agents read and write the list</h2>
+          <p>A local MCP server on 127.0.0.1 with a bearer token per agent. Connect Claude Code with one <code>claude mcp add</code> command; agents create follow-ups, claim agent-ok tasks and comment as they go.</p>
+        </div>
+        <img class="shot" src="img/projects.png" alt="Projects with their repos and launchers" width="1600" height="1067" loading="lazy">
+      </article>
+
+      <article class="feature">
+        <div class="text">
+          <span class="tag you">Approvals</span>
+          <h2>Agents propose, you approve</h2>
+          <p>On a human-only task an agent's edits become a proposal you approve or reject. Checks an agent suggests never run until you approve them. Agents can't delete tasks, manage tokens or change settings.</p>
+        </div>
+        <img class="shot" src="img/approvals.png" alt="Approvals with a proposed edit and a pending check" width="1600" height="1067" loading="lazy">
+      </article>
+
+      <article class="feature">
+        <div class="text">
+          <span class="tag you">Checks</span>
+          <h2>Follow-ups that check themselves</h2>
+          <p>Attach a shell check to a task — CI green, PR merged, a file exists — and it runs on a schedule. Get told when it starts matching, or let a match close the task.</p>
+        </div>
+        <img class="shot" src="img/checks.png" alt="A task with a scheduled check and its last runs" width="1600" height="1067" loading="lazy">
+      </article>
+
+      <article class="feature">
+        <div class="text">
+          <span class="tag agent">Hand-off</span>
+          <h2>Hand a task to an agent</h2>
+          <p>By hand, at a time, or when a check matches: a launcher you wrote and approved starts the agent in its own git worktree, so your checkout is never touched. Read the transcript when it's done.</p>
+        </div>
+        <img class="shot" src="img/handoff.png" alt="The Agent work panel of a handed-off task" width="1600" height="1067" loading="lazy">
+      </article>
+
+      <article class="feature">
+        <div class="text">
+          <span class="tag you">Local only</span>
+          <h2>Nothing leaves your machine</h2>
+          <p>No account, no cloud. Tasks live in a SQLite file on your computer, the server only listens on 127.0.0.1, and every change goes into an activity log with who did it.</p>
+        </div>
+      </article>
+    </main>
+
+    <section class="panel" id="install">
+      <h2>Install</h2>
+      <p class="note"><strong>This build isn't signed yet.</strong> Your system will warn you the first time; here is how to open it.</p>
+      <h3>macOS (Apple Silicon or Intel)</h3>
+      <p>Open the <code>.dmg</code> and drag AuTo-DoTic to Applications. The first time, right-click the app → <strong>Open</strong> → <strong>Open</strong>. Or run:</p>
+      <pre><code>xattr -dr com.apple.quarantine /Applications/AuTo-DoTic.app</code></pre>
+      <h3>Linux AppImage (x86_64)</h3>
+      <pre><code>chmod +x AuTo-DoTic_*.AppImage
+./AuTo-DoTic_*.AppImage</code></pre>
+      <h3>Linux .deb (Ubuntu, Debian)</h3>
+      <pre><code>sudo apt install ./AuTo-DoTic_*_amd64.deb</code></pre>
+      <p><strong>Linux tray:</strong> on plain GNOME (e.g. Fedora) install the AppIndicator extension to see the tray icon; without it, open AuTo-DoTic again from your launcher to show the window. Linux needs WebKitGTK 4.1.</p>
+      <p>Next: <a href="getting-started.html">Getting started</a> — connect your first agent in about five minutes.</p>
+    </section>
+
+    <section class="panel">
+      <h2>Tried it? Tell me what worked and what didn't</h2>
+      <p>This is an early version and your feedback decides what comes next. <a href="https://github.com/MatiasBarrionuevo/autodotic/issues/new?template=feedback.yml">Leave feedback on GitHub</a>.</p>
+    </section>
+
+    <footer>
+      AuTo-DoTic · MIT license · <a href="https://github.com/MatiasBarrionuevo/autodotic">Source on GitHub</a>
+    </footer>
+  </div>
+  <script type="module">
+    import { wireDownloads } from './download.js';
+    wireDownloads(document);
+  </script>
+</body>
+</html>
