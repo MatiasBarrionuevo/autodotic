@@ -65,6 +65,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
 fn main() {
     tauri::Builder::default()
+        // First, so a second launch exits before anything else starts (MCP
+        // port, database) and the running app shows its window instead.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            tray::show_main_window(app);
+        }))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
@@ -135,12 +140,17 @@ fn main() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building AuTo-DoTic")
-        .run(|app, event| {
+        .run(|app, event| match event {
             // Every exit path (tray Quit calls `app.exit`) ends here.
-            if let tauri::RunEvent::Exit = event {
+            tauri::RunEvent::Exit => {
                 if let Some(state) = app.try_state::<AppState>() {
                     state.scheduler.shutdown();
                 }
             }
+            // macOS opens the running app again (Finder, Spotlight) instead
+            // of starting a second process: show the window.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => tray::show_main_window(app),
+            _ => {}
         });
 }
