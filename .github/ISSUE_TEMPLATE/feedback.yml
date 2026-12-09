@@ -1,0 +1,36 @@
+name: Feedback
+description: Tell me how AuTo-DoTic worked for you — what helped, what got in the way.
+title: "[Feedback] "
+labels: [feedback]
+body:
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - macOS
+        - Linux – Ubuntu
+        - Linux – other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      description: From the release you downloaded, e.g. v0.1.0
+  - type: textarea
+    id: tried
+    attributes:
+      label: What did you try?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect, and what happened?
+    validations:
+      required: true
+  - type: textarea
+    id: keep
+    attributes:
+      label: Would you keep using it? Why or why not?

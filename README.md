@@ -5,11 +5,19 @@ through MCP. It keeps your side tasks and agent leftovers in one place, and
 lets agents propose scheduled shell checks that only run after you approve them.
 All data stays on your machine.
 
-## Requirements
+**Download:** [latest release](https://github.com/MatiasBarrionuevo/autodotic/releases/latest) ·
+**Website:** https://matiasbarrionuevo.github.io/autodotic/ ·
+macOS and Linux · MIT license
+
+New here? Start with the [getting-started guide](https://matiasbarrionuevo.github.io/autodotic/getting-started.html).
+Feedback is very welcome: [open a feedback issue](https://github.com/MatiasBarrionuevo/autodotic/issues/new?template=feedback.yml).
+
+## Build from source
 
 - Rust (stable)
 - Node 22+ and pnpm
 - macOS: Xcode Command Line Tools (`xcode-select --install`)
+- Linux: `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf`
 
 ## Build and run
 
