@@ -8,8 +8,37 @@ permissions:
   contents: write
 
 jobs:
-  release:
-    name: release (${{ matrix.platform }})
+  # One job creates the draft so the platform builds can't race to create two.
+  create-release:
+    runs-on: ubuntu-latest
+    outputs:
+      id: ${{ steps.create.outputs.id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Tag matches the app version
+        run: sh scripts/check-tag-version.sh "$GITHUB_REF_NAME"
+      - name: Create draft release
+        id: create
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRERELEASE: ${{ contains(github.ref_name, '-') }}
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" \
+            -f tag_name="$GITHUB_REF_NAME" \
+            -f name="AuTo-DoTic $GITHUB_REF_NAME" \
+            -f body="$(cat .github/release-notes.md)" \
+            -F draft=true \
+            -F prerelease="$PRERELEASE" \
+            -F generate_release_notes=true \
+            --jq .id)
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: build (${{ matrix.platform }})
+    needs: create-release
     runs-on: ${{ matrix.platform }}
     strategy:
       fail-fast: false
@@ -21,8 +50,6 @@ jobs:
             args: --bundles appimage,deb
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Tag matches the app version
-        run: sh scripts/check-tag-version.sh "$GITHUB_REF_NAME"
       - name: Linux packages
         if: runner.os == 'Linux'
         run: |
@@ -47,17 +74,4 @@ jobs:
         with:
           tauriScript: pnpm tauri
           args: ${{ matrix.args }}
-          tagName: ${{ github.ref_name }}
-          releaseName: AuTo-DoTic ${{ github.ref_name }}
-          releaseDraft: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          generateReleaseNotes: true
-          releaseBody: |
-            **These builds aren't signed yet.**
-
-            - **macOS:** the first time, right-click the app → Open → Open. Or run `xattr -dr com.apple.quarantine /Applications/AuTo-DoTic.app`.
-            - **Linux AppImage:** `chmod +x AuTo-DoTic_*.AppImage`, then run it.
-            - **Linux .deb:** `sudo apt install ./AuTo-DoTic_*_amd64.deb`
-            - **Linux tray:** on plain GNOME (e.g. Fedora) install the AppIndicator extension to see the tray icon; without it, open AuTo-DoTic again from your launcher to show the window.
-
-            Getting started: https://matiasbarrionuevo.github.io/autodotic/getting-started.html
+          releaseId: ${{ needs.create-release.outputs.id }}
