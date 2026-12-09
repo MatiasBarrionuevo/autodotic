@@ -75,9 +75,17 @@ fn starters_unchanged_from_009_are_rewritten() {
                 .iter()
                 .filter(|l| l.name.starts_with("code"))
             {
-                assert!(l.command.contains("Do not create or switch branches"), "{}", l.name);
+                assert!(
+                    l.command.contains("Do not create or switch branches"),
+                    "{}",
+                    l.name
+                );
                 assert!(l.command.contains("out_of_scope"), "{}", l.name);
-                assert!(!l.command.contains("create a new branch here"), "{}", l.name);
+                assert!(
+                    !l.command.contains("create a new branch here"),
+                    "{}",
+                    l.name
+                );
             }
             Ok(())
         })

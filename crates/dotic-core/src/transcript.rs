@@ -5,15 +5,33 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 const SUMMARY_MAX: usize = 120;
-const PREFERRED_KEYS: [&str; 6] = ["command", "file_path", "pattern", "path", "url", "description"];
+const PREFERRED_KEYS: [&str; 6] = [
+    "command",
+    "file_path",
+    "pattern",
+    "path",
+    "url",
+    "description",
+];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TranscriptEntry {
-    User { text: String },
-    Assistant { text: String },
-    ToolCall { name: String, summary: String, input: Value },
-    ToolResult { text: String, is_error: bool },
+    User {
+        text: String,
+    },
+    Assistant {
+        text: String,
+    },
+    ToolCall {
+        name: String,
+        summary: String,
+        input: Value,
+    },
+    ToolResult {
+        text: String,
+        is_error: bool,
+    },
 }
 
 fn is_session_id(s: &str) -> bool {
@@ -21,7 +39,9 @@ fn is_session_id(s: &str) -> bool {
     const LENS: [usize; 5] = [8, 4, 4, 4, 12];
     parts.len() == 5
         && parts.iter().zip(LENS).all(|(p, n)| {
-            p.len() == n && p.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            p.len() == n
+                && p.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         })
 }
 
@@ -31,7 +51,10 @@ pub fn find_transcript(claude_home: &Path, session_id: &str) -> Option<PathBuf> 
         return None;
     }
     let file = format!("{session_id}.jsonl");
-    for entry in std::fs::read_dir(claude_home.join("projects")).ok()?.flatten() {
+    for entry in std::fs::read_dir(claude_home.join("projects"))
+        .ok()?
+        .flatten()
+    {
         let candidate = entry.path().join(&file);
         if entry.path().is_dir() && candidate.is_file() {
             return Some(candidate);
@@ -51,7 +74,9 @@ fn summarize(input: &Value) -> String {
     let Some(obj) = input.as_object() else {
         return String::new();
     };
-    let preferred = PREFERRED_KEYS.iter().find_map(|k| obj.get(*k).and_then(Value::as_str));
+    let preferred = PREFERRED_KEYS
+        .iter()
+        .find_map(|k| obj.get(*k).and_then(Value::as_str));
     let found = preferred.or_else(|| obj.values().find_map(Value::as_str));
     found.map(truncate).unwrap_or_default()
 }
@@ -81,9 +106,13 @@ pub fn parse_transcript(text: &str) -> Vec<TranscriptEntry> {
         };
         let text_entry = |t: &str| {
             if is_user {
-                TranscriptEntry::User { text: t.to_string() }
+                TranscriptEntry::User {
+                    text: t.to_string(),
+                }
             } else {
-                TranscriptEntry::Assistant { text: t.to_string() }
+                TranscriptEntry::Assistant {
+                    text: t.to_string(),
+                }
             }
         };
         match v.pointer("/message/content") {
@@ -99,14 +128,21 @@ pub fn parse_transcript(text: &str) -> Vec<TranscriptEntry> {
                         Some("tool_use") => {
                             let input = item.get("input").cloned().unwrap_or(Value::Null);
                             out.push(TranscriptEntry::ToolCall {
-                                name: item.get("name").and_then(Value::as_str).unwrap_or("").into(),
+                                name: item
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .into(),
                                 summary: summarize(&input),
                                 input,
                             });
                         }
                         Some("tool_result") => out.push(TranscriptEntry::ToolResult {
                             text: result_text(item.get("content")),
-                            is_error: item.get("is_error").and_then(Value::as_bool).unwrap_or(false),
+                            is_error: item
+                                .get("is_error")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false),
                         }),
                         _ => {}
                     }

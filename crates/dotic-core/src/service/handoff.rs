@@ -415,6 +415,9 @@ pub(crate) fn refusal_reason(e: &Error) -> String {
 }
 
 /// What [`Service::hand_off_on_match`] did.
+// A short-lived return value, matched once by the scheduler; boxing the
+// ticket would only add an allocation.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum CheckHandoff {
     /// Handed off: start the launch from the ticket.

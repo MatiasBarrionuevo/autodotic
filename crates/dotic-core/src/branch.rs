@@ -12,7 +12,10 @@ pub fn normalize_ticket(s: &str) -> Result<String, String> {
     if ticket_re().is_match(&t) {
         Ok(t)
     } else {
-        Err(format!("ticket must look like PDS-123 (got {:?})", s.trim()))
+        Err(format!(
+            "ticket must look like PDS-123 (got {:?})",
+            s.trim()
+        ))
     }
 }
 
@@ -45,7 +48,9 @@ fn slug_uncut(title: &str, ticket: Option<&str>) -> String {
     if let Some(t) = ticket {
         if !t.is_empty() && rest.len() >= t.len() && rest.is_char_boundary(t.len()) {
             let (head, tail) = rest.split_at(t.len());
-            let sep_ok = tail.is_empty() || tail.starts_with([':', '-']) || tail.starts_with(char::is_whitespace);
+            let sep_ok = tail.is_empty()
+                || tail.starts_with([':', '-'])
+                || tail.starts_with(char::is_whitespace);
             if head.eq_ignore_ascii_case(t) && sep_ok {
                 rest = tail.trim_start_matches(|c: char| c == ':' || c == '-' || c.is_whitespace());
             }
@@ -160,7 +165,9 @@ mod tests {
         assert!(valid_owner("m.b-x_1"));
         assert!(valid_owner("m.lockx"));
         // What `git check-ref-format` rejects in a path component.
-        for bad in ["", "-x", "M", "a/b", "mb..x", "mb.lock", "mb.", "a.b..", "x.lock"] {
+        for bad in [
+            "", "-x", "M", "a/b", "mb..x", "mb.lock", "mb.", "a.b..", "x.lock",
+        ] {
             assert!(!valid_owner(bad), "{bad}");
         }
     }
@@ -214,7 +221,10 @@ mod tests {
             generate("mbarrionuevo", None, "Fix login error", 3),
             "mbarrionuevo/fix-login-error"
         );
-        assert_eq!(generate("mbarrionuevo", None, "🔥", 7), "mbarrionuevo/task-7");
+        assert_eq!(
+            generate("mbarrionuevo", None, "🔥", 7),
+            "mbarrionuevo/task-7"
+        );
         assert_eq!(generate("o", None, "修复登录", 5), "o/task-5");
         assert_eq!(slug("修复 login", None), "login");
         assert_eq!(generate("o", Some("PDS-1"), "🔥", 7), "o/pds-1_task-7");

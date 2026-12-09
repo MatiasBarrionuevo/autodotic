@@ -467,7 +467,10 @@ pub async fn undo_branch_worktree(
     if !w.added {
         return Ok(());
     }
-    let created = w.created.as_ref().map(|(r, sha)| (r.as_str(), sha.as_str()));
+    let created = w
+        .created
+        .as_ref()
+        .map(|(r, sha)| (r.as_str(), sha.as_str()));
     undo_add(g, repo, path, created).await
 }
 
@@ -1007,9 +1010,15 @@ mod origin_tests {
     #[test]
     fn check_ref_format_accepts_rejects_and_gives_none_without_git() {
         let t = Duration::from_secs(5);
-        assert_eq!(check_ref_format_with("/bin/sh", "mx/AB-1_fix-it", t), Some(true));
+        assert_eq!(
+            check_ref_format_with("/bin/sh", "mx/AB-1_fix-it", t),
+            Some(true)
+        );
         assert_eq!(check_ref_format_with("/bin/sh", "mx/a..b", t), Some(false));
-        assert_eq!(check_ref_format_with("/bin/sh", "mx/x.lock", t), Some(false));
+        assert_eq!(
+            check_ref_format_with("/bin/sh", "mx/x.lock", t),
+            Some(false)
+        );
         // Accepted by git, but expands to something else.
         assert_eq!(check_ref_format_with("/bin/sh", "@{-1}", t), Some(false));
         assert_eq!(check_ref_format_with("/nonexistent/shell", "mx/a", t), None);
@@ -1031,7 +1040,10 @@ mod origin_tests {
             panic!("create_dir failed: {e}");
         }
         git(&repo, &["init", "-q"]);
-        git(&repo, &["remote", "add", "origin", "https://example.com/o/r.git"]);
+        git(
+            &repo,
+            &["remote", "add", "origin", "https://example.com/o/r.git"],
+        );
         assert_eq!(
             origin_url_with("/bin/sh", &repo, Duration::from_secs(5)).as_deref(),
             Some("https://example.com/o/r.git")

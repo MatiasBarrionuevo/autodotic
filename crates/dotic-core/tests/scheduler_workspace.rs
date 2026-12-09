@@ -1186,7 +1186,13 @@ async fn reused_detached_worktree_untouched() {
     std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
     sh(
         &env.repo,
-        &["worktree", "add", "--detach", dir.to_str().unwrap(), "origin/main"],
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            dir.to_str().unwrap(),
+            "origin/main",
+        ],
     );
     let plan = WorkspacePlan {
         project_id: env.project.id,
@@ -1415,7 +1421,9 @@ async fn re_made_worktree_on_another_branch_keeps_the_old_rows_branch() {
         .unwrap();
     assert_eq!(same.id, a.id, "same path and branch: same row");
     // Removed, renamed, made again on the new branch.
-    env.svc.remove_workspace_manually(&Actor::Human, a.id).unwrap();
+    env.svc
+        .remove_workspace_manually(&Actor::Human, a.id)
+        .unwrap();
     env.svc
         .update_task(
             &Actor::Human,
@@ -1585,7 +1593,10 @@ async fn redo_after_cancel_keeps_each_task_on_its_own_branch() {
         env.sched.launch(ticket(&env, a)).await,
         LaunchOutcome::Incomplete
     );
-    assert_eq!(sh(&dir_a, &["symbolic-ref", "HEAD"]), "refs/heads/dev/fix-it");
+    assert_eq!(
+        sh(&dir_a, &["symbolic-ref", "HEAD"]),
+        "refs/heads/dev/fix-it"
+    );
     assert_eq!(sh(&dir_a, &["rev-parse", "HEAD"]), work);
 }
 

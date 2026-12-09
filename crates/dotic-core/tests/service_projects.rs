@@ -4,7 +4,7 @@ use dotic_core::projects::TaskWorkspace;
 use dotic_core::service::*;
 use dotic_core::store::{launchers as ldb, tasks as tdb, workspaces as wdb};
 use dotic_core::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
@@ -79,7 +79,7 @@ fn src(repo: &str) -> SourceContext {
     }
 }
 
-fn s(p: &PathBuf) -> String {
+fn s(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 

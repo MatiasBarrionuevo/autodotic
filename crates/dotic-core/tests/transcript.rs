@@ -17,22 +17,36 @@ fn parses_text_tool_calls_and_results() {
     assert_eq!(
         e,
         vec![
-            TranscriptEntry::User { text: "List the files please".into() },
-            TranscriptEntry::Assistant { text: "Sure, running ls.".into() },
+            TranscriptEntry::User {
+                text: "List the files please".into()
+            },
+            TranscriptEntry::Assistant {
+                text: "Sure, running ls.".into()
+            },
             TranscriptEntry::ToolCall {
                 name: "Bash".into(),
                 summary: "ls".into(),
                 input: json!({"description":"list","command":"ls"}),
             },
-            TranscriptEntry::ToolResult { text: "a.txt\nb.txt".into(), is_error: false },
+            TranscriptEntry::ToolResult {
+                text: "a.txt\nb.txt".into(),
+                is_error: false
+            },
             TranscriptEntry::ToolCall {
                 name: "Read".into(),
                 summary: "/w/missing.txt".into(),
                 input: json!({"limit":5,"file_path":"/w/missing.txt"}),
             },
-            TranscriptEntry::ToolResult { text: "No such file".into(), is_error: true },
-            TranscriptEntry::Assistant { text: "Two files: a.txt and b.txt.".into() },
-            TranscriptEntry::User { text: "Thanks".into() },
+            TranscriptEntry::ToolResult {
+                text: "No such file".into(),
+                is_error: true
+            },
+            TranscriptEntry::Assistant {
+                text: "Two files: a.txt and b.txt.".into()
+            },
+            TranscriptEntry::User {
+                text: "Thanks".into()
+            },
         ]
     );
 }
@@ -57,7 +71,10 @@ fn parse_skips_malformed_and_partial_lines() {
         "garbage\n\n{}\n{{\"type\":\"user\",\"message\":{{\"content\":\"cut off",
         r#"{"type":"user","message":{"role":"user","content":"hi"}}"#
     );
-    assert_eq!(parse_transcript(&text), vec![TranscriptEntry::User { text: "hi".into() }]);
+    assert_eq!(
+        parse_transcript(&text),
+        vec![TranscriptEntry::User { text: "hi".into() }]
+    );
 }
 
 #[test]

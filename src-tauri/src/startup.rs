@@ -267,7 +267,9 @@ mod tests {
                 .unwrap();
             t.id
         };
-        let core = start_core(dir.path(), &s, Arc::new(NoNotifier)).await.unwrap();
+        let core = start_core(dir.path(), &s, Arc::new(NoNotifier))
+            .await
+            .unwrap();
         // Renamed lazily (on a ticket edit or hand-off), never behind an
         // agent's back at startup: it may already be working on that branch.
         let t = core.service.get_task(&Actor::Human, id).unwrap().task;

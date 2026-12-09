@@ -5,7 +5,9 @@
 //! expiry or other checks.
 
 use crate::checks::runner::{run_command, run_command_tracked, ProcessGroups};
-use crate::checks::{evaluate, evaluate_each, Check, CheckDef, CheckRole, NotifyMode, RunOutput, TestOutcome};
+use crate::checks::{
+    evaluate, evaluate_each, Check, CheckDef, CheckRole, NotifyMode, RunOutput, TestOutcome,
+};
 use crate::launch_mcp::{remove_config, write_config};
 use crate::launchers::LaunchTrigger;
 use crate::notify::{Level, Levels, Notification, Notifier, NotifyKind};
@@ -701,21 +703,17 @@ impl Scheduler {
                     .service
                     .branch_made_for_task(task_id, &branch)
                     .map_err(|e| fail(e.to_string()))?;
-                let made =
-                    workspace::make_branch_worktree(git, repo, &path, &base, &branch, ours)
-                        .await
-                        .map_err(fail)?;
+                let made = workspace::make_branch_worktree(git, repo, &path, &base, &branch, ours)
+                    .await
+                    .map_err(fail)?;
                 // Recording the row locks the branch; it is refused if the
                 // branch was edited since it was stored above. Either way a
                 // worktree without its row is taken back, so no branch is
                 // left that no row says was made for the task.
-                match self.service.begin_workspace(
-                    task_id,
-                    plan,
-                    &path,
-                    &made.start,
-                    Some(&branch),
-                ) {
+                match self
+                    .service
+                    .begin_workspace(task_id, plan, &path, &made.start, Some(&branch))
+                {
                     Ok(ws) => ws,
                     Err(e) => {
                         let msg = match e {

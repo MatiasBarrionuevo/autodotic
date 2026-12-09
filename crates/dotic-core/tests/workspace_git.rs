@@ -1068,7 +1068,10 @@ impl Git for BranchAppears {
         let creates = (args.first() == Some(&"update-ref") && !args.contains(&"-d"))
             || args.starts_with(&["worktree", "add"]);
         if creates && self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            sh(cwd.unwrap(), &["branch", "--no-track", self.branch, "origin/main"]);
+            sh(
+                cwd.unwrap(),
+                &["branch", "--no-track", self.branch, "origin/main"],
+            );
         }
         self.inner.git(args, cwd, timeout).await
     }

@@ -9,6 +9,8 @@ use rusqlite::{params, Transaction};
 
 /// Inserts one row; `seen` rows get `seen_at = at`. A row for a task that
 /// no longer exists is skipped (it may be deleted while its notice waits).
+// One column per argument; a params struct would just repeat the row.
+#[allow(clippy::too_many_arguments)]
 pub fn insert(
     tx: &Transaction,
     task_id: Option<i64>,

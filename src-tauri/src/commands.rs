@@ -14,8 +14,8 @@ use dotic_core::projects::{Project, TaskWorkspace};
 use dotic_core::prs::{can_merge_prs, parse_blocker_ref, BlockerRef};
 use dotic_core::service::ProjectInput;
 use dotic_core::service::{
-    ApproveAllResult, BlockerView, DuplicateCandidate, EditOutcome, LauncherInput, NewTask, ProposalView, Service,
-    TaskDetail, TaskPatch,
+    ApproveAllResult, BlockerView, DuplicateCandidate, EditOutcome, LauncherInput, NewTask,
+    ProposalView, Service, TaskDetail, TaskPatch,
 };
 use dotic_core::tokens::{self, AgentToken};
 use dotic_core::transcript::{self, TranscriptEntry};

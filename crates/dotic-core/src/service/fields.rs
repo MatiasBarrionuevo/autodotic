@@ -110,7 +110,8 @@ fn stale_generated(
 pub(crate) fn ensure_branch(tx: &Transaction, t: &mut Task, owner: &str) -> Result<()> {
     match &t.branch {
         None => {}
-        Some(b) if t.branch_generated && stale_generated(tx, b, owner, t.ticket.as_deref(), t.id)? => {}
+        Some(b)
+            if t.branch_generated && stale_generated(tx, b, owner, t.ticket.as_deref(), t.id)? => {}
         Some(_) => return Ok(()),
     }
     if branch_locked(tx, t.id)? {
@@ -135,8 +136,7 @@ pub(crate) fn generate_branch(tx: &Transaction, t: &mut Task, owner: &str) -> Re
 /// `-3` and so on. All still match the pattern.
 fn free_generated(tx: &Transaction, name: String, id: i64) -> Result<String> {
     let taken = |n: &str| -> Result<bool> {
-        Ok(db::branch_holder(tx, n, id)?.is_some()
-            || wdb::branch_recorded_for_other(tx, n, id)?)
+        Ok(db::branch_holder(tx, n, id)?.is_some() || wdb::branch_recorded_for_other(tx, n, id)?)
     };
     if !taken(&name)? {
         return Ok(name);
